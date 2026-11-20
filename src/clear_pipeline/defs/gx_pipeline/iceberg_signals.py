@@ -105,7 +105,7 @@ def get_signals_table(source: str):
     """The `gold.<source>_signals` table, created on first use and migrated
     up to `_SCHEMA` if it predates a column."""
     cat = catalog()
-    ensure_namespace(cat)
+    ensure_namespace(cat, NAMESPACE)
     identifier = f"{NAMESPACE}.{source}_signals"
     if not cat.table_exists(identifier):
         return cat.create_table(identifier, schema=_SCHEMA)
@@ -237,7 +237,7 @@ def existing_push_state(table, external_ids: list[str]) -> dict[str, dict]:
 def get_aliases_table():
     """`gold.signal_id_aliases`, created on first use."""
     cat = catalog()
-    ensure_namespace(cat)
+    ensure_namespace(cat, NAMESPACE)
     if not cat.table_exists(_ALIASES):
         return cat.create_table(_ALIASES, schema=_ALIAS_SCHEMA)
     return cat.load_table(_ALIASES)

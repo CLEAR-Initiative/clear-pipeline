@@ -1,5 +1,5 @@
 """The PyIceberg SQL catalog and warehouse shared by the pipeline's Iceberg tables.
-`ensure_namespace` creates the `gold` namespace."""
+Gold tables live in the `gold` namespace."""
 
 import os
 
@@ -50,6 +50,6 @@ def catalog() -> Catalog:
     return load_catalog("gx_pipeline", **properties)
 
 
-def ensure_namespace(cat: Catalog) -> None:
-    if NAMESPACE not in [ns[0] for ns in cat.list_namespaces()]:
-        cat.create_namespace(NAMESPACE)
+def ensure_namespace(cat: Catalog, namespace: str) -> None:
+    if namespace not in [ns[0] for ns in cat.list_namespaces()]:
+        cat.create_namespace(namespace)

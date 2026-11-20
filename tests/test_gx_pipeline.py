@@ -960,7 +960,7 @@ def test_gold_table_gains_new_columns_on_load(tmp_path, interrupted):
         patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
     ):
         cat = iceberg_catalog.catalog()
-        iceberg_catalog.ensure_namespace(cat)
+        iceberg_catalog.ensure_namespace(cat, iceberg_catalog.NAMESPACE)
         old_table = cat.create_table(
             f"{iceberg_catalog.NAMESPACE}.oldsrc_signals", schema=pre_migration_schema
         )
