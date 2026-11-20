@@ -157,7 +157,7 @@ def test_gold_rows_from_before_the_column_get_their_id_from_the_stored_external_
     import pyarrow as pa
     from pyiceberg.schema import Schema
 
-    from clear_pipeline.defs.gx_pipeline import iceberg_catalog
+    from clear_pipeline.defs import iceberg_catalog
 
     h = Harness(tmp_path, HookedSource([]))
     old_schema = Schema(*[f for f in iceberg_signals._SCHEMA.fields if f.name != "signalId"],
@@ -165,8 +165,8 @@ def test_gold_rows_from_before_the_column_get_their_id_from_the_stored_external_
     w, c = h._iceberg()
     with w, c:
         cat = iceberg_catalog.catalog()
-        iceberg_catalog.ensure_namespace(cat, iceberg_catalog.NAMESPACE)
-        table = cat.create_table(f"{iceberg_catalog.NAMESPACE}.fakesrc_signals", schema=old_schema)
+        iceberg_catalog.ensure_namespace(cat, iceberg_signals.NAMESPACE)
+        table = cat.create_table(f"{iceberg_signals.NAMESPACE}.fakesrc_signals", schema=old_schema)
         signal_input = {"sourceId": "source-fake-123", "externalId": "fakesrc:a", "title": "t", "contentHash": "h1"}
         table.append(pa.Table.from_pylist(
             [{"externalId": "a", "eventId": "e1", "signalInputJson": json.dumps(signal_input), "retracted": False}],

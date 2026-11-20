@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 import pytest
 
-from clear_pipeline.defs.gx_pipeline import iceberg_catalog
+from clear_pipeline.defs import iceberg_catalog
 from clear_pipeline.signals.config import Settings
 
 

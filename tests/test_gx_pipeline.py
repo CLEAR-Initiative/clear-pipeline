@@ -219,8 +219,8 @@ def test_unknown_severity_stays_none_through_silver(tmp_path):
     with (
         patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=FakeS3()),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
         patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
     ):
         mock_classify.return_value.relevance = 0.9
@@ -269,8 +269,8 @@ def _run_full_pipeline(tmp_path, route_fn, *, gate_active):
     with (
         patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
         patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
         patch("clear_pipeline.defs.gx_pipeline.factory.route", side_effect=route_fn),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_gate_active", gate_active),
@@ -335,8 +335,8 @@ def test_router_gate_active_skips_leftover_analysis_only_gold_row(tmp_path):
     with (
         patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
         patch("clear_pipeline.defs.gx_pipeline.factory.route", side_effect=lambda *a, **k: _ANALYSIS_ONLY),
         patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
     ):
@@ -350,8 +350,8 @@ def test_router_gate_active_skips_leftover_analysis_only_gold_row(tmp_path):
     with (
         patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
         patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_gate_active", True),
     ):
@@ -426,8 +426,8 @@ def _run_with_context(tmp_path, route_fn, *, context_active, gate_active=False):
     with (
         patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
         patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
         patch("clear_pipeline.defs.gx_pipeline.factory.route", side_effect=route_fn),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_gate_active", gate_active),
@@ -518,8 +518,8 @@ def test_gx_pipeline_end_to_end(tmp_path):
     with (
         patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
         patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
         patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
     ):
@@ -535,8 +535,8 @@ def test_gx_pipeline_end_to_end(tmp_path):
     # Gold signals is Iceberg (§6, Type-1) — inspect the table directly.
     from clear_pipeline.defs.gx_pipeline import iceberg_signals
     with (
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
     ):
         signals_table = iceberg_signals.get_signals_table("fakesrc")
         all_signals = signals_table.scan().to_pandas()
@@ -556,8 +556,8 @@ def test_gx_pipeline_end_to_end(tmp_path):
     with (
         patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
         patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
     ):
         push_asset = next(a for a in assets if "fakesrc_push" in [k.to_user_string() for k in a.keys])
@@ -617,8 +617,8 @@ def _run_gx(assets, checks, fake_s3, warehouse, catalog_uri, create_signal):
     with (
         patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", warehouse),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", catalog_uri),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", catalog_uri),
         patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=create_signal),
         patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
     ):
@@ -637,8 +637,8 @@ def _gold_rows(warehouse, catalog_uri, source="fakesrc"):
 
     from clear_pipeline.defs.gx_pipeline import iceberg_signals
     with (
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", warehouse),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", catalog_uri),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", catalog_uri),
     ):
         table = iceberg_signals.get_signals_table(source)
         return {
@@ -836,8 +836,8 @@ def test_reconcile_fails_rather_than_overwrite_a_concurrent_gold_write(tmp_path)
     with (
         patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=harness.s3),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", harness.warehouse),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", harness.catalog_uri),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", harness.warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", harness.catalog_uri),
         patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=harness._create_signal),
         patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
         patch.object(iceberg_signals, "signals_in_groups", side_effect=read_then_concurrent_write),
@@ -891,8 +891,8 @@ def test_gx_pipeline_rerun_does_not_repush_already_pushed_signal(tmp_path):
         with (
             patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
             patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-            patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
-            patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
+            patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
+            patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
             patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
             patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
         ):
@@ -937,7 +937,8 @@ def test_gold_table_gains_new_columns_on_load(tmp_path, interrupted):
     from pyiceberg.schema import Schema
     from pyiceberg.types import DoubleType, LongType, NestedField, StringType
 
-    from clear_pipeline.defs.gx_pipeline import iceberg_catalog, iceberg_signals
+    from clear_pipeline.defs import iceberg_catalog
+    from clear_pipeline.defs.gx_pipeline import iceberg_signals
 
     pre_migration_schema = Schema(
         NestedField(1, "externalId", StringType(), required=True),
@@ -956,13 +957,13 @@ def test_gold_table_gains_new_columns_on_load(tmp_path, interrupted):
     )
 
     with (
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
     ):
         cat = iceberg_catalog.catalog()
-        iceberg_catalog.ensure_namespace(cat, iceberg_catalog.NAMESPACE)
+        iceberg_catalog.ensure_namespace(cat, iceberg_signals.NAMESPACE)
         old_table = cat.create_table(
-            f"{iceberg_catalog.NAMESPACE}.oldsrc_signals", schema=pre_migration_schema
+            f"{iceberg_signals.NAMESPACE}.oldsrc_signals", schema=pre_migration_schema
         )
         old_table.append(pa.Table.from_pylist(
             [{"externalId": "pre-1", "eventId": "e1", "relevanceScore": 0.9,
@@ -999,8 +1000,8 @@ def test_iceberg_signals_type1_upsert(tmp_path):
     from clear_pipeline.defs.gx_pipeline import iceberg_signals
 
     with (
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
     ):
         table = iceberg_signals.get_signals_table("scdtest")
         row = {

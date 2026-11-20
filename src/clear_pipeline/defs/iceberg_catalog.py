@@ -1,13 +1,13 @@
-"""The PyIceberg SQL catalog and warehouse shared by the pipeline's Iceberg tables.
-Gold tables live in the `gold` namespace."""
+"""The PyIceberg SQL catalog and warehouse shared by the pipeline's Iceberg tables,
+and the helpers that create, evolve and overwrite them."""
 
 import os
 
 from pyiceberg.catalog import Catalog, load_catalog
+from pyiceberg.schema import Schema
+from pyiceberg.table import Table
 
 from clear_pipeline.signals.config import settings
-
-NAMESPACE = "gold"
 
 _CHECKSUM_ENV = ("AWS_REQUEST_CHECKSUM_CALCULATION", "AWS_RESPONSE_CHECKSUM_VALIDATION")
 
@@ -47,9 +47,39 @@ def catalog() -> Catalog:
             "s3.connect-timeout": str(S3_CONNECT_TIMEOUT_S),
             "s3.request-timeout": str(S3_REQUEST_TIMEOUT_S),
         }
+    # The SQL catalog stores each table under this name: renaming it hides every existing table.
     return load_catalog("gx_pipeline", **properties)
 
 
 def ensure_namespace(cat: Catalog, namespace: str) -> None:
     if namespace not in [ns[0] for ns in cat.list_namespaces()]:
         cat.create_namespace(namespace)
+
+
+def ensure_table(namespace: str, name: str, schema: Schema) -> Table:
+    """`namespace.name`, created from `schema` or evolved toward it; never drops a column,
+    raises on a change it can't make."""
+    cat = catalog()
+    ensure_namespace(cat, namespace)
+    table = cat.create_table_if_not_exists(f"{namespace}.{name}", schema=schema)
+    # create_table_if_not_exists ignores `schema` when the table exists.
+    with table.update_schema() as update:
+        update.union_by_name(schema)
+    return table
+
+
+def snapshot_predates_schema(table: Table) -> bool:
+    """True until the rows are rewritten after a schema change: PyIceberg 0.12 `Table.upsert` fails on
+    such a snapshot. Keyed on `schema_id`, so a run that died between evolving and rewriting resumes."""
+    snapshot = table.current_snapshot()
+    return snapshot is not None and snapshot.schema_id != table.metadata.current_schema_id
+
+
+def overwrite(table: Table, rows: list[dict]) -> None:
+    """Replace the whole table with `rows`, in one commit.
+    Raises instead of emptying a filled table."""
+    import pyarrow as pa  # lazy — keep the heavy arrow import out of module load
+
+    if not rows and table.scan(limit=1).to_arrow().num_rows:
+        raise ValueError(f"refusing to overwrite {table.name()} with 0 rows")
+    table.overwrite(pa.Table.from_pylist(rows, schema=table.schema().as_arrow()))
