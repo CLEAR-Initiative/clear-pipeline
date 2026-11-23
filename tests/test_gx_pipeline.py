@@ -26,6 +26,10 @@ from clear_pipeline.defs.gx_pipeline.sources import (
 )
 from clear_pipeline.providers import idmc
 from clear_pipeline.providers.classify import SignalClassification
+from clear_pipeline.providers.router import RoutingDecision
+
+_OCCURRENCE = RoutingDecision(occurrence=True, analysis=False, decided_by="source_kind")
+_ANALYSIS_ONLY = RoutingDecision(occurrence=False, analysis=True, decided_by="source_kind")
 
 
 def test_registered_sources_conform_to_protocol():
@@ -241,6 +245,84 @@ def test_gold_writers_share_a_single_flight_pool():
     config = yaml.safe_load((Path(__file__).parents[1] / "deploy" / "dagster.yaml").read_text())
     assert config["concurrency"]["pools"] == {"granularity": "run", "default_limit": 1}
     assert config["run_monitoring"]["free_slots_after_run_end_seconds"] > 0, "a crashed run would hold the slot forever"
+
+
+def _run_full_pipeline(tmp_path, route_fn, *, gate_active):
+    """Materialize the whole gx chain for FakeSource with a fixed routing function
+    and the given gate flag; return the signals pushed to clear-api."""
+    fake_s3 = FakeS3()
+    created = []
+
+    def fake_create_signal(input_data):
+        row = {**input_data, "id": f"sig-{len(created)}",
+               "generalLocation": {"id": "loc-1", "level": 2, "ancestorIds": []}}
+        created.append(row)
+        return row
+
+    # Enable the router for the test source (ROUTER_SOURCES defaults to sudan_witness
+    # only); the DAG shape is captured at build time, so patch it around the build.
+    with patch("clear_pipeline.defs.gx_pipeline.factory.ROUTER_SOURCES", frozenset({"fakesrc"})):
+        defs_list = build_gx_source_assets(FakeSource())
+    assets = [d for d in defs_list if isinstance(d, dg.AssetsDefinition)]
+    checks = [d for d in defs_list if isinstance(d, dg.AssetChecksDefinition)]
+    with (
+        patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
+        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+        patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
+        patch("clear_pipeline.defs.gx_pipeline.factory.route", side_effect=route_fn),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_gate_active", gate_active),
+        patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
+    ):
+        mock_classify.return_value.relevance = 0.9
+        mock_classify.return_value.type_level_2 = "conflict"
+        mock_classify.return_value.disaster_types = ["cv"]
+        result = dg.materialize(assets + checks)
+    assert result.success
+    return created
+
+
+def test_router_gate_shadow_keeps_analysis_only_rows(tmp_path):
+    # SHADOW (default): even an all-analysis-only routing leaves the event path
+    # unchanged — both FakeSource records still materialize a Signal.
+    created = _run_full_pipeline(tmp_path, lambda *a, **k: _ANALYSIS_ONLY, gate_active=False)
+    assert len(created) == 2
+
+
+def test_router_gate_active_is_a_noop_for_occurrence(tmp_path):
+    # ACTIVE gate drops nothing when every item is an occurrence — unchanged.
+    created = _run_full_pipeline(tmp_path, lambda *a, **k: _OCCURRENCE, gate_active=True)
+    assert len(created) == 2
+
+
+def test_router_gate_active_drops_analysis_only_rows(tmp_path):
+    # ACTIVE: an analysis-only row (r1) is dropped before reconcile, so it produces
+    # no Signal; the occurrence row (r2, "near Testville") still does.
+    def _route_fn(rec, **_kw):
+        return _OCCURRENCE if "near" in (rec.title or "") else _ANALYSIS_ONLY
+    created = _run_full_pipeline(tmp_path, _route_fn, gate_active=True)
+    assert len(created) == 1
+    assert "near" in created[0]["title"]
+
+
+def test_router_scoped_per_source():
+    from clear_pipeline.defs.gx_pipeline.factory import ROUTER_SOURCES
+    # Rollout scope: sudan_witness on, iom_dtm_flash_alerts deliberately excluded
+    # (displacement flows still in development there).
+    assert "sudan_witness" in ROUTER_SOURCES
+    assert "iom_dtm_flash_alerts" not in ROUTER_SOURCES
+
+    def _route_keys(enabled):
+        ctx = patch("clear_pipeline.defs.gx_pipeline.factory.ROUTER_SOURCES", frozenset(enabled))
+        with ctx:
+            return {k.to_user_string() for d in build_gx_source_assets(FakeSource())
+                    if isinstance(d, dg.AssetsDefinition) for k in d.keys}
+
+    # Not enabled → no _route asset; reconcile reads silver directly.
+    assert "fakesrc_route" not in _route_keys(set())
+    # Enabled → the _route asset appears in the DAG.
+    assert "fakesrc_route" in _route_keys({"fakesrc"})
 
 
 def test_gx_pipeline_end_to_end(tmp_path):
