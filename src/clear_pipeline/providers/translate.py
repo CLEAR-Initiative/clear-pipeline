@@ -5,9 +5,9 @@ JSON keyed by locale, mirroring the canonical shape per locale.
 A large entity (a situation analysis, a long event description) is split into
 several calls — one locale per call, fields packed up to ``_CALL_BUDGET_CHARS``.
 A reply still cut off once one field is alone in its call has nothing left to
-split, so it is retried at a bigger cap (``_retry_at_a_bigger_cap``). The
-locales are translated at the same time, each one's calls in order, and each
-locale is written as soon as it is finished. One huge call ran for 12–21 minutes, hit the
+split, so it is queued again at a bigger cap (``_next_cap``). The locales are
+translated at the same time, each one's calls in order, and each locale is
+written as soon as it is finished. One huge call ran for 12–21 minutes, hit the
 output-token cap and came back as unparseable JSON, so nothing was ever written.
 
 Ported from clear-pipeline services/translate.py; the Claude client is swapped
@@ -56,9 +56,9 @@ _TRANSLATE_LOCK_TTL_SECONDS = 360  # 6 min
 # left queued and tried again by a later drain, up to this many attempts in a
 # row. Then it is dropped from the queue, so a payload the model cannot handle
 # does not re-bill the model on every run. A reply cut off for one locale ×
-# one field is not counted here at all: it cannot be split, so it is retried
-# at a bigger cap inside this run (`_retry_at_a_bigger_cap`) and then given
-# up on — a later drain would be cut off at the same cap again.
+# one field is not counted here at all: it cannot be split, so it is queued
+# again at a bigger cap within this run (`_next_cap`) and then given up on —
+# a later drain would be cut off at the same cap again.
 # Counted in Redis per entity; the count expires after a day.
 _MAX_ATTEMPTS = 3
 _ATTEMPTS_TTL_SECONDS = 24 * 60 * 60
@@ -292,9 +292,9 @@ def _translate_call(
     and never handed to the parser. Failures are logged as warnings; the caller
     decides whether the entity as a whole failed.
 
-    ``max_tokens`` overrides the cap sized from the payload — only
-    ``_retry_at_a_bigger_cap`` passes it, to retry a call that was cut off and
-    cannot be made any smaller.
+    ``max_tokens`` overrides the cap sized from the payload. It is set only on
+    a call queued again by `run` because its reply was cut off and
+    ``_split_call`` could not make it any smaller.
     """
     llm = make_llm_provider("translate")
     if max_tokens is None:
@@ -677,62 +677,38 @@ _MAX_PARALLEL_LOCALES = 4
 
 # Why a field did not translate. A cut-off reply for ONE locale × ONE field
 # cannot be made smaller, so the cap it was given is the only thing left to
-# change: `_retry_at_a_bigger_cap` doubles it up to `_TRANSLATE_MAX_TOKENS`
-# before the field is given up on. An unusable reply (malformed JSON, a
-# missing key) is worth another attempt from a later drain instead.
+# change: the call is queued again at a bigger one (`_next_cap`) until the
+# ceiling, and only then is the field given up on. An unusable reply
+# (malformed JSON, a missing key) is worth another attempt from a later drain
+# instead.
 _CUT_OFF = "reply cut off at the token cap"
 _NO_USABLE_REPLY = "no usable reply"
 
 
-def _escalating_caps(payload_chars: int, locale_count: int) -> list[int]:
-    """Caps to retry a cut-off call at, smallest first: the cap it was given,
-    doubled up to `_TRANSLATE_MAX_TOKENS`. Empty when it already had the
-    ceiling, so nothing is retried that cannot come out differently."""
-    cap = _call_max_tokens(payload_chars, locale_count)
-    caps: list[int] = []
-    while cap < _TRANSLATE_MAX_TOKENS:
-        cap = min(_TRANSLATE_MAX_TOKENS, cap * 2)
-        caps.append(cap)
-    return caps
+#: One queued model call: the locales and fields it covers, and the
+#: output-token cap to make it at — None meaning the cap `_translate_call`
+#: sizes from the payload itself, which is every call except a retry.
+_Call = tuple[list[str], list[str], int | None]
 
 
-def _retry_at_a_bigger_cap(
-    entity_type: str,
-    canonical: dict[str, Any],
-    locales: list[str],
-    fields: list[str],
-    *,
-    entity_id: str | None = None,
-) -> tuple[dict[str, dict[str, Any]] | None, bool, int]:
-    """Retry a cut-off call that `_split_call` cannot make smaller, at a bigger cap.
+def _next_cap(payload_chars: int, locale_count: int, current: int | None) -> int | None:
+    """The bigger cap to try a cut-off call at again, or None when there is none.
 
-    `_call_max_tokens` sizes the cap from the source text at two output tokens
-    per source character per locale, which assumes the target spends about what
-    English does per character. Arabic does not: on prod an event description
-    came back cut off for `ar` while `fr` and `es` translated the identical
-    source in the same run (clear C-1609). One locale × one field has nothing
-    left to split, so the cap is the only thing left to change.
+    A call `_split_call` cannot make smaller has only its cap left to change.
+    `_call_max_tokens` sizes that cap at two output tokens per source character
+    per locale, which assumes the target spends about what English does per
+    character. Arabic does not: on prod an event description came back cut off
+    for `ar` while `fr` and `es` translated the identical source in the same
+    run (clear C-1609). So the cap is doubled, up to `_TRANSLATE_MAX_TOKENS`,
+    and a payload that cannot come back inside the ceiling still gives up.
 
-    Returns ``(translations, truncated, calls_made)``. At most two extra calls,
-    only ever after a reply was already cut off, so a payload that genuinely
-    cannot be translated in one reply still gives up — but at the ceiling
-    rather than at an estimate of the wrong language's token cost.
+    `current` is the cap the cut-off call was made at, None for one that had
+    not been retried yet (and so was sized from the payload).
     """
-    translated: dict[str, dict[str, Any]] | None = None
-    truncated = True
-    calls = 0
-    for cap in _escalating_caps(_payload_chars(canonical, fields), len(locales)):
-        logger.info(
-            "[TRANSLATE] %s %s: cut off and cannot be split (%s) — retrying at max_tokens=%d",
-            entity_type, entity_id, ", ".join(f"{loc}: {f}" for loc in locales for f in fields), cap,
-        )
-        translated, truncated = _translate_call(
-            entity_type, canonical, locales, fields, entity_id=entity_id, max_tokens=cap,
-        )
-        calls += 1
-        if not truncated:
-            break
-    return translated, truncated, calls
+    cap = _call_max_tokens(payload_chars, locale_count) if current is None else current
+    if cap >= _TRANSLATE_MAX_TOKENS:
+        return None
+    return min(_TRANSLATE_MAX_TOKENS, cap * 2)
 
 
 def _translate_bulk_and_upsert(
@@ -832,30 +808,43 @@ def _translate_bulk_and_upsert(
         if to_write:
             clear_api.upsert_translations(entity_type, entity_id, to_write)
 
-    def run(calls: deque[tuple[list[str], list[str]]], stop: threading.Event | None = None) -> int:
+    def run(calls: deque[_Call], stop: threading.Event | None = None) -> int:
         """Make `calls` in order and finish each locale after its last one.
         Returns the number of model calls. With `stop` set, returns before the
-        next call and leaves its locales unfinished (so still queued)."""
+        next call and leaves its locales unfinished (so still queued).
+
+        A retry at a bigger cap is QUEUED rather than made on the spot, so that
+        stop check sits in front of it too: a run being torn down ends after
+        the call it is in, instead of paying for the rest of the ladder while
+        it holds the entity lock.
+        """
         count = 0
         while calls:
             if stop is not None and stop.is_set():
                 break
-            locales, fields = calls.popleft()
+            locales, fields, max_tokens = calls.popleft()
             count += 1
             translated, truncated = _translate_call(
-                entity_type, canonical, locales, fields, entity_id=entity_id,
+                entity_type, canonical, locales, fields,
+                entity_id=entity_id, max_tokens=max_tokens,
             )
             if translated is None and truncated:
                 smaller = _split_call(locales, fields)
                 if smaller:
-                    calls.extendleft(reversed(smaller))
+                    calls.extendleft((locs, flds, None) for locs, flds in reversed(smaller))
                     continue
-                # Nothing left to split. The cap was sized from the source
-                # text, so try a bigger one before giving the field up.
-                translated, truncated, extra = _retry_at_a_bigger_cap(
-                    entity_type, canonical, locales, fields, entity_id=entity_id,
-                )
-                count += extra
+                # Nothing left to split, so the cap is the only thing left to
+                # change. Queue the same call at a bigger one.
+                bigger = _next_cap(_payload_chars(canonical, fields), len(locales), max_tokens)
+                if bigger is not None:
+                    logger.info(
+                        "[TRANSLATE] %s %s: %s cut off and cannot be split — "
+                        "queued again at max_tokens=%d",
+                        entity_type, entity_id,
+                        ", ".join(f"{loc}: {f}" for loc in locales for f in fields), bigger,
+                    )
+                    calls.appendleft((locales, fields, bigger))
+                    continue
 
             why = _CUT_OFF if truncated else _NO_USABLE_REPLY
             for locale in locales:
@@ -864,7 +853,7 @@ def _translate_bulk_and_upsert(
                 missing = [f for f in fields if f not in new_fields]
                 failed[locale].update(dict.fromkeys(missing, why))
 
-            still_running = {loc for later_locales, _ in calls for loc in later_locales}
+            still_running = {loc for later_locales, _, _ in calls for loc in later_locales}
             finish([locale for locale in locales if locale not in still_running])
         return count
 
@@ -891,12 +880,12 @@ def _translate_bulk_and_upsert(
     finish([locale for locale in per_locale_stale if locale not in to_translate])
 
     if len(plan) <= 1:
-        call_count = run(deque(plan))
+        call_count = run(deque((locales, fields, None) for locales, fields in plan))
     else:
         # `_plan_calls` gives a large entity one locale per call.
-        by_locale: dict[str, deque] = {}
+        by_locale: dict[str, deque[_Call]] = {}
         for locales, fields in plan:
-            by_locale.setdefault(locales[0], deque()).append((locales, fields))
+            by_locale.setdefault(locales[0], deque()).append((locales, fields, None))
         stop = threading.Event()
         with ThreadPoolExecutor(
             max_workers=min(len(by_locale), _MAX_PARALLEL_LOCALES),
