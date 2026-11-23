@@ -434,21 +434,33 @@ def build_gx_source_assets(source: GXSource) -> list:
         try:
             llm = make_llm_provider("signal")
         except Exception:  # noqa: BLE001 — provider construction must not break ingest
+            context.log.warning(
+                "[%s route] LLM provider unavailable — Gate 3 (LLM) will be skipped "
+                "and abstained items fail safe to occurrence", src, exc_info=True,
+            )
             llm = None
         metrics = RouterMetrics()
         occ, ana, by, errors = [], [], [], 0
         for row in df.to_dict("records"):
+            ext_id = row.get("externalId")
             try:
                 rec = IntakeRecord.from_signal_input(
-                    row["signalInput"], external_id=row["externalId"],
+                    row["signalInput"], external_id=ext_id,
                     source=src, published_at=row.get("publishedAt"),
                 )
                 d = route(rec, llm=llm, metrics=metrics)
                 occ.append(d.occurrence)
                 ana.append(d.analysis)
                 by.append(d.decided_by)
-            except Exception:  # noqa: BLE001 — shadow router must never break ingest
-                occ.append(True)  # fail safe: keep in the event branch (today's path)
+            except Exception as exc:  # noqa: BLE001 — shadow router must never break ingest
+                # Fail safe: keep in the event branch (today's path), but record the
+                # cause and the item so a systematic failure (bad input, broken
+                # provider, code bug) is diagnosable, not just a bare counter.
+                context.log.warning(
+                    "[%s route] routing failed for externalId=%s (%s: %s) — defaulting to occurrence",
+                    src, ext_id, type(exc).__name__, exc,
+                )
+                occ.append(True)
                 ana.append(False)
                 by.append("error")
                 errors += 1
@@ -793,6 +805,9 @@ def build_gx_source_assets(source: GXSource) -> list:
                 "groupKey": row.groupKey,
                 "retracted": row.retracted,
                 "signalInput": row.signalInput,
+                # Router label carried into gold so `_push` can exclude analysis-only
+                # rows cross-run (C-1445 slice 3). None for non-router sources.
+                "routeOccurrence": getattr(row, "occurrence", None),
             })
             casualties = (row.signalInput or {}).get("casualties")
             if casualties is not None:
@@ -935,6 +950,22 @@ def build_gx_source_assets(source: GXSource) -> list:
             # create fails below is retried from gold, not from the source.
             commit_watermark()
         todo = iceberg_signals.signals_to_sync(signals_table, can_update=content_update_input is not None)
+
+        # Router gate at the materialization boundary (C-1445 slice 3): when active,
+        # a gold row the router labelled analysis-only (routeOccurrence is False) is
+        # never created — even one stored by an earlier shadow run whose push failed
+        # and is only now being retried. The reconcile gate is batch-scoped and would
+        # miss such a leftover; `signals_to_sync` scans the whole table, so this is
+        # the only place that makes "analysis-only → no Signal" hold across runs.
+        if settings.router_gate_active and todo.get("create"):
+            kept = [r for r in todo["create"] if r.get("routeOccurrence") is not False]
+            dropped = len(todo["create"]) - len(kept)
+            if dropped:
+                context.log.info(
+                    "[%s push] router gate ACTIVE — skipped %d analysis-only gold row(s) (no Signal)",
+                    src, dropped,
+                )
+            todo["create"] = kept
 
         counts = {
             "created": 0, "updated": 0, "probed": 0, "not_found": 0, "failed": 0, "conflict": 0, "aliased": 0,

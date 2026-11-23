@@ -25,7 +25,7 @@ _COLUMNS = [
     "externalId", "eventId", "relevanceScore", "eventType", "districtKey",
     "matchOutcome", "severity", "populationAffectedContribution",
     "casualtiesContribution", "createdAt", "pushedAt", "signalInputJson",
-    "groupKey", "retracted", "pushedState", "signalId",
+    "groupKey", "retracted", "pushedState", "signalId", "routeOccurrence",
 ]
 
 _SCHEMA = Schema(
@@ -45,6 +45,11 @@ _SCHEMA = Schema(
     NestedField(14, "retracted", BooleanType(), required=False),
     NestedField(15, "pushedState", StringType(), required=False),
     NestedField(16, "signalId", StringType(), required=False),
+    # The ingestion router's per-item occurrence label (C-1445 slice 3). NULL for
+    # non-router sources and rows that predate the router. False = analysis-only:
+    # `_push` skips it when `router_gate_active`, so a stored analysis-only row can
+    # never be pushed cross-run even though the reconcile gate is batch-scoped.
+    NestedField(17, "routeOccurrence", BooleanType(), required=False),
     identifier_field_ids=[1],
 )
 

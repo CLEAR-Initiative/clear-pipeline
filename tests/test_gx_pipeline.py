@@ -306,6 +306,59 @@ def test_router_gate_active_drops_analysis_only_rows(tmp_path):
     assert "near" in created[0]["title"]
 
 
+def test_router_gate_active_skips_leftover_analysis_only_gold_row(tmp_path):
+    """Cross-run safety (Greptile): a shadow run stores analysis-only rows in gold
+    pending push; a later ACTIVE run's push must skip them (routeOccurrence=False) so
+    they never become Signals — even though signals_to_sync scans the whole table,
+    not the current batch, and the reconcile gate is batch-scoped."""
+    fake_s3 = FakeS3()
+    iceberg_warehouse = f"file://{tmp_path / 'warehouse'}"
+    iceberg_catalog_uri = f"sqlite:///{tmp_path / 'catalog.db'}"
+    created = []
+
+    def fake_create_signal(input_data):
+        row = {**input_data, "id": f"sig-{len(created)}",
+               "generalLocation": {"id": "loc-1", "level": 2, "ancestorIds": []}}
+        created.append(row)
+        return row
+
+    with patch("clear_pipeline.defs.gx_pipeline.factory.ROUTER_SOURCES", frozenset({"fakesrc"})):
+        defs_list = build_gx_source_assets(FakeSource())
+    assets = [d for d in defs_list if isinstance(d, dg.AssetsDefinition)]
+    upto_gold = [a for a in assets if any(k.to_user_string() in {
+        f"fakesrc_{s}" for s in ("bronze", "silver", "route", "reconcile", "classify",
+                                 "geo", "temporal", "match", "gold")} for k in a.keys)]
+    push_only = [a for a in assets if any(k.to_user_string() == "fakesrc_push" for k in a.keys)]
+
+    # Run 1 — SHADOW: store analysis-only rows in gold, pending (push not run here).
+    with (
+        patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
+        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
+        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
+        patch("clear_pipeline.defs.gx_pipeline.factory.route", side_effect=lambda *a, **k: _ANALYSIS_ONLY),
+        patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
+    ):
+        mock_classify.return_value.relevance = 0.9
+        mock_classify.return_value.type_level_2 = "conflict"
+        mock_classify.return_value.disaster_types = ["cv"]
+        assert dg.materialize(upto_gold).success
+
+    # Run 2 — ACTIVE: push the same gold table. The analysis-only leftovers must be
+    # skipped, so no Signal is created.
+    with (
+        patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
+        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
+        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
+        patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_gate_active", True),
+    ):
+        assert dg.materialize(push_only).success
+
+    assert created == []
+
+
 def test_router_scoped_per_source():
     from clear_pipeline.defs.gx_pipeline.factory import ROUTER_SOURCES
     # Rollout scope: sudan_witness on, iom_dtm_flash_alerts deliberately excluded
