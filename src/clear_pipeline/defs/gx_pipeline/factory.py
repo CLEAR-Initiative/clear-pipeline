@@ -79,6 +79,8 @@ from clear_pipeline.providers.clear_api import (
     update_signal_content,
 )
 from clear_pipeline.providers.intake_record import IntakeRecord
+from clear_pipeline.providers.llm import make_llm_provider
+from clear_pipeline.providers.router import RouterMetrics, route
 from clear_pipeline.providers.signal_classifier import classify_signal
 from clear_pipeline.providers.event import ACTIVE_EVENTS_WINDOW_DAYS
 from clear_pipeline.signals.config import settings
@@ -142,11 +144,23 @@ def _already_synced(polled_hash: str | None, gold_hash: str | None, pushed_state
     )
 
 
+# Sources whose gx DAG includes the ingestion router (C-1445 slice 3). Scoped
+# per source during rollout — the `_route` asset + event-branch gate are added
+# only for these; all other sources keep the plain silver → reconcile path.
+# NOTE: `iom_dtm_flash_alerts` is deliberately EXCLUDED until its displacement-flows
+# integration lands — do not add it here before then.
+ROUTER_SOURCES: frozenset[str] = frozenset({"sudan_witness"})
+
+
 def build_gx_source_assets(source: GXSource) -> list:
     """Return one source's full GX-gated defs: [9 assets (10 with ``extract``), 6 checks, 1 job,
     + a poll sensor when the source sets ``poll_interval_minutes``]."""
     src = source.source
     group = f"{src}_gx"
+    # Ingestion router (C-1445 slice 3) is wired per source during rollout: only a
+    # source in `ROUTER_SOURCES` gets the `_route` asset + event-branch gate; every
+    # other source keeps the plain silver → reconcile wiring, unchanged.
+    router_on = src in ROUTER_SOURCES
 
     # ══════════════════════════════════════════════════════════════════════
     # Bronze: raw records, untouched. GX-gated on shape before anything reads it.
@@ -397,10 +411,86 @@ def build_gx_source_assets(source: GXSource) -> list:
         return hooks if all(hooks) else None
 
     @dg.asset(
+        name=f"{src}_route",
+        group_name=group,
+        ins={"silver_df": dg.AssetIn(key=f"{src}_silver")},
+        description=(
+            "Ingestion router (C-1445 §4): per-item occurrence/analysis labels on the "
+            "intake record — the fork point between the event and context branches. Adds "
+            "`occurrence`/`analysis`/`routeDecidedBy` and passes EVERY row through (the "
+            "context branch, slice 4, reads the analysis rows). The event-branch gate "
+            "lives in `_reconcile` and is SHADOW by default (settings.router_gate_active). "
+            "A router failure fails safe to occurrence=True so a Jev/LLM outage never "
+            "breaks ingestion."
+        ),
+    )
+    def _route(context: dg.AssetExecutionContext, silver_df: pd.DataFrame) -> pd.DataFrame:
+        df = silver_df.copy()
+        if df.empty:
+            df["occurrence"] = pd.Series(dtype=bool)
+            df["analysis"] = pd.Series(dtype=bool)
+            df["routeDecidedBy"] = pd.Series(dtype=object)
+            return df
+        try:
+            llm = make_llm_provider("signal")
+        except Exception:  # noqa: BLE001 — provider construction must not break ingest
+            context.log.warning(
+                "[%s route] LLM provider unavailable — Gate 3 (LLM) will be skipped "
+                "and abstained items fail safe to occurrence", src, exc_info=True,
+            )
+            llm = None
+        metrics = RouterMetrics()
+        occ, ana, by, errors = [], [], [], 0
+        for row in df.to_dict("records"):
+            ext_id = row.get("externalId")
+            try:
+                rec = IntakeRecord.from_signal_input(
+                    row["signalInput"], external_id=ext_id,
+                    source=src, published_at=row.get("publishedAt"),
+                )
+                d = route(rec, llm=llm, metrics=metrics)
+                occ.append(d.occurrence)
+                ana.append(d.analysis)
+                by.append(d.decided_by)
+            except Exception as exc:  # noqa: BLE001 — shadow router must never break ingest
+                # Fail safe: keep in the event branch (today's path), but record the
+                # cause and the item so a systematic failure (bad input, broken
+                # provider, code bug) is diagnosable, not just a bare counter.
+                context.log.warning(
+                    "[%s route] routing failed for externalId=%s (%s: %s) — defaulting to occurrence",
+                    src, ext_id, type(exc).__name__, exc,
+                )
+                occ.append(True)
+                ana.append(False)
+                by.append("error")
+                errors += 1
+        df["occurrence"] = occ
+        df["analysis"] = ana
+        df["routeDecidedBy"] = by
+        analysis_only = int(((~df["occurrence"]) & df["analysis"]).sum())
+        neither = int(((~df["occurrence"]) & (~df["analysis"])).sum())
+        context.add_output_metadata({
+            "rows": len(df),
+            "occurrence": int(df["occurrence"].sum()),
+            "analysis": int(df["analysis"].sum()),
+            "analysis_only": analysis_only,
+            "neither": neither,
+            "router_errors": errors,
+            "llm_fallback_rate": round(metrics.llm_fallback_rate, 4),
+        })
+        context.log.info(
+            "[%s route] rows=%d occurrence=%d analysis=%d analysis_only=%d neither=%d "
+            "errors=%d llm_fallback_rate=%.3f",
+            src, len(df), int(df["occurrence"].sum()), int(df["analysis"].sum()),
+            analysis_only, neither, errors, metrics.llm_fallback_rate,
+        )
+        return df
+
+    @dg.asset(
         name=f"{src}_reconcile",
         pool=gold_pool(src),
         group_name=group,
-        ins={"silver_df": dg.AssetIn(key=f"{src}_silver")},
+        ins={"silver_df": dg.AssetIn(key=f"{src}_route" if router_on else f"{src}_silver")},
         description=(
             "Resolve supersession groups against the whole gold table (not just this "
             "batch); drop superseded rows and flag retractions. Pass-through if the "
@@ -408,12 +498,30 @@ def build_gx_source_assets(source: GXSource) -> list:
         ),
     )
     def _reconcile(context: dg.AssetExecutionContext, silver_df: pd.DataFrame) -> pd.DataFrame:
-        """Must sit between `_silver` (it reads `signalInput`) and `_classify`:
+        """Must sit between `_route` (it reads `signalInput`) and `_classify`:
         a retracted row must never reach `_match`, which would fold it into
         event severity/casualties totals. Gold is read by plain call, not an
         `AssetIn` on `<source>_gold`: gold depends on this asset, so that would
         be a cycle (same as `_load_open_gold_event_ids`)."""
         df = silver_df.copy()
+        # Ingestion-router gate (C-1445 slice 3): the event branch processes only
+        # occurrence/both rows. SHADOW by default — log what WOULD drop but keep
+        # every row, so nothing changes until settings.router_gate_active flips on
+        # (per source) once the context branch (slice 4) gives analysis rows a home.
+        if "occurrence" in df.columns and not df.empty:
+            would_drop = int((~df["occurrence"]).sum())
+            if settings.router_gate_active:
+                if would_drop:
+                    context.log.info(
+                        "[%s reconcile] router gate ACTIVE — dropped %d non-occurrence row(s)",
+                        src, would_drop,
+                    )
+                df = df[df["occurrence"]].copy()
+            elif would_drop:
+                context.log.info(
+                    "[%s reconcile] router gate SHADOW — would drop %d non-occurrence row(s) (kept)",
+                    src, would_drop,
+                )
         hooks = _group_hooks()
         if df.empty or hooks is None:
             # Every row survives; `_match` still reads `groupKey`/`retracted`.
@@ -697,6 +805,9 @@ def build_gx_source_assets(source: GXSource) -> list:
                 "groupKey": row.groupKey,
                 "retracted": row.retracted,
                 "signalInput": row.signalInput,
+                # Router label carried into gold so `_push` can exclude analysis-only
+                # rows cross-run (C-1445 slice 3). None for non-router sources.
+                "routeOccurrence": getattr(row, "occurrence", None),
             })
             casualties = (row.signalInput or {}).get("casualties")
             if casualties is not None:
@@ -839,6 +950,22 @@ def build_gx_source_assets(source: GXSource) -> list:
             # create fails below is retried from gold, not from the source.
             commit_watermark()
         todo = iceberg_signals.signals_to_sync(signals_table, can_update=content_update_input is not None)
+
+        # Router gate at the materialization boundary (C-1445 slice 3): when active,
+        # a gold row the router labelled analysis-only (routeOccurrence is False) is
+        # never created — even one stored by an earlier shadow run whose push failed
+        # and is only now being retried. The reconcile gate is batch-scoped and would
+        # miss such a leftover; `signals_to_sync` scans the whole table, so this is
+        # the only place that makes "analysis-only → no Signal" hold across runs.
+        if settings.router_gate_active and todo.get("create"):
+            kept = [r for r in todo["create"] if r.get("routeOccurrence") is not False]
+            dropped = len(todo["create"]) - len(kept)
+            if dropped:
+                context.log.info(
+                    "[%s push] router gate ACTIVE — skipped %d analysis-only gold row(s) (no Signal)",
+                    src, dropped,
+                )
+            todo["create"] = kept
 
         counts = {
             "created": 0, "updated": 0, "probed": 0, "not_found": 0, "failed": 0, "conflict": 0, "aliased": 0,
@@ -1044,11 +1171,11 @@ def build_gx_source_assets(source: GXSource) -> list:
 
     job = dg.define_asset_job(
         name=f"{src}_gx",
-        selection=[_bronze, *extract_assets, _silver, _reconcile, _classify, _geo, _temporal, _match, _gold, _push],
+        selection=[_bronze, *extract_assets, _silver, *([_route] if router_on else []), _reconcile, _classify, _geo, _temporal, _match, _gold, _push],
         tags=max_runtime_tags(3600),
     )
 
-    defs = [_bronze, *extract_assets, _silver, _reconcile, _classify, _geo, _temporal, _match, _gold, _push, *checks, job]
+    defs = [_bronze, *extract_assets, _silver, *([_route] if router_on else []), _reconcile, _classify, _geo, _temporal, _match, _gold, _push, *checks, job]
     # Only a source whose sole ingestion path is this job gets a trigger (see
     # IDMCGXSource). RUNNING: a fresh sensor name inherits no UI toggle state.
     poll_interval_minutes = getattr(source, "poll_interval_minutes", None)
