@@ -253,6 +253,12 @@ class Settings(BaseSettings):
     # router_deny_threshold.
     router_assert_threshold: float = 0.6
     router_deny_threshold: float = 0.4
+    # Event-branch gate (C-1445 slice 3, gx_pipeline `_reconcile`). False (default)
+    # = SHADOW: the router labels every item and logs what it WOULD drop, but every
+    # row still flows to materialization — no behavior change. True = the event
+    # branch drops analysis-only rows (no Signal). Flip per source only once the
+    # context branch (slice 4) gives analysis rows a home, else their data is lost.
+    router_gate_active: bool = False
 
     @model_validator(mode="after")
     def _check_router_thresholds(self) -> "Settings":
