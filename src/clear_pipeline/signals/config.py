@@ -259,6 +259,16 @@ class Settings(BaseSettings):
     # branch drops analysis-only rows (no Signal). Flip per source only once the
     # context branch (slice 4) gives analysis rows a home, else their data is lost.
     router_gate_active: bool = False
+    # Context-branch write (C-1445 slice 4, gx_pipeline `_context`). False (default)
+    # = SHADOW: the `_context` asset counts/logs the analysis-labelled rows it WOULD
+    # ingest but writes nothing — no embedding cost, no clear-api mutation. True =
+    # analysis/`both` rows are embedded and upserted into the knowledgebase. Rollout
+    # order per source: land (shadow) → `router_context_active` True (analysis rows
+    # now land in context) → `router_gate_active` True (event branch drops
+    # analysis-only rows). Flipping the gate before the context write means
+    # analysis-only rows are dropped from events yet never reach context — the one
+    # window where their data is lost. `_check_router_rollout` warns on that ordering.
+    router_context_active: bool = False
 
     @model_validator(mode="after")
     def _check_router_thresholds(self) -> "Settings":
@@ -271,6 +281,24 @@ class Settings(BaseSettings):
             raise ValueError(
                 "router thresholds must satisfy "
                 f"0 <= router_deny_threshold ({lo}) < router_assert_threshold ({hi}) <= 1"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_router_rollout(self) -> "Settings":
+        """Warn (don't reject) on the one unsafe flag ordering: the event gate
+        active while the context write is still shadow. In that window an
+        analysis-only item is dropped from the event branch yet never ingested
+        into the context branch, so its data is lost. A deliberate drop-only
+        config is legitimate (hence a warning, not an error), but it is almost
+        always a mis-sequenced rollout — enable `router_context_active` first."""
+        if self.router_gate_active and not self.router_context_active:
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "router_gate_active is True but router_context_active is False: "
+                "analysis-only items will be dropped from the event branch and NOT "
+                "ingested into context (data loss). Enable router_context_active first.",
             )
         return self
 
