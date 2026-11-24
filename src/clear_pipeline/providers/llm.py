@@ -170,11 +170,21 @@ class UnusableResponseError(RuntimeError):
     """
 
 
-def _require_json(text: str, model: str, expects_json: bool) -> None:
+def _require_json(text: str, model: str, expects_json: bool, stop_reason: str | None) -> None:
     """Raise `UnusableResponseError` when a caller asked for JSON and `text`
     holds none. Runs AFTER the empty check, so an empty body still reads as
-    `EmptyResponseError` and nothing about that path changes."""
-    if expects_json and parse_json_object(text) is None:
+    `EmptyResponseError` and nothing about that path changes.
+
+    A reply CUT OFF at `max_tokens` is exempt. It is unparseable *because* it
+    was truncated, which is a different problem with its own recovery in the
+    caller — split the call, or raise the cap (clear C-1609) — and the fallback
+    could not help anyway, since it would be given the same cap and cut off at
+    the same place. Raising here would hide the stop reason from the caller and
+    turn a recoverable truncation into a dropped field.
+    """
+    if not expects_json or stop_reason == STOP_LENGTH:
+        return
+    if parse_json_object(text) is None:
         raise UnusableResponseError(
             f"no JSON object in the {len(text)}-character text response from {model}",
         )
@@ -536,7 +546,7 @@ class AnthropicProvider:
         text = _strip_code_fence("".join(getattr(b, "text", "") for b in response.content)).strip()
         if not text:
             raise EmptyResponseError(f"empty text response from {self.model}")
-        _require_json(text, self.model, expects_json)
+        _require_json(text, self.model, expects_json, self.last_stop_reason)
         return text
 
 
@@ -878,7 +888,7 @@ class OpenAICompatibleProvider:
         text = _strip_code_fence(raw.choices[0].message.content or "").strip()
         if not text:
             raise EmptyResponseError(f"empty text response from {self.model}")
-        _require_json(text, self.model, expects_json)
+        _require_json(text, self.model, expects_json, self.last_stop_reason)
         return text
 
 
