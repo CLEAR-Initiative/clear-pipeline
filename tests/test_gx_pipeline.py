@@ -434,6 +434,8 @@ def _run_with_context(tmp_path, route_fn, *, context_active, gate_active=False):
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_context_active", context_active),
         patch("clear_pipeline.providers.embedding.make_embedding_provider", return_value=_FakeEmbedder()),
         patch("clear_pipeline.providers.clear_api.upsert_knowledgebase_chunks", side_effect=fake_upsert),
+        # Geocoder off in tests (coord→location is unit-tested in test_router_context).
+        patch("clear_pipeline.providers.nominatim.reverse", return_value=None),
         patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
     ):
         mock_classify.return_value.relevance = 0.9
@@ -461,6 +463,9 @@ def test_router_context_active_ingests_analysis_rows(tmp_path):
     )
     assert len(kb_upserts) == 2
     assert all(u["report_id"].startswith("fakesrc:") for u in kb_upserts)
+    # event_type is extracted BEFORE the router now (C-1445 slice 4), so the context
+    # chunk carries it — not the empty list it would be if classify ran downstream.
+    assert all(u["chunks"][0]["eventTypes"] == ["conflict"] for u in kb_upserts)
     # Gate still shadow, so the event branch is untouched.
     assert len(created) == 2
 
@@ -834,9 +839,15 @@ def test_reconcile_fails_rather_than_overwrite_a_concurrent_gold_write(tmp_path)
         patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", harness.warehouse),
         patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", harness.catalog_uri),
         patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=harness._create_signal),
-        patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal"),
+        patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
         patch.object(iceberg_signals, "signals_in_groups", side_effect=read_then_concurrent_write),
     ):
+        # classify runs before reconcile now (C-1445 slice 4), so its output is
+        # materialized (pickled) even on a run that fails at reconcile — give the
+        # mock picklable field values instead of bare Mocks.
+        mock_classify.return_value.relevance = 0.9
+        mock_classify.return_value.type_level_2 = "conflict"
+        mock_classify.return_value.disaster_types = ["cv"]
         result = dg.materialize(harness.assets + harness.checks, raise_on_error=False)
 
     failures = {e.step_key: e.event_specific_data.error.cause.cls_name
