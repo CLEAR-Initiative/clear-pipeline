@@ -16,12 +16,11 @@ off the *one* record, with no second parse (design §3, §5.2).
 
 **Locations.** A routed signal (e.g. sudan_witness) often has coordinates but
 no resolved ``location_id`` at the fork (``_geo`` runs on the event branch,
-downstream). So when the record has only coordinates, this module
-reverse-geocodes them through LocationIQ (``providers.nominatim.reverse``) and
-resolves the admin-1 (state) and admin-2 (district) names to clear-api location
-ids — otherwise location-scoped KB search would miss the chunk. Best-effort:
-a disabled/limited geocoder leaves the chunk with whatever ids the record
-already had.
+downstream). So when the record has only coordinates, this module reverse-geocodes
+them to admin-1 (state) / admin-2 (district) CLEAR location ids via the shared
+``providers.geoparser.location_ids_from_coords`` helper — otherwise location-scoped
+KB search would miss the chunk. Best-effort: a disabled/limited geocoder leaves the
+chunk with whatever ids the record already had.
 
 **Retries.** Embedding and the KB upsert are wrapped in a bounded retry so a
 transient provider/transport hiccup does not drop the write. A 4xx from
@@ -48,7 +47,7 @@ from clear_pipeline.defs.knowledgebase.chunks import (
     CHUNK_TOKENS,
     _slice_into_chunks,
 )
-from clear_pipeline.providers import clear_api, nominatim
+from clear_pipeline.providers import clear_api, geoparser
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -112,48 +111,17 @@ def _record_text(rec: "IntakeRecord") -> str:
     return "\n\n".join(parts)
 
 
-def _coords_to_location_ids(lat: float, lng: float, log: "Logger") -> list[str]:
-    """Reverse-geocode a coordinate to its admin-2 (district) and admin-1 (state)
-    clear-api location ids via LocationIQ. Returns finest-first, best-effort:
-    an empty list when the geocoder is disabled/limited or nothing resolves."""
-    try:
-        res = nominatim.reverse(lat, lng)
-    except Exception as exc:  # noqa: BLE001 — geocoder is best-effort, never fatal
-        log.warning("[context] reverse geocode failed for %s,%s: %s", lat, lng, exc)
-        return []
-    if not res:
-        return []
-    addr = res.get("address") or {}
-    # Nominatim/LocationIQ admin naming → clear-api admin levels (1=state, 2=district).
-    a2 = addr.get("county") or addr.get("state_district") or addr.get("district")
-    a1 = addr.get("state") or addr.get("region")
-    ids: list[str] = []
-    for name, level in ((a2, 2), (a1, 1)):
-        if not name:
-            continue
-        try:
-            lid = clear_api.resolve_location(name=name, admin_level=level)
-        except clear_api.ClearApiError:
-            raise
-        except Exception as exc:  # noqa: BLE001 — a transport hiccup is not fatal
-            log.warning("[context] resolve_location hiccup for %s (L%d): %s", name, level, exc)
-            lid = None
-        if lid and lid not in ids:
-            ids.append(lid)
-    return ids
-
-
 def _location_ids(rec: "IntakeRecord", log: "Logger") -> list[str]:
     """Resolved location ids for the KB row. Prefers the record's own resolved
     location; otherwise reverse-geocodes its coordinates to admin-1/2 (the usual
-    case for routed signals, which carry lat/lng but no resolved id at the fork);
-    always appends the record's country anchors so country-scoped search still
-    hits. Deduped, finest-first."""
+    case for routed signals, which carry lat/lng but no resolved id at the fork)
+    via the shared geoparser helper; always appends the record's country anchors
+    so country-scoped search still hits. Deduped, finest-first."""
     ids: list[str] = []
     if rec.location_id:
         ids.append(rec.location_id)
     elif rec.lat is not None and rec.lng is not None:
-        ids.extend(_coords_to_location_ids(rec.lat, rec.lng, log))
+        ids.extend(geoparser.location_ids_from_coords(rec.lat, rec.lng, log=log))
     for cid in rec.country_ids or []:
         if cid not in ids:
             ids.append(cid)
