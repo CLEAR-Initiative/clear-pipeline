@@ -5,8 +5,15 @@ One call used to translate a whole situation analysis into every locale. It ran
 6-minute lock expired under it (so 3-4 drains translated the same analysis at
 once), and the queue rows were cleared, so the analysis was never translated.
 
+A later incident (clear C-1609) found the one shape that split cannot help: a
+single long field in a single locale. Prod cut off an event's `ar` description
+while `fr` and `es` translated the identical source, so the cap — sized from
+the source text, blind to the target language — was the thing at fault, and it
+is now raised before the field is given up on.
+
 Covered here: a cut-off reply is reported as truncation and never parsed; a
 large entity is split into per-locale calls sized by `_CALL_BUDGET_CHARS`; a
+field that cannot be split is retried at a bigger cap; a
 locale is written once, when it is finished, so its queue row is never deleted
 while work remains; a failed locale is retried a bounded number of times; the
 lock is renewed for as long as the work runs. clear-api / the LLM / Redis are
@@ -36,6 +43,17 @@ from clear_pipeline.providers.translation_hash import HASH_FIELDS, compute_sourc
 
 FIELDS = list(HASH_FIELDS["analysis"])
 EVENT = {"title": "Flood in Kassala", "description": "The Gash river burst its banks."}
+# The C-1609 shape: one field far too long to come back inside a cap sized for
+# a Latin-script target, in an entity whose other field is short.
+LONG_EVENT = {
+    "title": "Flood in Kassala",
+    "description": "The Gash river burst its banks overnight. " * 300,
+}
+
+
+def _echo_text(locales, fields, canonical):
+    """`_echo` for an entity whose fields are plain strings (an event)."""
+    return {loc: {f: f"[{loc}] {canonical[f]}" for f in fields} for loc in locales}
 
 
 def _analysis(chars_per_field: int = 5_000) -> dict:
@@ -131,6 +149,36 @@ def test_token_cap_is_sized_to_the_payload():
     assert huge == tp._TRANSLATE_MAX_TOKENS  # never above the ceiling
 
 
+def test_an_explicit_cap_overrides_the_one_sized_from_the_payload():
+    """`_retry_at_a_bigger_cap` passes a cap in; nothing else does."""
+    llm = _llm(json.dumps({"fr": {"title": "Inondation"}}))
+    with patch.object(tp, "make_llm_provider", return_value=llm):
+        tp._translate_call("event", EVENT, ["fr"], ["title"], max_tokens=12_345)
+
+    assert llm.complete_text.call_args.kwargs["max_tokens"] == 12_345
+
+
+def _ladder(payload_chars: int, locale_count: int = 1) -> list[int]:
+    """Every cap a cut-off call would be queued again at, in order."""
+    caps: list[int] = []
+    cap = None
+    while (cap := tp._next_cap(payload_chars, locale_count, cap)) is not None:
+        caps.append(cap)
+    return caps
+
+
+def test_next_cap_doubles_the_sized_cap_up_to_the_ceiling():
+    # A short payload is capped at the floor, so it has two retries in it.
+    assert _ladder(10) == [2 * tp._MIN_CALL_MAX_TOKENS, tp._TRANSLATE_MAX_TOKENS]
+    # Sized above the floor: doubled, then clamped — never above the ceiling.
+    assert _ladder(6_000) == [24_000, tp._TRANSLATE_MAX_TOKENS]
+    # Already at the ceiling: no retry, because nothing would come out
+    # differently — and the ladder always terminates.
+    assert tp._next_cap(40_000, 1, None) is None
+    assert tp._next_cap(10, 1, tp._TRANSLATE_MAX_TOKENS) is None
+    assert _ladder(1, 8) and all(cap <= tp._TRANSLATE_MAX_TOKENS for cap in _ladder(1, 8))
+
+
 def test_translate_entity_keeps_its_single_call_contract():
     llm = _llm(json.dumps({"fr": {"title": "Inondation"}, "ar": "not an object"}))
     with patch.object(tp, "make_llm_provider", return_value=llm):
@@ -174,7 +222,7 @@ def test_split_call_goes_per_locale_then_halves_the_fields():
 # ── translate_and_upsert: small entities are unchanged ───────────────────────
 
 def test_small_entity_one_call_one_write_and_a_renewed_lock():
-    call = MagicMock(side_effect=lambda et, canonical, locales, fields, entity_id=None: (
+    call = MagicMock(side_effect=lambda et, canonical, locales, fields, entity_id=None, max_tokens=None: (
         _echo(locales, fields, canonical), False,
     ))
     with _env(locales=("ar", "fr")) as env, patch.object(tp, "_translate_call", call):
@@ -201,7 +249,7 @@ def test_large_analysis_is_translated_in_small_calls_and_fully_written():
     canonical = _analysis()
     seen: list[tuple[list[str], list[str]]] = []
 
-    def call(et, canon, locales, fields, entity_id=None):
+    def call(et, canon, locales, fields, entity_id=None, max_tokens=None):
         seen.append((locales, fields))
         return _echo(locales, fields, canon), False
 
@@ -229,7 +277,7 @@ def test_cut_off_call_is_split_and_retried_smaller():
     canonical = _analysis()
     seen: list[list[str]] = []
 
-    def call(et, canon, locales, fields, entity_id=None):
+    def call(et, canon, locales, fields, entity_id=None, max_tokens=None):
         seen.append(fields)
         if len(fields) > 1:
             return None, True  # cut off at the token cap
@@ -243,10 +291,47 @@ def test_cut_off_call_is_split_and_retried_smaller():
     assert _final_rows(env.upsert)["ar"]["sourceHashes"] == compute_source_hashes("analysis", canonical)
 
 
+@pytest.mark.parametrize(
+    "entity_type, canonical, field, echo",
+    [
+        pytest.param("event", LONG_EVENT, "description", _echo_text, id="event-description"),
+        pytest.param("analysis", _analysis(), "sectors", _echo, id="analysis-sectors"),
+    ],
+)
+def test_a_cut_off_field_that_cannot_be_split_is_retried_at_a_bigger_cap(
+    entity_type, canonical, field, echo, fake_redis,
+):
+    """clear C-1609. The field is alone in its call, so there is nothing left to
+    split: the cap is raised instead of the field being given up on. Covered for
+    an event field and an analysis field because the code is shared."""
+    caps: list[int | None] = []
+
+    def call(et, canon, locales, fields, entity_id=None, max_tokens=None):
+        caps.append(max_tokens)
+        # Cut off at the cap sized from the source; fine once it is raised.
+        if field in fields and max_tokens is None:
+            return None, True
+        return echo(locales, fields, canon), False
+
+    with (
+        _env(redis=fake_redis, locales=("ar",)) as env,
+        patch.object(tp, "_translate_call", side_effect=call),
+    ):
+        outcome = tp.translate_and_upsert(entity_type, "e1", canonical)
+
+    assert outcome == tp.TRANSLATED
+    # Exactly one retry, at the first raised cap — not a scattergun.
+    first_raised = _ladder(tp._payload_chars(canonical, [field]))[0]
+    assert [cap for cap in caps if cap is not None] == [first_raised]
+    row = _final_rows(env.upsert)["ar"]
+    assert field in row["data"]
+    assert row["sourceHashes"] == compute_source_hashes(entity_type, canonical)
+
+
 def test_unfinished_locale_is_not_written_so_its_queue_row_survives(fake_redis, caplog):
     canonical = _analysis()
 
-    def call(et, canon, locales, fields, entity_id=None):
+    def call(et, canon, locales, fields, entity_id=None, max_tokens=None):
         if locales == ["ar"] and "sectors" in fields:
             return None, False  # malformed JSON for this one call
         return _echo(locales, fields, canon), False
@@ -276,7 +361,7 @@ def test_unfinished_locale_is_not_written_so_its_queue_row_survives(fake_redis, 
 def test_a_locale_left_for_retry_gets_a_queue_row_even_if_it_never_had_one(fake_redis):
     # Only ar was queued (fr's enqueue failed earlier), but both are translated.
     # The reply has ar and no fr: ar is written, fr must end up queued.
-    def call(et, canon, locales, fields, entity_id=None):
+    def call(et, canon, locales, fields, entity_id=None, max_tokens=None):
         return {"ar": {f: f"[ar] {f}" for f in fields}}, False
 
     with _env(redis=fake_redis, locales=("ar", "fr")) as env, patch.object(tp, "_translate_call", side_effect=call):
@@ -306,7 +391,7 @@ def test_a_run_that_dies_part_way_leaves_every_unfinished_locale_queued():
     canonical = _analysis()
     events: list[str] = []
 
-    def call(et, canon, locales, fields, entity_id=None):
+    def call(et, canon, locales, fields, entity_id=None, max_tokens=None):
         events.append(f"call {locales[0]}")
         if locales == ["fr"]:
             raise ConnectionError("provider went away")  # transport errors propagate
@@ -350,7 +435,7 @@ def test_locales_of_a_large_entity_run_at_the_same_time_each_in_order():
     together = threading.Barrier(3, timeout=5)  # breaks unless 3 calls overlap
     order: dict[str, list[list[str]]] = {"ar": [], "fr": [], "es": []}
 
-    def call(et, canon, locales, fields, entity_id=None):
+    def call(et, canon, locales, fields, entity_id=None, max_tokens=None):
         (locale,) = locales
         if not order[locale]:
             together.wait()  # every locale's FIRST call is in flight at once
@@ -372,7 +457,7 @@ def test_locales_of_a_large_entity_run_at_the_same_time_each_in_order():
 def test_a_small_entity_stays_one_call_on_the_calling_thread():
     threads: list[str] = []
 
-    def call(et, canon, locales, fields, entity_id=None):
+    def call(et, canon, locales, fields, entity_id=None, max_tokens=None):
         threads.append(threading.current_thread().name)
         return _echo(locales, fields, canon), False
 
@@ -405,7 +490,7 @@ def test_a_stopped_run_ends_after_the_calls_in_flight_and_writes_nothing_unfinis
     release = threading.Event()
     calls: list[str] = []
 
-    def call(et, canon, locales, fields, entity_id=None):
+    def call(et, canon, locales, fields, entity_id=None, max_tokens=None):
         calls.append(locales[0])
         in_flight.wait()  # returns once all three locales are inside a call
         all_in_flight.set()
@@ -432,9 +517,51 @@ def test_a_stopped_run_ends_after_the_calls_in_flight_and_writes_nothing_unfinis
     env.mark.assert_not_called()  # and every one is still queued
 
 
+def test_a_stopped_run_does_not_climb_the_ladder():
+    """A retry at a bigger cap is queued, not made on the spot, so `run`'s stop
+    check sits in front of it (Greptile P1 on #235). Torn down mid-ladder, a
+    worker ends after the call it is in rather than paying for the rest of the
+    ladder while the entity lock is held — and the locale is left unwritten, so
+    its queue row survives for the next drain."""
+    # One field, sized under the ceiling, so a retry IS available: what stops
+    # the second call is the cancellation, not the ladder running out.
+    canonical = {"sectors": {"text": "x" * 6_000}}
+    assert _ladder(tp._payload_chars(canonical, ["sectors"]))  # a retry was on offer
+    in_flight = threading.Barrier(3, timeout=5)
+    all_in_flight = threading.Event()
+    release = threading.Event()
+    caps: list[int | None] = []
+
+    def call(et, canon, locales, fields, entity_id=None, max_tokens=None):
+        caps.append(max_tokens)
+        in_flight.wait()  # returns once all three locales are inside a call
+        all_in_flight.set()
+        release.wait(timeout=5)
+        return None, True  # cut off, and already one locale × one field
+
+    def stopped(futures):
+        assert all_in_flight.wait(timeout=5)
+        threading.Timer(0.2, release.set).start()
+        raise _RunStopped
+
+    with (
+        _env() as env,
+        patch.object(tp, "_translate_call", side_effect=call),
+        patch.object(tp, "wait", side_effect=stopped),
+    ):
+        with pytest.raises(_RunStopped):
+            tp.translate_and_upsert("analysis", "a1", canonical)
+
+    # One call per locale, each at the cap sized from the payload: no worker
+    # made the retry it had already queued.
+    assert caps == [None, None, None]
+    env.upsert.assert_not_called()  # nothing finished, so nothing written
+    env.mark.assert_not_called()  # and no locale was dropped from the queue
+
+
 def test_each_locale_logs_when_it_is_done(caplog):
     canonical = _analysis()
-    call = MagicMock(side_effect=lambda et, canon, locales, fields, entity_id=None: (
+    call = MagicMock(side_effect=lambda et, canon, locales, fields, entity_id=None, max_tokens=None: (
         _echo(locales, fields, canon), False,
     ))
     with (
@@ -459,7 +586,7 @@ def test_next_attempt_translates_only_what_is_still_stale():
         "data": {f: {"text": f"[ar] {f}"} for f in done},
         "sourceHashes": {f: fresh[f] for f in done},
     }]
-    call = MagicMock(side_effect=lambda et, canon, locales, fields, entity_id=None: (
+    call = MagicMock(side_effect=lambda et, canon, locales, fields, entity_id=None, max_tokens=None: (
         _echo(locales, fields, canon), False,
     ))
     with _env(stored=stored, locales=("ar",)) as env, patch.object(tp, "_translate_call", call):
@@ -476,7 +603,7 @@ def test_gives_up_after_the_attempt_limit_and_keeps_what_translated(fake_redis, 
     canonical = _analysis()
     fake_redis.store["translate:attempts:analysis:a1"] = tp._MAX_ATTEMPTS - 1
 
-    def call(et, canon, locales, fields, entity_id=None):
+    def call(et, canon, locales, fields, entity_id=None, max_tokens=None):
         if "sectors" in fields:
             return None, False  # malformed again on the last attempt
         return _echo(locales, fields, canon), False
@@ -504,12 +631,21 @@ def test_gives_up_after_the_attempt_limit_and_keeps_what_translated(fake_redis, 
     assert "attempt 3 of 3" in errors[0]
 
 
-def test_a_reply_cut_off_for_one_field_is_given_up_at_once_and_named(fake_redis, caplog):
+def test_a_reply_cut_off_at_every_cap_is_given_up_on_and_named(fake_redis, caplog):
+    """Was `..._for_one_field_is_given_up_at_once_and_named`: a field cut off
+    on its own used to be dropped immediately, on the reasoning that another
+    attempt would be cut off again. That holds only for another attempt at the
+    SAME cap — C-1609 was a cap too small for Arabic, not a payload too long —
+    so the ladder is climbed first. Giving up is still the end of it: at the
+    ceiling there is nothing left to change, and a later drain would be cut off
+    identically, so this is not counted as a retryable attempt."""
     canonical = _analysis()
+    caps: list[int | None] = []
 
-    def call(et, canon, locales, fields, entity_id=None):
+    def call(et, canon, locales, fields, entity_id=None, max_tokens=None):
+        caps.append(max_tokens)
         if "sectors" in fields:
-            return None, True  # cut off, even once it is alone in the call
+            return None, True  # cut off at every cap, alone in the call
         return _echo(locales, fields, canon), False
 
     with (
@@ -519,8 +655,12 @@ def test_a_reply_cut_off_for_one_field_is_given_up_at_once_and_named(fake_redis,
     ):
         outcome = tp.translate_and_upsert("analysis", "a1", canonical)
 
-    assert outcome == tp.UNPARSEABLE  # no retry: it would be cut off again
+    assert outcome == tp.UNPARSEABLE  # no later drain: it would be cut off again
     assert ["sectors"] in [c.args[3] for c in model.call_args_list]  # split down to one field first
+    # Every cap up to the ceiling was tried before giving up, and no more.
+    assert [cap for cap in caps if cap is not None] == _ladder(
+        tp._payload_chars(canonical, ["sectors"]),
+    )
     row = _final_rows(env.upsert)["ar"]
     assert set(row["sourceHashes"]) == set(FIELDS) - {"sectors"}  # the rest is kept
     env.mark.assert_called_once_with("analysis", "a1", "ar")
@@ -546,7 +686,7 @@ def test_nothing_translated_and_attempts_used_up_clears_the_queue(fake_redis):
 
 def test_success_clears_the_attempt_counter(fake_redis):
     fake_redis.store["translate:attempts:event:e1"] = 2
-    call = MagicMock(side_effect=lambda et, canon, locales, fields, entity_id=None: (
+    call = MagicMock(side_effect=lambda et, canon, locales, fields, entity_id=None, max_tokens=None: (
         _echo(locales, fields, canon), False,
     ))
     with _env(redis=fake_redis, locales=("ar",)), patch.object(tp, "_translate_call", call):
@@ -568,7 +708,7 @@ def test_redis_down_means_give_up_not_an_unbounded_retry_loop():
 
 
 def test_a_field_the_model_left_out_is_not_marked_current(fake_redis):
-    def call(et, canon, locales, fields, entity_id=None):
+    def call(et, canon, locales, fields, entity_id=None, max_tokens=None):
         return {"ar": {"title": "فيضان"}}, False  # description missing
 
     with _env(redis=fake_redis, locales=("ar",)) as env, patch.object(tp, "_translate_call", side_effect=call):
@@ -585,7 +725,7 @@ def test_a_field_the_model_left_out_is_not_marked_current(fake_redis):
 
 def test_fields_with_no_text_are_recorded_without_a_model_call():
     canonical = {"title": "Flood in Kassala", "summary": None, "scenarios": [], "needs": {"wash": ""}}
-    call = MagicMock(side_effect=lambda et, canon, locales, fields, entity_id=None: (
+    call = MagicMock(side_effect=lambda et, canon, locales, fields, entity_id=None, max_tokens=None: (
         {loc: {f: f"[{loc}] {f}" for f in fields} for loc in locales}, False,
     ))
     with _env(locales=("ar",)) as env, patch.object(tp, "_translate_call", call):
