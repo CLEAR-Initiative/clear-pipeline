@@ -527,12 +527,14 @@ class AnthropicProvider:
         )
         self._note_usage(response)
         self.last_stop_reason = _normalise_stop_reason(getattr(response, "stop_reason", None))
-        text = _strip_code_fence("".join(getattr(b, "text", "") for b in response.content))
-        # `.strip()`: _strip_code_fence is a NO-OP on an unfenced body (it
-        # returns `text` untouched), so a whitespace-only reply used to pass
-        # `not text` and be returned as a successful "   " — the very thing the
-        # comment below says must not happen (clear C-1635).
-        if not text.strip():
+        # Trimmed here, deterministically, for two reasons: this method's
+        # contract is "the raw text response (stripped)", and
+        # `_strip_code_fence` is a NO-OP on an unfenced body (it returns `text`
+        # untouched) — so without it a whitespace-only reply passed `not text`
+        # and came back as a successful "   ", the very thing the next comment
+        # says must not happen (clear C-1635).
+        text = _strip_code_fence("".join(getattr(b, "text", "") for b in response.content)).strip()
+        if not text:
             raise EmptyResponseError(f"empty text response from {self.model}")
         _require_json(text, self.model, expects_json)
         return text
@@ -873,8 +875,8 @@ class OpenAICompatibleProvider:
         # complete_structured strips them). And an empty/whitespace body is a
         # FAILURE, not a successful "" — returning it would silently poison this
         # chunk's context embedding, so raise to trigger the fallback + breaker.
-        text = _strip_code_fence(raw.choices[0].message.content or "")
-        if not text.strip():  # see the Anthropic path: a no-op fence strip
+        text = _strip_code_fence(raw.choices[0].message.content or "").strip()
+        if not text:
             raise EmptyResponseError(f"empty text response from {self.model}")
         _require_json(text, self.model, expects_json)
         return text
