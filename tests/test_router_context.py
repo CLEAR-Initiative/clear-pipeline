@@ -13,8 +13,9 @@ from unittest.mock import patch
 
 import pytest
 
+from clear_pipeline.defs.knowledgebase import router_context
 from clear_pipeline.defs.knowledgebase.router_context import ingest_intake_records
-from clear_pipeline.providers import clear_api
+from clear_pipeline.providers import clear_api, nominatim
 from clear_pipeline.providers.intake_record import IntakeRecord
 
 _LOG = SimpleNamespace(warning=lambda *a, **k: None, info=lambda *a, **k: None)
@@ -87,7 +88,8 @@ def test_maps_record_fields_into_a_kb_chunk():
     assert chunk["contextPrefix"] == ""
     assert chunk["embedding"] == [0.1, 0.2, 0.3]
     assert chunk["embeddingProvider"] == "fake-provider"
-    assert chunk["locationIds"] == ["loc-9"]
+    # Resolved location + country anchor (no coords on this record, so no geocode).
+    assert chunk["locationIds"] == ["loc-9", "SD"]
     assert chunk["locationPcodes"] == []
     assert chunk["eventTypes"] == ["flood"]
     assert chunk["timeRangeStart"] == "2026-01-01"
@@ -188,6 +190,72 @@ def test_embedding_count_mismatch_raises():
             [_record(external_id="a"), _record(external_id="b")],
             embedder=_ShortEmbedder(), log=_LOG,
         )
+
+
+def test_coordinates_resolved_to_admin_locations():
+    # A routed signal with only lat/lng: reverse-geocode → A2 (district) + A1 (state).
+    patcher, calls = _capture_upsert()
+    reverse_ret = {"address": {"county": "Gezira", "state": "Al Jazirah", "country": "Sudan"}}
+    resolved = {("Gezira", 2): "loc-a2", ("Al Jazirah", 1): "loc-a1"}
+    with patcher, \
+         patch.object(nominatim, "reverse", return_value=reverse_ret), \
+         patch.object(clear_api, "resolve_location",
+                      side_effect=lambda *, name, admin_level: resolved.get((name, admin_level))):
+        ingest_intake_records(
+            [_record(location_id=None, country_ids=[], lat=14.0, lng=33.4)],
+            embedder=_FakeEmbedder(), log=_LOG,
+        )
+    assert calls[0]["chunks"][0]["locationIds"] == ["loc-a2", "loc-a1"]
+
+
+def test_coordinate_geocode_disabled_leaves_no_location():
+    # Geocoder off (reverse returns None) and no other anchor → empty locationIds.
+    patcher, calls = _capture_upsert()
+    with patcher, patch.object(nominatim, "reverse", return_value=None):
+        ingest_intake_records(
+            [_record(location_id=None, country_ids=[], lat=14.0, lng=33.4)],
+            embedder=_FakeEmbedder(), log=_LOG,
+        )
+    assert calls[0]["chunks"][0]["locationIds"] == []
+
+
+def test_resolved_location_skips_geocode():
+    # With a resolved location_id already on the record, no reverse geocode runs.
+    patcher, _calls = _capture_upsert()
+    with patcher, patch.object(nominatim, "reverse") as mock_reverse:
+        ingest_intake_records([_record(lat=14.0, lng=33.4)], embedder=_FakeEmbedder(), log=_LOG)
+    mock_reverse.assert_not_called()
+
+
+def test_transient_upsert_is_retried(monkeypatch):
+    monkeypatch.setattr(router_context, "_SLEEP", lambda _s: None)
+    attempts = {"n": 0}
+
+    def flaky(**kwargs):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise RuntimeError("transient 503")
+        return {"reportId": kwargs["report_id"], "chunksDeleted": 0,
+                "chunksInserted": len(kwargs["chunks"])}
+
+    with patch.object(clear_api, "upsert_knowledgebase_chunks", side_effect=flaky):
+        summary = ingest_intake_records([_record()], embedder=_FakeEmbedder(), log=_LOG)
+    assert summary["records_ingested"] == 1
+    assert attempts["n"] == 2  # failed once, retried, succeeded
+
+
+def test_clear_api_error_is_not_retried(monkeypatch):
+    monkeypatch.setattr(router_context, "_SLEEP", lambda _s: None)
+    attempts = {"n": 0}
+
+    def always_4xx(**_kwargs):
+        attempts["n"] += 1
+        raise clear_api.ClearApiError("bad payload")
+
+    with patch.object(clear_api, "upsert_knowledgebase_chunks", side_effect=always_4xx):
+        summary = ingest_intake_records([_record()], embedder=_FakeEmbedder(), log=_LOG)
+    assert summary["failed"] == 1
+    assert attempts["n"] == 1  # permanent client error — no retry
 
 
 def test_empty_input_is_a_noop():
