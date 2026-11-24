@@ -887,25 +887,37 @@ def test_no_renewer_thread_by_default_or_when_not_acquired():
 NO_JSON = ("No translation needed.", '{"es": {')
 
 
-def _openai(content: str) -> OpenAICompatibleProvider:
+def _openai(content: str, *, stop: str = "stop") -> OpenAICompatibleProvider:
     p = OpenAICompatibleProvider(role="translate", model="m", base_url="http://x", api_key="k")
     p._client = MagicMock()
     p._client.chat.completions.create.return_value = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content=content), finish_reason="stop")],
+        choices=[SimpleNamespace(message=SimpleNamespace(content=content), finish_reason=stop)],
         usage=SimpleNamespace(prompt_tokens=40, completion_tokens=4),
     )
     return p
 
 
-def _anthropic(content: str) -> AnthropicProvider:
+def _anthropic(content: str, *, stop: str = "end_turn") -> AnthropicProvider:
     p = AnthropicProvider(role="translate", model="claude-haiku-4-5", api_key="k")
     p._client = MagicMock()
     p._client.messages.create.return_value = SimpleNamespace(
         content=[SimpleNamespace(type="text", text=content)],
         usage=SimpleNamespace(input_tokens=40, output_tokens=4),
-        stop_reason="end_turn",
+        stop_reason=stop,
     )
     return p
+
+
+# A reply cut off mid-JSON — unparseable, but because it was TRUNCATED. The
+# caller has its own recovery for that (split the call, raise the cap: clear
+# #1609), so the JSON guard must not turn it into a dropped field.
+CUT_OFF_JSON = '{"es": {"title": "Ho'
+# `length` is the OpenAI finish_reason, `max_tokens` the Anthropic stop_reason;
+# both normalise to STOP_LENGTH.
+CUT_OFF = [
+    pytest.param(_openai, "length", id="openai_compat"),
+    pytest.param(_anthropic, "max_tokens", id="anthropic"),
+]
 
 
 @pytest.mark.parametrize("build", [_openai, _anthropic], ids=["openai_compat", "anthropic"])
@@ -1006,6 +1018,52 @@ def test_the_hotline_path_reports_no_json_from_the_fallback_too(caplog):
     ):
         assert tp.translate_ground_message({"text": "مرحبا", "language": "ar"}, ["en"]) is None
     assert "no JSON from the model or its fallback" in caplog.text
+
+
+# ── a cut-off reply is NOT an unusable one ───────────────────────────────────
+#
+# Greptile P1 on #237, and it was right: with a REAL provider, a reply cut off
+# mid-JSON is unparseable, so the new guard raised before `_translate_call`
+# could read STOP_LENGTH. That returned `(None, False)` instead of
+# `(None, True)`, `_split_call` and `_next_cap` never ran, and yesterday's
+# #1609 fix was silently reverted. The truncation tests above patch
+# `make_llm_provider` with a MagicMock, so they never executed the guard —
+# every test here uses a real provider instead.
+
+@pytest.mark.parametrize(("build", "stop"), CUT_OFF)
+def test_a_cut_off_reply_is_returned_so_the_caller_can_recover(build, stop):
+    provider = build(CUT_OFF_JSON, stop=stop)
+
+    # No raise: the body holds no parseable JSON, but the stop reason says why.
+    assert provider.complete_text(system="s", user="u", expects_json=True) == CUT_OFF_JSON
+    assert provider.last_stop_reason == STOP_LENGTH
+
+
+def test_the_fallback_is_not_paid_for_a_cut_off_reply():
+    # It would be given the same max_tokens and cut off in the same place.
+    primary = _openai(CUT_OFF_JSON, stop="length")
+    fallback = _anthropic('{"es": {"title": "Hola"}}')
+    fb = FallbackProvider(primary, fallback)
+
+    assert fb.complete_text(system="s", user="u", expects_json=True) == CUT_OFF_JSON
+    fallback._client.messages.create.assert_not_called()
+    assert fb.model == primary.model
+
+
+def test_truncation_reaches_the_translator_through_a_real_provider(caplog):
+    """The integration the mocked truncation tests cannot cover: a real provider
+    with a cut-off body must still reach `run()` as `_CUT_OFF`, or the #1609
+    ladder is unreachable."""
+    provider = _openai(CUT_OFF_JSON, stop="length")
+    with (
+        patch.object(tp, "make_llm_provider", return_value=provider),
+        caplog.at_level(logging.WARNING, logger=tp.logger.name),
+    ):
+        out, truncated = tp._translate_call("event", EVENT, ["fr"], ["title"], entity_id="e1")
+
+    assert (out, truncated) == (None, True)  # == _CUT_OFF: split, or raise the cap
+    assert "reply cut off at max_tokens" in caplog.text
+    assert "no JSON from the model or its fallback" not in caplog.text
 
 
 # ── providers record why the reply stopped ───────────────────────────────────
