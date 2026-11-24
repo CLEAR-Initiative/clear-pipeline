@@ -30,6 +30,7 @@ from clear_pipeline.providers.router import RoutingDecision
 
 _OCCURRENCE = RoutingDecision(occurrence=True, analysis=False, decided_by="source_kind")
 _ANALYSIS_ONLY = RoutingDecision(occurrence=False, analysis=True, decided_by="source_kind")
+_BOTH = RoutingDecision(occurrence=True, analysis=True, decided_by="source_kind")
 
 
 def test_registered_sources_conform_to_protocol():
@@ -378,6 +379,127 @@ def test_router_scoped_per_source():
     assert "fakesrc_route" in _route_keys({"fakesrc"})
 
 
+def test_context_asset_scoped_per_source():
+    # The context branch exists only for ROUTER_SOURCES, alongside _route.
+    def _keys(enabled):
+        with patch("clear_pipeline.defs.gx_pipeline.factory.ROUTER_SOURCES", frozenset(enabled)):
+            return {k.to_user_string() for d in build_gx_source_assets(FakeSource())
+                    if isinstance(d, dg.AssetsDefinition) for k in d.keys}
+
+    assert "fakesrc_context" not in _keys(set())
+    assert "fakesrc_context" in _keys({"fakesrc"})
+
+
+class _FakeEmbedder:
+    provider_name = "fake-provider"
+    model = "fake-model"
+
+    def embed(self, texts, *, input_type="document"):
+        from types import SimpleNamespace
+        return [SimpleNamespace(embedding=[0.1, 0.2, 0.3]) for _ in texts]
+
+
+def _run_with_context(tmp_path, route_fn, *, context_active, gate_active=False):
+    """Materialize the whole gx chain (including `_context`) for FakeSource with a
+    fixed routing function. Returns (signals_created, kb_upserts): the clear-api
+    Signals the event branch pushed, and the knowledgebase upserts the context
+    branch made (kwargs per call)."""
+    fake_s3 = FakeS3()
+    created = []
+    kb_upserts = []
+
+    def fake_create_signal(input_data):
+        row = {**input_data, "id": f"sig-{len(created)}",
+               "generalLocation": {"id": "loc-1", "level": 2, "ancestorIds": []}}
+        created.append(row)
+        return row
+
+    def fake_upsert(**kwargs):
+        kb_upserts.append(kwargs)
+        return {"reportId": kwargs["report_id"], "chunksDeleted": 0,
+                "chunksInserted": len(kwargs["chunks"])}
+
+    with patch("clear_pipeline.defs.gx_pipeline.factory.ROUTER_SOURCES", frozenset({"fakesrc"})):
+        defs_list = build_gx_source_assets(FakeSource())
+    assets = [d for d in defs_list if isinstance(d, dg.AssetsDefinition)]
+    checks = [d for d in defs_list if isinstance(d, dg.AssetChecksDefinition)]
+    with (
+        patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
+        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+        patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
+        patch("clear_pipeline.defs.gx_pipeline.factory.route", side_effect=route_fn),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_gate_active", gate_active),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_context_active", context_active),
+        patch("clear_pipeline.providers.embedding.make_embedding_provider", return_value=_FakeEmbedder()),
+        patch("clear_pipeline.providers.clear_api.upsert_knowledgebase_chunks", side_effect=fake_upsert),
+        # Geocoder off in tests (coord→location is unit-tested in test_router_context).
+        patch("clear_pipeline.providers.nominatim.reverse", return_value=None),
+        patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
+    ):
+        mock_classify.return_value.relevance = 0.9
+        mock_classify.return_value.type_level_2 = "conflict"
+        mock_classify.return_value.disaster_types = ["cv"]
+        result = dg.materialize(assets + checks)
+    assert result.success
+    return created, kb_upserts
+
+
+def test_router_context_shadow_writes_nothing(tmp_path):
+    # SHADOW (default): analysis rows are counted but never embedded/upserted.
+    created, kb_upserts = _run_with_context(
+        tmp_path, lambda *a, **k: _ANALYSIS_ONLY, context_active=False,
+    )
+    assert kb_upserts == []
+    # Event branch unaffected (gate shadow): both records still become Signals.
+    assert len(created) == 2
+
+
+def test_router_context_active_ingests_analysis_rows(tmp_path):
+    # ACTIVE: every analysis-labelled row is ingested into the knowledgebase.
+    created, kb_upserts = _run_with_context(
+        tmp_path, lambda *a, **k: _ANALYSIS_ONLY, context_active=True,
+    )
+    assert len(kb_upserts) == 2
+    assert all(u["report_id"].startswith("fakesrc:") for u in kb_upserts)
+    # event_type is extracted BEFORE the router now (C-1445 slice 4), so the context
+    # chunk carries it — not the empty list it would be if classify ran downstream.
+    assert all(u["chunks"][0]["eventTypes"] == ["conflict"] for u in kb_upserts)
+    # Gate still shadow, so the event branch is untouched.
+    assert len(created) == 2
+
+
+def test_router_context_both_fans_to_both_branches(tmp_path):
+    # AC2: a `both` row lands in context AND events off the one record — even with
+    # the event gate ACTIVE (occurrence keeps it) and the context write ACTIVE.
+    created, kb_upserts = _run_with_context(
+        tmp_path, lambda *a, **k: _BOTH, context_active=True, gate_active=True,
+    )
+    assert len(created) == 2          # occurrence → event branch
+    assert len(kb_upserts) == 2       # analysis → context branch
+    # Same records, no re-parse: the context report id (`<source>:<externalId>`)
+    # is exactly the event branch's Signal externalId, off the one intake record.
+    assert {u["report_id"] for u in kb_upserts} == {c["externalId"] for c in created}
+
+
+def test_router_context_only_analysis_rows_ingested(tmp_path):
+    # Mixed routing with both flags ACTIVE: occurrence-only rows go to events only,
+    # analysis-only rows go to context only — a clean complementary split.
+    def _route_fn(rec, **_kw):
+        return _OCCURRENCE if "near" in (rec.title or "") else _ANALYSIS_ONLY
+
+    created, kb_upserts = _run_with_context(
+        tmp_path, _route_fn, context_active=True, gate_active=True,
+    )
+    # Event branch: only the occurrence ("near Testville").
+    assert len(created) == 1
+    assert "near" in created[0]["title"]
+    # Context branch: only the analysis-only row ("Clash in Testville", no "near").
+    assert len(kb_upserts) == 1
+    assert "near" not in kb_upserts[0]["report_title"]
+
+
 def test_gx_pipeline_end_to_end(tmp_path):
     fake_s3 = FakeS3()
     iceberg_warehouse = f"file://{tmp_path / 'warehouse'}"
@@ -717,9 +839,15 @@ def test_reconcile_fails_rather_than_overwrite_a_concurrent_gold_write(tmp_path)
         patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", harness.warehouse),
         patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", harness.catalog_uri),
         patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=harness._create_signal),
-        patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal"),
+        patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
         patch.object(iceberg_signals, "signals_in_groups", side_effect=read_then_concurrent_write),
     ):
+        # classify runs before reconcile now (C-1445 slice 4), so its output is
+        # materialized (pickled) even on a run that fails at reconcile — give the
+        # mock picklable field values instead of bare Mocks.
+        mock_classify.return_value.relevance = 0.9
+        mock_classify.return_value.type_level_2 = "conflict"
+        mock_classify.return_value.disaster_types = ["cv"]
         result = dg.materialize(harness.assets + harness.checks, raise_on_error=False)
 
     failures = {e.step_key: e.event_specific_data.error.cause.cls_name

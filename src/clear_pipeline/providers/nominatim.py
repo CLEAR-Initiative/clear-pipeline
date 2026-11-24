@@ -2,13 +2,16 @@
 
 Talks to a Nominatim-compatible HTTP API (currently LocationIQ; could swap
 to MapTiler / self-hosted Nominatim by changing settings only). All callers
-go through a persistent cache (clear-api's `nominatim_cache` table) — only
-true cache misses hit the upstream geocoder. Negative results (no_result,
-error) are cached too so we don't re-ask the same dead question.
+go through a Redis cache (shared across workers via `settings.redis_url`, the
+same store the rate-limiter and circuit-breaker below use) — only true cache
+misses hit the upstream geocoder. Negative results (no_result, error) are
+cached too so we don't re-ask the same dead question.
 
-Three layers of protection:
-  - **Cache** (persistent, via clear-api): primary lookup path. Successful
-    geocodes cached ~6 months; empty results ~30 days; errors 1 hour.
+Three layers of protection, all Redis-backed:
+  - **Cache** (Redis, shared across workers): primary lookup path. Successful
+    geocodes cached ~6 months; empty results ~7 days; errors 1 hour. Durability
+    rides on the Redis deployment — an eviction/flush just re-warms the cache
+    against the geocoder, it never corrupts a result.
   - **Rate limit** (Redis-shared across workers): minimum interval between
     upstream calls — defaults to 1 req/sec, well under LocationIQ's 2/sec
     burst limit. Workers sleep until the next slot is available.
@@ -34,7 +37,6 @@ from typing import Any
 import httpx
 import redis
 
-from clear_pipeline.providers import clear_api as graphql
 from clear_pipeline.signals.config import settings
 
 logger = logging.getLogger(__name__)
@@ -158,24 +160,34 @@ def _wait_for_rate_limit_slot() -> None:
     _redis.set(_RATE_LIMIT_KEY, time.time(), ex=60 * 60)
 
 
-# ─── Cache helpers ────────────────────────────────────────────────────────
+# ─── Cache helpers (Redis, shared across workers) ─────────────────────────
+
+# One namespace for every geocoder cache entry. The query hash already folds
+# in endpoint + normalised query + params, so it alone keys the entry.
+_CACHE_KEY_PREFIX = "nominatim:cache:"
 
 
 def _cache_lookup(query_hash: str) -> dict | None:
     """Returns the cached response payload if a usable entry exists.
-    Returns the literal dict {'status': 'no_result'} for cached negative
-    results so the caller can short-circuit without re-asking upstream.
-    Returns None when there is no cache entry at all (a real miss)."""
+    Returns {'status': 'no_result'|'error', 'responseJson': ...} for cached
+    negative results so the caller can short-circuit without re-asking upstream.
+    Returns None when there is no entry at all (a real miss) or Redis is
+    unreachable (degrade to a live lookup rather than fail)."""
     try:
-        entry = graphql.get_nominatim_cache_entry(query_hash)
-    except Exception as exc:
+        raw = _redis.get(_CACHE_KEY_PREFIX + query_hash)
+    except Exception as exc:  # noqa: BLE001 — a cache outage is a miss, not a failure
         logger.warning("[nominatim] cache lookup failed (treating as miss): %s", exc)
         return None
-    if not entry:
+    if raw is None:
         return None
-    # `responseJson` arrives as a parsed dict/list because clear-api stores
-    # it as JSONB and the GraphQL JSON scalar passes it through.
-    return {"status": entry["status"], "responseJson": entry.get("responseJson")}
+    try:
+        entry = json.loads(raw)
+    except (TypeError, ValueError):
+        logger.warning(
+            "[nominatim] unparseable cache entry (hash=%s) — treating as miss", query_hash[:8],
+        )
+        return None
+    return {"status": entry.get("status"), "responseJson": entry.get("responseJson")}
 
 
 def _cache_write(
@@ -186,24 +198,28 @@ def _cache_write(
     response_json: Any,
     status: str,
 ) -> None:
-    """Persist a response to the cache. Picks the TTL from settings based
-    on status. Failures are logged but never propagate."""
+    """Persist a response to the Redis cache under a status-dependent TTL
+    (SETEX). Picks the TTL from settings based on status (ok / no_result /
+    error). Failures are logged but never propagate — a cache write never
+    blocks a geocode."""
     if status == "ok":
         ttl = settings.geocoder_cache_ttl_ok_seconds
     elif status == "no_result":
         ttl = settings.geocoder_cache_ttl_no_result_seconds
     else:
         ttl = settings.geocoder_cache_ttl_error_seconds
+    payload = json.dumps(
+        {
+            "status": status,
+            "responseJson": response_json if response_json is not None else {},
+            # Kept for debuggability when eyeballing a key; not read back.
+            "query": query,
+            "endpoint": endpoint,
+        }
+    )
     try:
-        graphql.upsert_nominatim_cache(
-            query_hash=query_hash,
-            query=query,
-            endpoint=endpoint,
-            response_json=response_json if response_json is not None else {},
-            status=status,
-            ttl_seconds=ttl,
-        )
-    except Exception as exc:
+        _redis.set(_CACHE_KEY_PREFIX + query_hash, payload, ex=ttl)
+    except Exception as exc:  # noqa: BLE001 — cache write failures never block a geocode
         logger.warning("[nominatim] cache write failed (continuing): %s", exc)
 
 

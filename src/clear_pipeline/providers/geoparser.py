@@ -666,6 +666,56 @@ def country_from_coords(lat: float | None, lng: float | None) -> str | None:
     return None
 
 
+def location_ids_from_coords(
+    lat: float,
+    lng: float,
+    *,
+    log: logging.Logger | None = None,
+) -> list[str]:
+    """Reverse-geocode a coordinate to its admin-2 (district) and admin-1 (state)
+    CLEAR location ids via LocationIQ (``nominatim.reverse`` → ``resolve_location``).
+
+    Returns the resolved ids finest-first (district before state), deduped.
+    Best-effort, like the rest of the geoparser: an empty list when the geocoder
+    is disabled / rate-limited, the point reverse-geocodes to nothing, or neither
+    admin name resolves to a CLEAR location.
+
+    The one hard failure it does surface is a ``ClearApiError`` (a 4xx — a
+    malformed request, not a transient hiccup) from location resolution: that
+    re-raises so a caller with a retry/skip policy can see it. A transport-level
+    hiccup resolving one admin name is swallowed and that level is dropped.
+
+    Callers use this for an item that carries coordinates but no resolved
+    location — e.g. a routed signal at the ingestion-router context fork, whose
+    event-branch ``_geo`` stage (which would resolve the point) runs downstream."""
+    log = log or logger
+    try:
+        res = nominatim.reverse(lat, lng)
+    except Exception as exc:  # noqa: BLE001 — geocoder is best-effort, never fatal
+        log.warning("[geoparser] reverse geocode failed for %s,%s: %s", lat, lng, exc)
+        return []
+    if not res:
+        return []
+    addr = res.get("address") or {}
+    # Nominatim/LocationIQ admin naming → CLEAR admin levels (1=state, 2=district).
+    a2 = addr.get("county") or addr.get("state_district") or addr.get("district")
+    a1 = addr.get("state") or addr.get("region")
+    ids: list[str] = []
+    for name, level in ((a2, 2), (a1, 1)):
+        if not name:
+            continue
+        try:
+            lid = graphql.resolve_location(name=name, admin_level=level)
+        except graphql.ClearApiError:
+            raise  # permanent client error — a caller's retry can't help
+        except Exception as exc:  # noqa: BLE001 — a transport hiccup is not fatal
+            log.warning("[geoparser] resolve_location hiccup for %s (L%d): %s", name, level, exc)
+            lid = None
+        if lid and lid not in ids:
+            ids.append(lid)
+    return ids
+
+
 def _alias_location_id(hit: dict) -> str | None:
     """The CLEAR location of a gazetteer hit that came from a place alias,
     else None (a GeoNames hit, or a clear-api without the alias fields)."""

@@ -413,7 +413,7 @@ def build_gx_source_assets(source: GXSource) -> list:
     @dg.asset(
         name=f"{src}_route",
         group_name=group,
-        ins={"silver_df": dg.AssetIn(key=f"{src}_silver")},
+        ins={"silver_df": dg.AssetIn(key=f"{src}_classify")},
         description=(
             "Ingestion router (C-1445 §4): per-item occurrence/analysis labels on the "
             "intake record — the fork point between the event and context branches. Adds "
@@ -448,6 +448,11 @@ def build_gx_source_assets(source: GXSource) -> list:
                     row["signalInput"], external_id=ext_id,
                     source=src, published_at=row.get("publishedAt"),
                 )
+                # `_classify` ran before the router, so the classified event type is
+                # on the row — fold it onto the record (from_signal_input leaves it
+                # None) so it is on the routing surface AND carried to the context
+                # branch. A common field, extracted once, shared by both branches.
+                rec.event_type = row.get("eventType")
                 d = route(rec, llm=llm, metrics=metrics)
                 occ.append(d.occurrence)
                 ana.append(d.analysis)
@@ -487,10 +492,79 @@ def build_gx_source_assets(source: GXSource) -> list:
         return df
 
     @dg.asset(
+        name=f"{src}_context",
+        group_name=group,
+        ins={"route_df": dg.AssetIn(key=f"{src}_route")},
+        description=(
+            "Context branch (C-1445 slice 4): analysis-/both-labelled intake records "
+            "are mapped straight into the knowledgebase — text = title + lead, "
+            "locations and event span reused from the record (no re-parse, no "
+            "re-extract) — and embedded. A leaf off `_route`, parallel to the event "
+            "branch: a `both` row stays in `_reconcile` too, so it lands in context "
+            "AND events off the one record. SHADOW by default "
+            "(settings.router_context_active): counts what it WOULD ingest and writes "
+            "nothing (no embedding cost, no clear-api mutation)."
+        ),
+    )
+    def _context(context: dg.AssetExecutionContext, route_df: pd.DataFrame) -> dg.MaterializeResult:
+        active = settings.router_context_active
+        mode = "active" if active else "shadow"
+        if route_df.empty or "analysis" not in route_df.columns:
+            return dg.MaterializeResult(metadata={"analysis_rows": 0, "ingested": 0, "mode": mode})
+
+        analysis_df = route_df[route_df["analysis"].fillna(False)].copy()
+        n = len(analysis_df)
+        both = int((analysis_df["occurrence"].fillna(False) & analysis_df["analysis"]).sum()) if n else 0
+
+        if not active:
+            if n:
+                context.log.info(
+                    "[%s context] router context SHADOW — would ingest %d analysis row(s) "
+                    "(%d both) into the knowledgebase (none written)", src, n, both,
+                )
+            return dg.MaterializeResult(
+                metadata={"analysis_rows": n, "both_rows": both, "ingested": 0, "mode": "shadow"},
+            )
+
+        # Lazy imports: keep the knowledgebase module and the embedding client out
+        # of the gx import graph (and off the shadow path) — built only when the
+        # context write is actually enabled for this source.
+        from clear_pipeline.defs.knowledgebase.router_context import ingest_intake_records
+        from clear_pipeline.providers.embedding import make_embedding_provider
+
+        records = []
+        for row in analysis_df.to_dict("records"):
+            rec = IntakeRecord.from_signal_input(
+                row["signalInput"], external_id=row.get("externalId"),
+                source=src, published_at=row.get("publishedAt"),
+            )
+            # Classified before the fork (see `_route`) — carry it to the KB chunk.
+            rec.event_type = row.get("eventType")
+            records.append(rec)
+        summary = ingest_intake_records(records, embedder=make_embedding_provider(), log=context.log)
+        context.log.info(
+            "[%s context] router context ACTIVE — ingested %d/%d analysis row(s) into the "
+            "knowledgebase (chunks_inserted=%d skipped=%d failed=%d)",
+            src, summary["records_ingested"], n, summary["chunks_inserted"],
+            summary["skipped"], summary["failed"],
+        )
+        return dg.MaterializeResult(
+            metadata={
+                "analysis_rows": n,
+                "both_rows": both,
+                "ingested": summary["records_ingested"],
+                "chunks_inserted": summary["chunks_inserted"],
+                "skipped": summary["skipped"],
+                "failed": summary["failed"],
+                "mode": "active",
+            },
+        )
+
+    @dg.asset(
         name=f"{src}_reconcile",
         pool=gold_pool(src),
         group_name=group,
-        ins={"silver_df": dg.AssetIn(key=f"{src}_route" if router_on else f"{src}_silver")},
+        ins={"silver_df": dg.AssetIn(key=f"{src}_route" if router_on else f"{src}_classify")},
         description=(
             "Resolve supersession groups against the whole gold table (not just this "
             "batch); drop superseded rows and flag retractions. Pass-through if the "
@@ -498,16 +572,20 @@ def build_gx_source_assets(source: GXSource) -> list:
         ),
     )
     def _reconcile(context: dg.AssetExecutionContext, silver_df: pd.DataFrame) -> pd.DataFrame:
-        """Must sit between `_route` (it reads `signalInput`) and `_classify`:
-        a retracted row must never reach `_match`, which would fold it into
-        event severity/casualties totals. Gold is read by plain call, not an
-        `AssetIn` on `<source>_gold`: gold depends on this asset, so that would
-        be a cycle (same as `_load_open_gold_event_ids`)."""
+        """Sits after `_classify`/`_route` and before `_geo`/`_match`: a retracted or
+        superseded row must never reach `_match`, which would fold it into event
+        severity/casualties totals. Classification runs upstream now (C-1445 slice 4),
+        but reconcile does not touch the classifier's inputs, so dropping a row here
+        after it was classified is only a few wasted Jev calls, never a wrong label.
+        Gold is read by plain call, not an `AssetIn` on `<source>_gold`: gold depends
+        on this asset, so that would be a cycle (same as `_load_open_gold_event_ids`)."""
         df = silver_df.copy()
         # Ingestion-router gate (C-1445 slice 3): the event branch processes only
         # occurrence/both rows. SHADOW by default — log what WOULD drop but keep
         # every row, so nothing changes until settings.router_gate_active flips on
-        # (per source) once the context branch (slice 4) gives analysis rows a home.
+        # (per source). Analysis rows now have a home — the `_context` branch (slice
+        # 4) — so enable settings.router_context_active for the source FIRST, else
+        # dropped analysis-only rows reach neither branch (see _check_router_rollout).
         if "occurrence" in df.columns and not df.empty:
             would_drop = int((~df["occurrence"]).sum())
             if settings.router_gate_active:
@@ -625,8 +703,17 @@ def build_gx_source_assets(source: GXSource) -> list:
     @dg.asset(
         name=f"{src}_classify",
         group_name=group,
-        ins={"silver_df": dg.AssetIn(key=f"{src}_reconcile")},
-        description="Relevance + event type (classify_signal, or the source's classify hook) — pure transform over reconciled silver.",
+        ins={"silver_df": dg.AssetIn(key=f"{src}_silver")},
+        description=(
+            "Relevance + event type (classify_signal, or the source's classify hook) — "
+            "pure transform over silver. Runs BEFORE the router (C-1445 slice 4): "
+            "`event_type` is a common per-item field both branches need, so it is "
+            "extracted once here and folded onto the intake record the router forks on "
+            "(the context branch would otherwise have no event type). Classifying "
+            "pre-reconcile means a few soon-superseded rows are classified too; the "
+            "result for surviving rows is identical (reconcile does not change the "
+            "classifier's inputs)."
+        ),
     )
     def _classify(context: dg.AssetExecutionContext, silver_df: pd.DataFrame) -> pd.DataFrame:
         df = silver_df.copy()
@@ -659,7 +746,7 @@ def build_gx_source_assets(source: GXSource) -> list:
     @dg.asset(
         name=f"{src}_geo",
         group_name=group,
-        ins={"classify_df": dg.AssetIn(key=f"{src}_classify")},
+        ins={"classify_df": dg.AssetIn(key=f"{src}_reconcile")},
         description="Heuristic district key from the geoparser's display_name — see factory.py's module docstring.",
     )
     def _geo(context: dg.AssetExecutionContext, classify_df: pd.DataFrame) -> pd.DataFrame:
@@ -1171,11 +1258,11 @@ def build_gx_source_assets(source: GXSource) -> list:
 
     job = dg.define_asset_job(
         name=f"{src}_gx",
-        selection=[_bronze, *extract_assets, _silver, *([_route] if router_on else []), _reconcile, _classify, _geo, _temporal, _match, _gold, _push],
+        selection=[_bronze, *extract_assets, _silver, _classify, *([_route, _context] if router_on else []), _reconcile, _geo, _temporal, _match, _gold, _push],
         tags=max_runtime_tags(3600),
     )
 
-    defs = [_bronze, *extract_assets, _silver, *([_route] if router_on else []), _reconcile, _classify, _geo, _temporal, _match, _gold, _push, *checks, job]
+    defs = [_bronze, *extract_assets, _silver, _classify, *([_route, _context] if router_on else []), _reconcile, _geo, _temporal, _match, _gold, _push, *checks, job]
     # Only a source whose sole ingestion path is this job gets a trigger (see
     # IDMCGXSource). RUNNING: a fresh sensor name inherits no UI toggle state.
     poll_interval_minutes = getattr(source, "poll_interval_minutes", None)
