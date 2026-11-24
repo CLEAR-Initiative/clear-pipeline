@@ -936,10 +936,23 @@ def test_a_usable_reply_is_returned_when_json_is_asked_for(build, content, expec
 
 
 @pytest.mark.parametrize("build", [_openai, _anthropic], ids=["openai_compat", "anthropic"])
-def test_an_empty_reply_is_still_an_empty_response_error(build):
-    # The pre-existing path is untouched: no second mechanism, no double retry.
+@pytest.mark.parametrize("expects_json", [True, False], ids=["json", "free_text"])
+def test_a_blank_reply_is_an_empty_response_error_whatever_was_asked_for(build, expects_json):
+    """A whitespace-only body used to come back as a successful "   ": the reply
+    is trimmed before the emptiness check, so it now reads as empty — which is
+    what the check always said it was. Not an `UnusableResponseError`: there is
+    no content to judge, and the fallback already handles an empty reply."""
     with pytest.raises(EmptyResponseError):
-        build("   ").complete_text(system="s", user="u", expects_json=True)
+        build("  \n\t ").complete_text(system="s", user="u", expects_json=expects_json)
+
+
+@pytest.mark.parametrize("build", [_openai, _anthropic], ids=["openai_compat", "anthropic"])
+def test_the_reply_is_trimmed_as_the_contract_says(build):
+    # `complete_text` promises "the raw text response (stripped)", but
+    # `_strip_code_fence` only stripped the fenced branch — so an unfenced body
+    # came back with its whitespace on, and enrich.py strips again at the call
+    # site to compensate.
+    assert build("  spacious  ").complete_text(system="s", user="u") == "spacious"
 
 
 def test_the_fallback_serves_a_primary_whose_reply_held_no_json():
