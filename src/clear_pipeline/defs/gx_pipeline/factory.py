@@ -487,6 +487,73 @@ def build_gx_source_assets(source: GXSource) -> list:
         return df
 
     @dg.asset(
+        name=f"{src}_context",
+        group_name=group,
+        ins={"route_df": dg.AssetIn(key=f"{src}_route")},
+        description=(
+            "Context branch (C-1445 slice 4): analysis-/both-labelled intake records "
+            "are mapped straight into the knowledgebase — text = title + lead, "
+            "locations and event span reused from the record (no re-parse, no "
+            "re-extract) — and embedded. A leaf off `_route`, parallel to the event "
+            "branch: a `both` row stays in `_reconcile` too, so it lands in context "
+            "AND events off the one record. SHADOW by default "
+            "(settings.router_context_active): counts what it WOULD ingest and writes "
+            "nothing (no embedding cost, no clear-api mutation)."
+        ),
+    )
+    def _context(context: dg.AssetExecutionContext, route_df: pd.DataFrame) -> dg.MaterializeResult:
+        active = settings.router_context_active
+        mode = "active" if active else "shadow"
+        if route_df.empty or "analysis" not in route_df.columns:
+            return dg.MaterializeResult(metadata={"analysis_rows": 0, "ingested": 0, "mode": mode})
+
+        analysis_df = route_df[route_df["analysis"].fillna(False)].copy()
+        n = len(analysis_df)
+        both = int((analysis_df["occurrence"].fillna(False) & analysis_df["analysis"]).sum()) if n else 0
+
+        if not active:
+            if n:
+                context.log.info(
+                    "[%s context] router context SHADOW — would ingest %d analysis row(s) "
+                    "(%d both) into the knowledgebase (none written)", src, n, both,
+                )
+            return dg.MaterializeResult(
+                metadata={"analysis_rows": n, "both_rows": both, "ingested": 0, "mode": "shadow"},
+            )
+
+        # Lazy imports: keep the knowledgebase module and the embedding client out
+        # of the gx import graph (and off the shadow path) — built only when the
+        # context write is actually enabled for this source.
+        from clear_pipeline.defs.knowledgebase.router_context import ingest_intake_records
+        from clear_pipeline.providers.embedding import make_embedding_provider
+
+        records = [
+            IntakeRecord.from_signal_input(
+                row["signalInput"], external_id=row.get("externalId"),
+                source=src, published_at=row.get("publishedAt"),
+            )
+            for row in analysis_df.to_dict("records")
+        ]
+        summary = ingest_intake_records(records, embedder=make_embedding_provider(), log=context.log)
+        context.log.info(
+            "[%s context] router context ACTIVE — ingested %d/%d analysis row(s) into the "
+            "knowledgebase (chunks_inserted=%d skipped=%d failed=%d)",
+            src, summary["records_ingested"], n, summary["chunks_inserted"],
+            summary["skipped"], summary["failed"],
+        )
+        return dg.MaterializeResult(
+            metadata={
+                "analysis_rows": n,
+                "both_rows": both,
+                "ingested": summary["records_ingested"],
+                "chunks_inserted": summary["chunks_inserted"],
+                "skipped": summary["skipped"],
+                "failed": summary["failed"],
+                "mode": "active",
+            },
+        )
+
+    @dg.asset(
         name=f"{src}_reconcile",
         pool=gold_pool(src),
         group_name=group,
@@ -507,7 +574,9 @@ def build_gx_source_assets(source: GXSource) -> list:
         # Ingestion-router gate (C-1445 slice 3): the event branch processes only
         # occurrence/both rows. SHADOW by default — log what WOULD drop but keep
         # every row, so nothing changes until settings.router_gate_active flips on
-        # (per source) once the context branch (slice 4) gives analysis rows a home.
+        # (per source). Analysis rows now have a home — the `_context` branch (slice
+        # 4) — so enable settings.router_context_active for the source FIRST, else
+        # dropped analysis-only rows reach neither branch (see _check_router_rollout).
         if "occurrence" in df.columns and not df.empty:
             would_drop = int((~df["occurrence"]).sum())
             if settings.router_gate_active:
@@ -1171,11 +1240,11 @@ def build_gx_source_assets(source: GXSource) -> list:
 
     job = dg.define_asset_job(
         name=f"{src}_gx",
-        selection=[_bronze, *extract_assets, _silver, *([_route] if router_on else []), _reconcile, _classify, _geo, _temporal, _match, _gold, _push],
+        selection=[_bronze, *extract_assets, _silver, *([_route, _context] if router_on else []), _reconcile, _classify, _geo, _temporal, _match, _gold, _push],
         tags=max_runtime_tags(3600),
     )
 
-    defs = [_bronze, *extract_assets, _silver, *([_route] if router_on else []), _reconcile, _classify, _geo, _temporal, _match, _gold, _push, *checks, job]
+    defs = [_bronze, *extract_assets, _silver, *([_route, _context] if router_on else []), _reconcile, _classify, _geo, _temporal, _match, _gold, _push, *checks, job]
     # Only a source whose sole ingestion path is this job gets a trigger (see
     # IDMCGXSource). RUNNING: a fresh sensor name inherits no UI toggle state.
     poll_interval_minutes = getattr(source, "poll_interval_minutes", None)
