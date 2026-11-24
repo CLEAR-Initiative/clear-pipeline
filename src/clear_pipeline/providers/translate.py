@@ -34,7 +34,12 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Any, Iterable
 
 from clear_pipeline.providers import clear_api
-from clear_pipeline.providers.llm import STOP_LENGTH, make_llm_provider
+from clear_pipeline.providers.llm import (
+    STOP_LENGTH,
+    UnusableResponseError,
+    make_llm_provider,
+    parse_json_object,
+)
 from clear_pipeline.providers.redis_lock import redis_lock, shared_client
 from clear_pipeline.providers.translation_hash import (
     compute_source_hashes,
@@ -181,59 +186,13 @@ def _build_user_prompt(
     )
 
 
-def _extract_json_object(text: str) -> str | None:
-    """Return the first top-level ``{...}`` object in ``text`` (brace-matched,
-    respecting string literals/escapes), or None. Lets us recover the JSON when a
-    model wraps it in prose or emits a reasoning preamble before it."""
-    start = text.find("{")
-    if start == -1:
-        return None
-    depth = 0
-    in_str = False
-    escape = False
-    for i in range(start, len(text)):
-        c = text[i]
-        if in_str:
-            if escape:
-                escape = False
-            elif c == "\\":
-                escape = True
-            elif c == '"':
-                in_str = False
-        elif c == '"':
-            in_str = True
-        elif c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-            if depth == 0:
-                return text[start : i + 1]
-    return None
-
-
-def _parse_json(text: str) -> dict[str, Any] | None:
-    """Parse the model's JSON body. Tolerates a ```json code fence and — for
-    models that wrap the JSON in prose or a reasoning preamble — falls back to the
-    first balanced ``{...}`` object found anywhere in the text."""
-    s = text.strip()
-    if s.startswith("```"):
-        s = s[3:]
-        if s[:4].lower() == "json":
-            s = s[4:]
-        if s.endswith("```"):
-            s = s[:-3]
-        s = s.strip()
-    # Try the whole (fence-stripped) body first, then the extracted object.
-    for candidate in (s, _extract_json_object(s)):
-        if not candidate:
-            continue
-        try:
-            parsed = json.loads(candidate)
-        except (json.JSONDecodeError, ValueError):
-            continue
-        if isinstance(parsed, dict):
-            return parsed
-    return None
+# The JSON recovery moved to providers/llm.py (clear C-1635) so a provider
+# asked for JSON can apply this same test to its own reply and raise, instead
+# of handing back a body this module can only reject after paying for it. Kept
+# under the old name: it is what the call sites and tests/test_translate_parse.py
+# use, and it is still the guard of last resort for a reply that got past the
+# provider (a fallback that also returned junk, or a provider not asked).
+_parse_json = parse_json_object
 
 
 def _payload_chars(canonical: dict[str, Any], fields: Iterable[str]) -> int:
@@ -301,12 +260,24 @@ def _translate_call(
         max_tokens = _call_max_tokens(
             _payload_chars(canonical, fields_to_translate), len(target_locales),
         )
-    text = llm.complete_text(
-        system=_system_prompt(),
-        user=_build_user_prompt(entity_type, canonical, target_locales, fields_to_translate),
-        max_tokens=max_tokens,
-    )
     shape = f"{len(target_locales)} locales × {len(fields_to_translate)} fields"
+    try:
+        text = llm.complete_text(
+            system=_system_prompt(),
+            user=_build_user_prompt(entity_type, canonical, target_locales, fields_to_translate),
+            max_tokens=max_tokens,
+            expects_json=True,
+        )
+    except UnusableResponseError as exc:
+        # The reply held no JSON, and a configured fallback has already been
+        # given the same call (that is what raising buys us). Report it like any
+        # other unusable reply so the locale is retried by a later drain rather
+        # than this entity failing the whole stage.
+        logger.warning(
+            "[TRANSLATE] %s %s: no JSON from the model or its fallback — %s (%s; %s)",
+            entity_type, entity_id, exc, shape, _call_stats(llm),
+        )
+        return None, False
     if getattr(llm, "last_stop_reason", None) == STOP_LENGTH:
         logger.warning(
             "[TRANSLATE] %s %s: reply cut off at max_tokens=%d (%s; %s)",
@@ -448,11 +419,21 @@ def translate_ground_message(
     if not text or not target_locales:
         return None
 
-    raw = make_llm_provider("signal").complete_text(
-        system=_ground_system_prompt(),
-        user=_ground_user_prompt(text, canonical.get("language"), target_locales),
-        max_tokens=_GROUND_MAX_TOKENS,
-    )
+    try:
+        raw = make_llm_provider("signal").complete_text(
+            system=_ground_system_prompt(),
+            user=_ground_user_prompt(text, canonical.get("language"), target_locales),
+            max_tokens=_GROUND_MAX_TOKENS,
+            expects_json=True,
+        )
+    except UnusableResponseError as exc:
+        # Same exposure as the bulk path (clear C-1635): the fallback has had
+        # the call, and a reviewer can ask again, so report and drop.
+        logger.error(
+            "[TRANSLATE] groundMessage %s: no JSON from the model or its fallback — %s",
+            entity_id, exc,
+        )
+        return None
     result = _parse_json(raw)
     if result is None:
         logger.error("[TRANSLATE] groundMessage %s: could not parse model JSON", entity_id)

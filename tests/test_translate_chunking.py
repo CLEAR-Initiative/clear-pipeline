@@ -36,8 +36,10 @@ from clear_pipeline.providers import translate as tp
 from clear_pipeline.providers.llm import (
     STOP_LENGTH,
     AnthropicProvider,
+    EmptyResponseError,
     FallbackProvider,
     OpenAICompatibleProvider,
+    UnusableResponseError,
 )
 from clear_pipeline.providers.translation_hash import HASH_FIELDS, compute_source_hashes
 
@@ -868,6 +870,129 @@ def test_no_renewer_thread_by_default_or_when_not_acquired():
         with rl.redis_lock("k", ttl_seconds=_TTL, wait_seconds=0, renew=True) as acquired:
             assert not acquired
     thread.assert_not_called()
+
+
+# ── an unusable reply is a provider failure, so the fallback serves it ───────
+#
+# clear C-1635. Prod returned FOUR output tokens and a natural stop where a
+# translation should have been (`stop=stop output_tokens=4`), on the same model
+# that translated the other four groups of the same analysis in the same run.
+# Four tokens is not empty, so `complete_text` handed it back as a success: the
+# FallbackProvider never saw it, deepseek was never asked, and the drain spent
+# three attempts and ~15 calls before dropping two components.
+
+# A reply that is non-empty and holds no JSON object. The first is the prod
+# shape (short prose); the second is JSON that was never finished, which the
+# brace matcher cannot recover either.
+NO_JSON = ("No translation needed.", '{"es": {')
+
+
+def _openai(content: str) -> OpenAICompatibleProvider:
+    p = OpenAICompatibleProvider(role="translate", model="m", base_url="http://x", api_key="k")
+    p._client = MagicMock()
+    p._client.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=content), finish_reason="stop")],
+        usage=SimpleNamespace(prompt_tokens=40, completion_tokens=4),
+    )
+    return p
+
+
+def _anthropic(content: str) -> AnthropicProvider:
+    p = AnthropicProvider(role="translate", model="claude-haiku-4-5", api_key="k")
+    p._client = MagicMock()
+    p._client.messages.create.return_value = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text=content)],
+        usage=SimpleNamespace(input_tokens=40, output_tokens=4),
+        stop_reason="end_turn",
+    )
+    return p
+
+
+@pytest.mark.parametrize("build", [_openai, _anthropic], ids=["openai_compat", "anthropic"])
+@pytest.mark.parametrize("content", NO_JSON, ids=["prose", "unfinished_json"])
+def test_a_reply_holding_no_json_raises_only_when_json_was_asked_for(build, content):
+    assert build(content).complete_text(system="s", user="u") == content  # free-text: untouched
+    with pytest.raises(UnusableResponseError):
+        build(content).complete_text(system="s", user="u", expects_json=True)
+
+
+USABLE = [
+    ('{"es": {"title": "Hola"}}', '{"es": {"title": "Hola"}}'),
+    # A fence is unwrapped by the provider before the caller (or this check)
+    # ever sees it, so what comes back is the bare body.
+    ('```json\n{"es": {"title": "Hola"}}\n```', '{"es": {"title": "Hola"}}'),
+    # Recovered from a preamble by the brace matcher, and returned verbatim —
+    # `_parse_json` does the extraction again on the caller's side.
+    ('Here you go:\n{"es": {"title": "Hola"}}\nthanks', 'Here you go:\n{"es": {"title": "Hola"}}\nthanks'),
+]
+
+
+@pytest.mark.parametrize("build", [_openai, _anthropic], ids=["openai_compat", "anthropic"])
+@pytest.mark.parametrize(("content", "expected"), USABLE, ids=["bare", "fenced", "wrapped_in_prose"])
+def test_a_usable_reply_is_returned_when_json_is_asked_for(build, content, expected):
+    # Exactly what `_parse_json` would accept — the provider applies the same
+    # test, so it never rejects a body the caller could have used.
+    assert build(content).complete_text(system="s", user="u", expects_json=True) == expected
+
+
+@pytest.mark.parametrize("build", [_openai, _anthropic], ids=["openai_compat", "anthropic"])
+def test_an_empty_reply_is_still_an_empty_response_error(build):
+    # The pre-existing path is untouched: no second mechanism, no double retry.
+    with pytest.raises(EmptyResponseError):
+        build("   ").complete_text(system="s", user="u", expects_json=True)
+
+
+def test_the_fallback_serves_a_primary_whose_reply_held_no_json():
+    """The point of the whole change: this call used to be served as a success."""
+    primary = _openai("No translation needed.")
+    fallback = _anthropic('{"es": {"title": "Hola"}}')
+    fb = FallbackProvider(primary, fallback)
+
+    assert fb.complete_text(system="s", user="u", expects_json=True) == '{"es": {"title": "Hola"}}'
+    assert fb.model == fallback.model  # provenance names who actually answered
+    # ... and without `expects_json` the junk is still a success, so no other
+    # role's behaviour changed.
+    assert FallbackProvider(_openai("prose"), fallback).complete_text(system="s", user="u") == "prose"
+
+
+def test_the_translator_asks_for_json():
+    """Without this the rest of C-1635 is inert, so pin it."""
+    llm = _llm(json.dumps({"fr": {"title": "Inondation"}}))
+    with patch.object(tp, "make_llm_provider", return_value=llm):
+        tp._translate_call("event", EVENT, ["fr"], ["title"], entity_id="e1")
+        assert llm.complete_text.call_args.kwargs["expects_json"] is True
+
+        tp.translate_ground_message({"text": "مرحبا", "language": "ar"}, ["en"], entity_id="g1")
+    assert llm.complete_text.call_args.kwargs["expects_json"] is True
+
+
+def test_no_json_from_the_model_or_its_fallback_is_reported_not_raised(caplog):
+    """When the fallback ALSO returns junk the error reaches the caller. It must
+    read as an unusable reply — retried by a later drain, bounded by
+    `_MAX_ATTEMPTS` — not escape and fail the entity's whole stage."""
+    llm = MagicMock()
+    llm.complete_text.side_effect = UnusableResponseError("no JSON object in the 4-character …")
+    llm.last_stop_reason, llm.last_usage, llm.model = "stop", {"output_tokens": 4}, "qwen/test"
+    with (
+        patch.object(tp, "make_llm_provider", return_value=llm),
+        caplog.at_level(logging.WARNING, logger=tp.logger.name),
+    ):
+        out, truncated = tp._translate_call("event", EVENT, ["fr"], ["title"], entity_id="e1")
+
+    assert (out, truncated) == (None, False)  # == _NO_USABLE_REPLY, so it is retried
+    assert "no JSON from the model or its fallback" in caplog.text
+    assert "output_tokens=4" in caplog.text and "model=qwen/test" in caplog.text
+
+
+def test_the_hotline_path_reports_no_json_from_the_fallback_too(caplog):
+    llm = MagicMock()
+    llm.complete_text.side_effect = UnusableResponseError("no JSON object in the 4-character …")
+    with (
+        patch.object(tp, "make_llm_provider", return_value=llm),
+        caplog.at_level(logging.ERROR, logger=tp.logger.name),
+    ):
+        assert tp.translate_ground_message({"text": "مرحبا", "language": "ar"}, ["en"]) is None
+    assert "no JSON from the model or its fallback" in caplog.text
 
 
 # ── providers record why the reply stopped ───────────────────────────────────
