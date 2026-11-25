@@ -31,10 +31,10 @@ src/clear_pipeline/defs/gx_pipeline/
 ├── sources.py    # GXSource protocol + per-source adapters (ONLY per-source code)
 ├── factory.py    # build_gx_source_assets(source) -> 9 assets + 6 GX checks + 1 job
 ├── gx_utils.py   # Great Expectations Core helper, fully source-agnostic
-├── iceberg_catalog.py  # shared PyIceberg catalog for the gx pipeline's Iceberg tables
 ├── iceberg_events.py   # gold events, SCD2 (§6) — technology-specific, not pattern-named
 ├── iceberg_signals.py  # gold signals, Type-1 upsert (§6)
 └── assets.py     # loops GX_SOURCES -> module globals, for Dagster auto-discovery
+src/clear_pipeline/defs/iceberg_catalog.py  # shared PyIceberg catalog and table helpers for every Iceberg table
 ```
 
 The package/class names are deliberately source-generic and pattern-neutral

@@ -119,3 +119,9 @@ because clear-api now computes the ImpactPrior from accepted history and the web
 Claude routine) proposes individual cases for analysts to accept. The generic **Task
 Worker** stays for future kinds.
 _Avoid_: precedent, history, prior events
+
+### Storage
+
+**Lake**:
+The pipeline's S3 bucket: blobs, JSON objects and Iceberg tables. The Iceberg warehouse defaults to a prefix of the bucket, so Iceberg tables are part of the Lake.
+_Avoid_: "lake" for the blobs and JSON alone
