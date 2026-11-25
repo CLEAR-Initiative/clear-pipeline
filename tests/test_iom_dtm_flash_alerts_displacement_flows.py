@@ -1,10 +1,19 @@
 import io
 import json
+from datetime import date
+from unittest.mock import patch
 
+import dagster as dg
 import pytest
 
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import _extract
-from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.extracted_flow import FlashAlert, ExtractedFlowError, ExtractedFlowList, check_extracted_flows
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver._extract import FlashAlert, ExtractedFlowError, check_extracted_flows
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.extracted_flow_store import ExtractedFlowList
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.silver import (
+    iom_dtm_flash_alerts_displacement_flows_silver,
+)
+from clear_pipeline.defs.iceberg_catalog import catalog
+from clear_pipeline.signals.config import settings
 
 
 class _FakeS3:
@@ -131,3 +140,39 @@ def test_check_extracted_flows_accepts_month_start_within_end_month():
 def test_check_extracted_flows_rejects_percentage_flow(override, reason):
     with pytest.raises(ExtractedFlowError, match=f"flow 3: {reason}"):
         check_extracted_flows(_AL_FASHER_14, _flows({}, {}, override))
+
+
+def test_silver_table_holds_the_golden_rows_of_a_saved_answer(tmp_path):
+    saved = {
+        "external_id": _AL_FASHER_14.external_id, "signal_id": _AL_FASHER_14.signal_id,
+        "published_at": _AL_FASHER_14.published_at, "model": "m", **_flows().model_dump(),
+    }
+    s3 = _FakeS3({f"extracted/iom_dtm_flash_alerts_displacement_flows/1/{_AL_FASHER_14.external_id}.json": saved})
+
+    with (
+        patch("clear_pipeline.defs.signals.lake.s3_client", return_value=s3),
+        patch.object(settings, "s3_bucket", "b"),
+        patch.object(settings, "iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch.object(settings, "iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+    ):
+        assert dg.materialize([iom_dtm_flash_alerts_displacement_flows_silver]).success
+        rows = catalog().load_table("silver.iom_dtm_flash_alerts_displacement_flows").scan().to_arrow().to_pylist()
+
+    value_by_key = {r["flow_key"]: r["value"] for r in rows}
+    got = [
+        (r["value"], r["unit_type"], r["value_qualifier"], r["start_date"], r["end_date"],
+         [o["location_name_raw"] for o in r["origin_locations"]],
+         [d["location_name_raw"] for d in r["destination_locations"]],
+         value_by_key.get(r["parent_flow_key"]))
+        for r in sorted(rows, key=lambda r: -r["value"])
+    ]
+    # Al Fasher Update 14 in flows.json: children take the parent's origins and dates (period_source = parent_row).
+    window = (date(2025, 10, 26), date(2026, 3, 1))
+    origin = ["Al Fasher town and surrounding villages"]
+    assert got == [
+        (138194, "people", "estimate", *window, origin, [], None),
+        (91208, "people", "estimate", *window, origin, ["North Darfur state"], 138194),
+        (66169, "people", "approximately", *window, origin, ["Al Fasher locality"], 91208),
+        (30159, "households", "estimate", *window, origin, [], None),
+        (11491, "people", "approximately", *window, origin, ["Tawila locality"], 91208),
+    ]

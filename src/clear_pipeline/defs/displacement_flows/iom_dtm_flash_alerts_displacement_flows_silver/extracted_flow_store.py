@@ -1,0 +1,45 @@
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from clear_pipeline.defs.signals import lake
+
+S3_PREFIX = "extracted/iom_dtm_flash_alerts_displacement_flows/"
+
+
+class ExtractedFlow(BaseModel):
+    """One flow as the flash alert states it. Dates, units and places are as written;
+    anything not stated is left empty for code to fill."""
+
+    quote: str = Field(description="The exact sentence(s) of the flash alert that state the figure, copied verbatim.")
+    figure: int | None = Field(None, ge=0, description="The number as written in quote; null when the flow is given only as a percentage.")
+    percentage: float | None = Field(None, gt=0, le=100, description="The percentage as written in quote when the flow is a share of its parent; else null.")
+    unit: Literal["people", "households"] = Field(description="What figure counts. A sentence giving both people and households is two flows.")
+    qualifier: Literal["approximately", "at_least", "up_to", "estimate"] | None = Field(
+        None, description="The qualifier word in quote (\"approximately\", \"at least\", \"up to\", \"an estimated\"); null when none.")
+    origins: list[str] = Field(default_factory=list, description="Places people left, as written; [] when not stated.")
+    destinations: list[str] = Field(default_factory=list, description="Places people reached, as written; [] when not stated.")
+    start: str | None = Field(None, description="Start of the period as written, as YYYY-MM-DD, YYYY-MM or YYYY; null when not stated.")
+    end: str | None = Field(None, description="End of the period as written, same format as start; null when not stated.")
+    parent: int | None = Field(None, description="Position (1-based) of an earlier flow in this list that this figure is a part of; else null.")
+
+
+class ExtractedFlowList(BaseModel):
+    """Every displacement flow the flash alert states, in order; empty when it states none."""
+
+    flows: list[ExtractedFlow]
+
+
+class SavedExtractedFlowList(ExtractedFlowList):
+    """One saved file: the flows of one flash alert and where they came from."""
+
+    external_id: str
+    signal_id: str | None
+    published_at: str
+    model: str
+
+
+def read_all(s3, bucket: str) -> list[SavedExtractedFlowList]:
+    """Every saved file, of every logic version."""
+    keys = [k for k in lake.list_keys(s3, bucket, S3_PREFIX) if k.endswith(".json")]
+    return [SavedExtractedFlowList.model_validate(lake.read_json(s3, bucket, k)) for k in keys]
