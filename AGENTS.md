@@ -20,6 +20,10 @@ Single-context: one `CONTEXT.md` + `docs/adr/` at the root. Neither exists yet; 
 
 `dev` → `prod`. Branch from `dev` and PR into `dev`; "Sync prod with dev" PRs ship `dev` to `prod`, which is production and the deploy trigger: a Ticket is `DONE` only once its commit is on `prod`. `master` is legacy; do not target it. See `docs/agents/git-flow.md`.
 
+### Dagster logs
+
+Run logs for both environments are readable from the CLI with `scripts/dagster-logs` — the Dagster GraphQL event log, the same records the UI run page shows. Prefer it over asking a human to paste an excerpt: `scripts/dagster-logs runs -e prod -j translate_job -s FAILURE` to find a run, then `logs <run-id> -l WARNING` to read it. Needs one `~/.netrc` line per environment, and the password there is the plaintext, not the bcrypt hash in Vaultwarden. See `docs/agents/dagster-logs.md`.
+
 ### Installed skills
 
 Configured via `/setup-matt-pocock-skills` on 2026-07-15. All are symlinked into `~/.claude/skills`, so they're available in every repo on this machine — not just this one.
