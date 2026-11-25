@@ -213,3 +213,16 @@ def test_silver_child_dates_follow_what_it_states(tmp_path):
         (436685, date(2025, 4, 1), "Month", date(2025, 6, 29), "Day"),
         (327514, date(2025, 4, 1), "Month", date(2025, 6, 29), "Day"),
     ]
+
+
+def test_silver_percentage_child_rounds_halves_up(tmp_path):
+    extracted = ExtractedFlowList.model_validate({"flows": [
+        {"quote": _Q_ZAMZAM[2], "figure": 436685, "unit": "people", "qualifier": "estimate",
+         "origins": ["Zamzam Camp"], "end": "2025-06-29"},
+        {"quote": _Q_ZAMZAM[3], "percentage": 10, "unit": "people", "destinations": ["Al Fasher locality"], "parent": 1},
+    ]})
+
+    rows = _silver_rows(tmp_path, "iom_dtm_flash_alert:zamzam-april-june-2025", extracted)
+
+    # flows.csv row cmvz0rnyj000lrsyrof5bi0g4-05: 10% of 436,685 = 43,668.5 → 43,669.
+    assert sorted(r["value"] for r in rows) == [43669, 436685]

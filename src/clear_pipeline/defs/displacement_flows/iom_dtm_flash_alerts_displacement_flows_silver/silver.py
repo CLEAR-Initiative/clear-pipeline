@@ -53,7 +53,8 @@ def to_rows(external_id: str, extracted: ExtractedFlowList) -> list[dict]:
         start_date, start_accuracy = _date(f.start, parent, "start")
         end_date, end_accuracy = _date(f.end, parent, "end")
         rows.append({
-            "value": f.figure if f.figure is not None else round(parent["value"] * f.percentage / 100),
+            # Halves round up; round() would send them to the even number.
+            "value": f.figure if f.figure is not None else int(parent["value"] * f.percentage / 100 + 0.5),
             "unit_type": f.unit,
             "value_qualifier": f.qualifier or "estimate",
             "start_date": start_date,
