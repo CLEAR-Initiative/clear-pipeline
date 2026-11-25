@@ -80,8 +80,8 @@ def _fill_signal_ids(arrow_table):
 
 
 def get_signals_table(source: str):
-    """The `gold.<source>_signals` table, created on first use and migrated
-    up to `_SCHEMA` if it predates a column (loads the table into memory)."""
+    """The `gold.<source>_signals` table, created or evolved toward `_SCHEMA`; its rows
+    are rewritten (in memory) while its snapshot predates the schema."""
     table = ensure_table(NAMESPACE, f"{source}_signals", _SCHEMA)
     if snapshot_predates_schema(table):
         # Projects the new columns as NULL. Rewritten even when empty: the stale

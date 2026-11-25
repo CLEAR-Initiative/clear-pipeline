@@ -1,5 +1,5 @@
 """The PyIceberg SQL catalog and warehouse shared by the pipeline's Iceberg tables,
-and the helpers that create, evolve and overwrite them."""
+and the helpers that create and evolve them."""
 
 import os
 

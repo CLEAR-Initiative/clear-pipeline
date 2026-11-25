@@ -1,4 +1,4 @@
-"""S3 data-lake helpers. The lake stores blobs, JSON objects and Iceberg tables."""
+"""S3 data-lake helpers. The Lake stores blobs, JSON objects and Iceberg tables."""
 
 import json
 
@@ -25,18 +25,14 @@ def raw_key(
 
 
 def sidecar_key(key: str) -> str:
-    """The metadata JSON stored next to a blob: ``…/<id>.meta.json``."""
     return f"{key.rsplit('.', 1)[0]}.meta.json"
 
 
 def write_raw(s3, bucket: str, key: str, body: bytes, content_type: str = "application/json") -> None:
-    """Write ``body`` to ``key``, overwriting any existing object."""
     s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType=content_type)
 
 
 def write_json(s3, bucket: str, key: str, payload: object) -> None:
-    """Write ``payload`` as JSON to ``key``, overwriting any existing object.
-    Values JSON can't encode (dates, …) are written with ``str()``."""
     s3.put_object(
         Bucket=bucket, Key=key, Body=json.dumps(payload, default=str).encode("utf-8"),
         ContentType="application/json",
@@ -55,7 +51,6 @@ def read_json(s3, bucket: str, key: str) -> dict | None:
 
 
 def list_keys(s3, bucket: str, prefix: str) -> list[str]:
-    """Every key under ``prefix``, across all pages."""
     keys: list[str] = []
     paginator = s3.get_paginator("list_objects_v2")
     for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
