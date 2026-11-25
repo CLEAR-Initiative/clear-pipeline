@@ -1065,3 +1065,42 @@ def test_silver_check_blocks_a_mostly_unlocated_batch():
     result = _silver_check(PartialSeverityFakeSource())(_silver_df({}, {"countryIds": []}, {"locationId": "l"}))
     assert not result.passed
     assert result.severity == dg.AssetCheckSeverity.ERROR
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# `geo_resolution_rate` is source-aware. A source that geoparses WARNs when a
+# batch mostly lacks a district (a real resolution miss); a source that never
+# geoparses (sudan_witness — CIR point coords, so districtKey is structurally
+# null) observes without WARNing, since `_match` legitimately keys each such
+# signal as its own event.
+# ══════════════════════════════════════════════════════════════════════════
+class NonGeoparsingFakeSource(FakeSource):
+    """A source that anchors on point coords and never geoparses, like
+    sudan_witness: districtKey is always null, which is expected, not a miss."""
+
+    resolves_district = False
+
+
+def _geo_check(source):
+    return next(d for d in build_gx_source_assets(source)
+                if isinstance(d, dg.AssetChecksDefinition) and d.check_key.name == "geo_resolution_rate")
+
+
+def _geo_df(*district_keys) -> pd.DataFrame:
+    return pd.DataFrame([{"districtKey": k} for k in district_keys])
+
+
+def test_geo_check_warns_when_a_resolving_source_mostly_lacks_a_district():
+    # Default source geoparses; 3/4 rows null districtKey is a real resolution
+    # miss → observational WARN (non-blocking).
+    result = _geo_check(FakeSource())(_geo_df(None, None, None, "Khartoum"))
+    assert not result.passed
+    assert result.severity == dg.AssetCheckSeverity.WARN
+
+
+def test_geo_check_does_not_warn_for_a_source_that_never_resolves_districts():
+    # sudan_witness-style source: a structurally-null districtKey is expected,
+    # so the check passes and records why rather than crying wolf every run.
+    result = _geo_check(NonGeoparsingFakeSource())(_geo_df(None, None, None))
+    assert result.passed
+    assert result.metadata["skipped"].value == "source does not resolve districts"
