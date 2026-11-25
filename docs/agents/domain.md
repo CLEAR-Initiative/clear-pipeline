@@ -4,14 +4,12 @@ How the engineering skills should consume this repo's domain documentation when 
 
 This repo is **single-context**: one `CONTEXT.md` + `docs/adr/` at the root.
 
-## Before exploring, read these
+## When to read them
 
-- **`CONTEXT.md`** at the repo root
-- **`docs/adr/`** — read ADRs that touch the area you're about to work in
+- **`CONTEXT.md`**: before naming anything (a variable, test, table, asset or ticket)
+- **`docs/adr/`**: before changing an area, read the ADRs whose title touches it (`ls docs/adr/`)
 
-If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
-
-> **Note for this repo:** `CONTEXT.md` and `docs/adr/` both exist as of 2026-07-15, created during a `/grill-with-docs` session on the situation-analysis work. `CONTEXT.md` defines the population-figure vocabulary (Affected / Casualties / PIN / Displaced) and the Report / Incident / Event Type distinction — read it before naming anything in those areas, as several of those terms were actively conflated in code before it existed. `/improve-codebase-architecture` is not installed, so `/domain-modeling` is reachable via `/grill-with-docs` or directly.
+> **Note for this repo:** `CONTEXT.md` defines the population-figure vocabulary (Affected / Casualties / PIN / Displaced) and the Report / Incident / Event Type distinction; several of those terms were actively conflated in code before it existed. `/improve-codebase-architecture` is not installed, so `/domain-modeling` is reachable via `/grill-with-docs` or directly.
 >
 > Note ADRs are split across two repos: extraction and modelling decisions live here; aggregation decisions live in `clear-api/docs/adr/`. ADR-0002 here and ADR-0001 there are two halves of one story.
 
