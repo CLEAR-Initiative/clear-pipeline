@@ -14,7 +14,7 @@ Exponential has no triage labels — the five canonical triage roles map to `tic
 
 ### Domain docs
 
-Single-context: one `CONTEXT.md` + `docs/adr/` at the root. Neither exists yet; skills should proceed silently without them. See `docs/agents/domain.md`.
+Single-context: `CONTEXT.md` (domain terms) and `docs/adr/` (decisions) at the root. Read `CONTEXT.md` before naming a domain concept, and the ADRs that touch the area you change. See `docs/agents/domain.md`.
 
 ### Rules
 
