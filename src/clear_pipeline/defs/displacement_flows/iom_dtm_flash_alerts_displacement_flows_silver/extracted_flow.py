@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 
 @dataclass(frozen=True)
-class Bulletin:
+class FlashAlert:
     external_id: str
     signal_id: str | None
     published_at: str
@@ -16,7 +16,7 @@ class Bulletin:
     text: str
 
     @classmethod
-    def from_silver(cls, doc: dict) -> "Bulletin":
+    def from_dict(cls, doc: dict) -> "FlashAlert":
         return cls(
             external_id=doc["externalId"],
             signal_id=doc.get("id"),
@@ -26,11 +26,11 @@ class Bulletin:
         )
 
 
-class FlowAnswer(BaseModel):
-    """One flow as the bulletin states it. Dates, units and places are as written;
+class ExtractedFlow(BaseModel):
+    """One flow as the flash alert states it. Dates, units and places are as written;
     anything not stated is left empty for code to fill."""
 
-    quote: str = Field(description="The exact sentence(s) of the bulletin that state the figure, copied verbatim.")
+    quote: str = Field(description="The exact sentence(s) of the flash alert that state the figure, copied verbatim.")
     figure: int | None = Field(None, ge=0, description="The number as written in quote; null when the flow is given only as a percentage.")
     percentage: float | None = Field(None, gt=0, le=100, description="The percentage as written in quote when the flow is a share of its parent; else null.")
     unit: Literal["people", "households"] = Field(description="What figure counts. A sentence giving both people and households is two flows.")
@@ -43,11 +43,13 @@ class FlowAnswer(BaseModel):
     parent: int | None = Field(None, description="Position (1-based) of an earlier flow in this list that this figure is a part of; else null.")
 
 
-class FlowList(BaseModel):
-    flows: list[FlowAnswer]
+class ExtractedFlowList(BaseModel):
+    """Every displacement flow the flash alert states, in order; empty when it states none."""
+
+    flows: list[ExtractedFlow]
 
 
-class FlowAnswerError(ValueError):
+class ExtractedFlowError(ValueError):
     pass
 
 
@@ -74,29 +76,29 @@ def _bounds(value: str) -> tuple[date, date]:
         raise ValueError(value) from None
 
 
-def check_answer(b: Bulletin, a: FlowList) -> None:
-    """Raise `FlowAnswerError` when a flow's quote, figure, parent or dates don't hold
-    against the bulletin text; the message is the quarantine reason."""
-    text = _squash(b.text)
-    for pos, f in enumerate(a.flows, start=1):
+def check_extracted_flows(alert: FlashAlert, extracted: ExtractedFlowList) -> None:
+    """Raise `ExtractedFlowError` when a flow's quote, figure, parent or dates don't hold
+    against the flash alert's text; the message is the quarantine reason."""
+    text = _squash(alert.text)
+    for pos, f in enumerate(extracted.flows, start=1):
         quote = _squash(f.quote)
         if not quote or quote not in text:
-            raise FlowAnswerError(f"flow {pos}: quote is not verbatim from the bulletin")
+            raise ExtractedFlowError(f"flow {pos}: quote is not verbatim from the flash alert")
         if (f.figure is None) == (f.percentage is None):
-            raise FlowAnswerError(f"flow {pos}: needs exactly one of figure and percentage")
+            raise ExtractedFlowError(f"flow {pos}: needs exactly one of figure and percentage")
         if f.figure is not None and f.figure not in {int(n.replace(",", "")) for n in _NUMBER.findall(quote)}:
-            raise FlowAnswerError(f"flow {pos}: figure {f.figure} is not in quote")
+            raise ExtractedFlowError(f"flow {pos}: figure {f.figure} is not in quote")
         if f.percentage is not None:
             if f.parent is None:
-                raise FlowAnswerError(f"flow {pos}: percentage without a parent")
+                raise ExtractedFlowError(f"flow {pos}: percentage without a parent")
             if f.percentage not in {float(p) for p in _PERCENT.findall(quote)}:
-                raise FlowAnswerError(f"flow {pos}: percentage {f.percentage:g} is not in quote")
+                raise ExtractedFlowError(f"flow {pos}: percentage {f.percentage:g} is not in quote")
         if f.parent is not None and not 1 <= f.parent < pos:
-            raise FlowAnswerError(f"flow {pos}: parent {f.parent} is not an earlier flow")
+            raise ExtractedFlowError(f"flow {pos}: parent {f.parent} is not an earlier flow")
         try:
             start = _bounds(f.start) if f.start else None
             end = _bounds(f.end) if f.end else None
         except ValueError as e:
-            raise FlowAnswerError(f"flow {pos}: malformed date {e}") from None
+            raise ExtractedFlowError(f"flow {pos}: malformed date {e}") from None
         if start and end and start[0] > end[1]:
-            raise FlowAnswerError(f"flow {pos}: start {f.start} is after end {f.end}")
+            raise ExtractedFlowError(f"flow {pos}: start {f.start} is after end {f.end}")
