@@ -78,6 +78,7 @@ from clear_pipeline.providers.clear_api import (
     pipeline_run,
     update_signal_content,
 )
+from clear_pipeline.providers.geoparser import location_ids_from_coords
 from clear_pipeline.providers.intake_record import IntakeRecord
 from clear_pipeline.providers.llm import make_llm_provider
 from clear_pipeline.providers.router import RouterMetrics, route
@@ -121,6 +122,37 @@ def _district_key(geoparsed: dict | None) -> str | None:
         return None
     parts = [p.strip() for p in geoparsed["display_name"].split(",") if p.strip()]
     return parts[1] if len(parts) > 1 else (parts[0] if parts else None)
+
+
+def _coords_district_key(lat, lng, *, log) -> str | None:
+    """A2 (admin-2) district key for the EVENT from a signal's own point coords.
+
+    The signal keeps its point ``lat``/``lng``; event clustering
+    (``_temporal``/``_match``) keys on an admin-2 district, which the
+    ``display_name`` heuristic in ``_district_key`` can only supply when the
+    source geoparses. A source that carries authoritative coordinates but never
+    geoparses — ``sudan_witness``, whose CIR point coords beat any text
+    geoparse, so ``geoparsedData`` is always ``None`` — would otherwise mint a
+    fresh event per signal. Reverse-geocode those same coords to the admin-2
+    CLEAR location id (admin-1 fallback) via the shared
+    ``location_ids_from_coords`` path (finest-first, so ``ids[0]`` is the A2).
+
+    Best-effort, like the rest of the geo stage: ``None`` when coordinates are
+    missing, the point reverse-geocodes to nothing, or the geocoder/clear-api
+    is unavailable. A null key degrades to one-event-per-signal, never a failed
+    run — the ``geo_resolution_rate`` check is observational."""
+    if pd.isna(lat) or pd.isna(lng):
+        return None
+    try:
+        lat_f, lng_f = float(lat), float(lng)
+    except (TypeError, ValueError):
+        return None
+    try:
+        ids = location_ids_from_coords(lat_f, lng_f, log=log)
+    except Exception as exc:  # noqa: BLE001 — geo is best-effort, never fatal
+        log.warning("[geo] reverse-geocode of %s,%s failed: %s", lat_f, lng_f, exc)
+        return None
+    return ids[0] if ids else None  # finest-first: admin-2, else admin-1
 
 
 def _has_location(signal_input: dict) -> bool:
@@ -755,8 +787,24 @@ def build_gx_source_assets(source: GXSource) -> list:
             df["districtKey"] = pd.Series(dtype=object)
             return df
         df["districtKey"] = df["geoparsedData"].map(_district_key)
+        # A2 for the EVENT, not the signal: a coord-bearing row that yielded no
+        # display_name district above (every sudan_witness row — it never
+        # geoparses) is reverse-geocoded to an admin-2 district id, so event
+        # clustering has a locality key instead of a fresh event per signal.
+        coord_only = df["districtKey"].isna()
+        reverse_geocoded = 0
+        if coord_only.any() and {"lat", "lng"} <= set(df.columns):
+            keys = []
+            for lat, lng in zip(df.loc[coord_only, "lat"], df.loc[coord_only, "lng"]):
+                key = _coords_district_key(lat, lng, log=context.log)
+                keys.append(key)
+                reverse_geocoded += key is not None
+            df.loc[coord_only, "districtKey"] = keys
         unresolved = int(df["districtKey"].isna().sum())
-        context.add_output_metadata({"rows": len(df), "unresolved_district": unresolved})
+        context.add_output_metadata({
+            "rows": len(df), "unresolved_district": unresolved,
+            "reverse_geocoded": reverse_geocoded,
+        })
         return df
 
     def _load_open_gold_event_ids(now: datetime) -> dict[tuple[str, str], str]:
