@@ -118,8 +118,8 @@ class Harness:
 
     def _iceberg(self):
         return (
-            patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", self.warehouse),
-            patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", self.catalog_uri),
+            patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", self.warehouse),
+            patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", self.catalog_uri),
         )
 
     def poll(self, batch, *, event_type="conflict", district="d1", expect_success=True):
@@ -539,8 +539,8 @@ def test_mark_seen_only_on_create(h):
 
 
 def _table(tmp_path, name="units"):
-    w = patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}")
-    c = patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}")
+    w = patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}")
+    c = patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}")
     return w, c
 
 

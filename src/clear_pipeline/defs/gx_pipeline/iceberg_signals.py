@@ -14,12 +14,15 @@ from pyiceberg.expressions import In
 from pyiceberg.schema import Schema
 from pyiceberg.types import BooleanType, DoubleType, LongType, NestedField, StringType
 
-from clear_pipeline.defs.gx_pipeline.iceberg_catalog import (
-    NAMESPACE,
+from clear_pipeline.defs.gx_pipeline.signal_ids import signal_id
+from clear_pipeline.defs.iceberg_catalog import (
     catalog,
     ensure_namespace,
+    ensure_table,
+    snapshot_predates_schema,
 )
-from clear_pipeline.defs.gx_pipeline.signal_ids import signal_id
+
+NAMESPACE = "gold"
 
 _COLUMNS = [
     "externalId", "eventId", "relevanceScore", "eventType", "districtKey",
@@ -63,31 +66,6 @@ _ALIAS_SCHEMA = Schema(
 )
 
 
-def _ensure_columns(cat, identifier: str, table):
-    """Add any `_SCHEMA` column the table lacks (`_SCHEMA` applies only at
-    create), then rewrite the rows if the current snapshot predates the schema.
-    `Table.upsert` scans via `use_ref("main")`, which PyIceberg 0.12.0 projects
-    through that snapshot's schema, so a pre-evolution snapshot breaks the next
-    upsert ("Target schema's field names are not matching"). The two steps are
-    separate commits; keying the rewrite on the snapshot's `schema_id`, not on
-    missing columns, lets a run interrupted between them resume. Loads the
-    table into memory."""
-    missing = [f for f in _SCHEMA.fields if f.name not in table.schema().column_names]
-    if missing:
-        with table.update_schema() as update:
-            for field in missing:
-                update.add_column(field.name, field.field_type)
-        table = cat.load_table(identifier)
-
-    snapshot = table.current_snapshot()
-    if snapshot is None or snapshot.schema_id == table.metadata.current_schema_id:
-        return table
-    # Projects the new columns as NULL. Rewritten even when empty: the stale
-    # snapshot, not its rows, is what breaks the upsert.
-    table.overwrite(_fill_signal_ids(table.scan().to_arrow()))
-    return cat.load_table(identifier)
-
-
 def _fill_signal_ids(arrow_table):
     """A NULL `signalId` minted from the row's stored signalInput.externalId.
     No prefix check: gold only holds rows that passed it, or predate it."""
@@ -102,14 +80,14 @@ def _fill_signal_ids(arrow_table):
 
 
 def get_signals_table(source: str):
-    """The `gold.<source>_signals` table, created on first use and migrated
-    up to `_SCHEMA` if it predates a column."""
-    cat = catalog()
-    ensure_namespace(cat)
-    identifier = f"{NAMESPACE}.{source}_signals"
-    if not cat.table_exists(identifier):
-        return cat.create_table(identifier, schema=_SCHEMA)
-    return _ensure_columns(cat, identifier, cat.load_table(identifier))
+    """The `gold.<source>_signals` table, created or evolved toward `_SCHEMA`; its rows
+    are rewritten (in memory) while its snapshot predates the schema."""
+    table = ensure_table(NAMESPACE, f"{source}_signals", _SCHEMA)
+    if snapshot_predates_schema(table):
+        # Projects the new columns as NULL. Rewritten even when empty: the stale
+        # snapshot, not its rows, is what breaks the upsert.
+        table.overwrite(_fill_signal_ids(table.scan().to_arrow()))
+    return table
 
 
 def _na_to_none(value):
@@ -237,7 +215,7 @@ def existing_push_state(table, external_ids: list[str]) -> dict[str, dict]:
 def get_aliases_table():
     """`gold.signal_id_aliases`, created on first use."""
     cat = catalog()
-    ensure_namespace(cat)
+    ensure_namespace(cat, NAMESPACE)
     if not cat.table_exists(_ALIASES):
         return cat.create_table(_ALIASES, schema=_ALIAS_SCHEMA)
     return cat.load_table(_ALIASES)
