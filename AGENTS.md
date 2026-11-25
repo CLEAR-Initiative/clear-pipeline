@@ -16,6 +16,10 @@ Exponential has no triage labels — the five canonical triage roles map to `tic
 
 Single-context: one `CONTEXT.md` + `docs/adr/` at the root. Neither exists yet; skills should proceed silently without them. See `docs/agents/domain.md`.
 
+### Rules
+
+`.claude/rules/`: before creating or editing a file, read every rule whose `paths:` matches it.
+
 ### Git flow
 
 `dev` → `prod`. Branch from `dev` and PR into `dev`; "Sync prod with dev" PRs ship `dev` to `prod`, which is production and the deploy trigger: a Ticket is `DONE` only once its commit is on `prod`. `master` is legacy; do not target it. See `docs/agents/git-flow.md`.
