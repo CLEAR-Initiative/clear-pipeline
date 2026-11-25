@@ -2,7 +2,7 @@
 Not the DTM API source, which is `providers/iom_dtm.py`."""
 
 from clear_pipeline.defs.signals import lake
-from clear_pipeline.providers.iom_dtm_flash_alerts_displacement_flows import Bulletin
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.flow_answer import Bulletin
 
 SILVER_PREFIX = "silver/iom_dtm_flash_alerts/"
 

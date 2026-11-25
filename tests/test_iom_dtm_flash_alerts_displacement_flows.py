@@ -4,7 +4,7 @@ import json
 import pytest
 
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import _extract
-from clear_pipeline.providers.iom_dtm_flash_alerts_displacement_flows import Bulletin, FlowAnswerError, FlowList, check_answer
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.flow_answer import Bulletin, FlowAnswerError, FlowList, check_answer
 
 
 class _FakeS3:
