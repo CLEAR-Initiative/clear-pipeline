@@ -14,7 +14,7 @@ Exponential has no triage labels — the five canonical triage roles map to `tic
 
 ### Domain docs
 
-Single-context: `CONTEXT.md` (domain terms) and `docs/adr/` (decisions). Before naming anything (a variable, test, table, asset or ticket), read `CONTEXT.md`. Before changing an area, read the ADRs whose title touches it (`ls docs/adr/`). See `docs/agents/domain.md`.
+Single-context: `CONTEXT.md` (domain terms) and `docs/adr/` (decisions). Before naming anything (a variable, test, table, asset or ticket), read `CONTEXT.md`. Before changing an area, read the ADRs whose title touches it (`ls docs/adr/`). Skills that read `GLOSSARY.md` read `CONTEXT.md` here. See `docs/agents/domain.md`.
 
 ### Rules
 
