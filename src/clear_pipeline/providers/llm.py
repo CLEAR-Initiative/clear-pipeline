@@ -68,7 +68,7 @@ from tenacity import (
 
 logger = logging.getLogger(__name__)
 
-LLMRole = Literal["context", "extraction", "datapoints", "narrative", "signal", "translate", "vision", "analysis"]
+LLMRole = Literal["context", "extraction", "datapoints", "narrative", "signal", "translate", "vision", "analysis", "analysis_judge"]
 
 # Per-request timeout (seconds). A flaky/hung model must fail FAST so it can be
 # retried or fall back — never block the pipeline. 600s (the old value) let a
@@ -90,11 +90,104 @@ def _normalise_stop_reason(reason: Any) -> str | None:
     return STOP_LENGTH if reason in ("length", "max_tokens") else reason
 
 
+def extract_json_object(text: str) -> str | None:
+    """Return the first top-level ``{...}`` object in ``text`` (brace-matched,
+    respecting string literals/escapes), or None. Lets us recover the JSON when a
+    model wraps it in prose or emits a reasoning preamble."""
+    start = text.find("{")
+    if start == -1:
+        return None
+    depth = 0
+    in_str = False
+    escape = False
+    for i in range(start, len(text)):
+        c = text[i]
+        if in_str:
+            if escape:
+                escape = False
+            elif c == "\\":
+                escape = True
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : i + 1]
+    return None
+
+
+def parse_json_object(text: str) -> dict[str, Any] | None:
+    """Parse a model's JSON body. Tolerates a ```json code fence and — for
+    models that wrap the JSON in prose or a reasoning preamble — falls back to
+    the first balanced ``{...}`` object found anywhere in the text.
+
+    Lives here rather than in the caller so ``complete_text(expects_json=True)``
+    can apply exactly the same test the caller would, and raise instead of
+    handing back a body the caller can only reject (clear C-1635).
+    """
+    s = text.strip()
+    if s.startswith("```"):
+        s = s[3:]
+        if s[:4].lower() == "json":
+            s = s[4:]
+        if s.endswith("```"):
+            s = s[:-3]
+        s = s.strip()
+    # Try the whole (fence-stripped) body first, then the extracted object.
+    for candidate in (s, extract_json_object(s)):
+        if not candidate:
+            continue
+        try:
+            parsed = json.loads(candidate)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
 class EmptyResponseError(RuntimeError):
     """A provider returned an empty/whitespace body (or no choices). Treated as
     a failure — not a successful empty string — so a configured fallback
     re-serves the call and the breaker counts it, rather than the context step
     silently embedding a blank prefix and poisoning that chunk."""
+
+
+class UnusableResponseError(RuntimeError):
+    """A provider asked for JSON returned a body that holds none.
+
+    A reply can be non-empty and still worthless: prod saw four output tokens
+    and a natural stop where a translation should have been (clear C-1635). An
+    empty body already raises `EmptyResponseError` so the fallback re-serves
+    the call; this is the same failure wearing a different disguise, and it has
+    to raise for the same reason — returned as a success it bypasses the
+    fallback and the breaker entirely, and the caller's own parse can only
+    report it after the fact.
+    """
+
+
+def _require_json(text: str, model: str, expects_json: bool, stop_reason: str | None) -> None:
+    """Raise `UnusableResponseError` when a caller asked for JSON and `text`
+    holds none. Runs AFTER the empty check, so an empty body still reads as
+    `EmptyResponseError` and nothing about that path changes.
+
+    A reply CUT OFF at `max_tokens` is exempt. It is unparseable *because* it
+    was truncated, which is a different problem with its own recovery in the
+    caller — split the call, or raise the cap (clear C-1609) — and the fallback
+    could not help anyway, since it would be given the same cap and cut off at
+    the same place. Raising here would hide the stop reason from the caller and
+    turn a recoverable truncation into a dropped field.
+    """
+    if not expects_json or stop_reason == STOP_LENGTH:
+        return
+    if parse_json_object(text) is None:
+        raise UnusableResponseError(
+            f"no JSON object in the {len(text)}-character text response from {model}",
+        )
 
 
 class LLMUnavailableError(RuntimeError):
@@ -113,6 +206,7 @@ _FALLBACK_ERRORS: tuple[type[BaseException], ...] = (
     ValidationError,
     json.JSONDecodeError,
     EmptyResponseError,
+    UnusableResponseError,
 )
 
 # Transient provider/transport failures that survive the built-in per-call retry
@@ -179,6 +273,11 @@ _ROLE_ENV_FALLBACK: dict[LLMRole, LLMRole] = {
     # Anthropic narrative. Production sets LLM_ANALYSIS_* to DeepSeek via
     # OpenRouter.
     "analysis": "extraction",
+    # Adversarial-judge evaluation role (defs/analysis evaluation step). Falls
+    # back to the generation role's creds unless a dedicated LLM_ANALYSIS_JUDGE_*
+    # block is set. Production sets it to DeepSeek v3.2 via OpenRouter with
+    # LLM_ANALYSIS_JUDGE_THINK=true (reasoning on) + a raised max_tokens.
+    "analysis_judge": "analysis",
 }
 
 # Pydantic bound so `complete_structured` returns the exact subclass the
@@ -281,6 +380,7 @@ class LLMProvider(Protocol):
         max_tokens: int = 1024,
         cache_key: str | None = None,
         images: list[tuple[str, bytes]] | None = None,
+        expects_json: bool = False,
     ) -> str:
         """Call the model and return its raw text response (stripped).
 
@@ -292,6 +392,14 @@ class LLMProvider(Protocol):
         ``images`` behaves as in ``complete_structured`` too — optional
         ``(media_type, bytes)`` blocks prepended to the user turn (Anthropic
         only; OpenAI-compatible providers raise if any are passed).
+
+        ``expects_json`` is for a caller that will parse the reply as a JSON
+        object (the translator, which cannot use ``response_format``): the body
+        is checked with ``parse_json_object`` and a reply holding no object
+        raises ``UnusableResponseError``, so a configured fallback re-serves the
+        call rather than the caller reporting junk it cannot use. Leave it off
+        for genuinely free-text steps — the contextual-retrieval prefix is
+        prose, and rejecting it for having no braces would be nonsense.
         """
         ...
 
@@ -416,6 +524,7 @@ class AnthropicProvider:
         max_tokens: int = 1024,
         cache_key: str | None = None,
         images: list[tuple[str, bytes]] | None = None,
+        expects_json: bool = False,
     ) -> str:
         system_blocks: list[dict[str, Any]] = [{"type": "text", "text": system}]
         if cache_key is not None:
@@ -428,9 +537,16 @@ class AnthropicProvider:
         )
         self._note_usage(response)
         self.last_stop_reason = _normalise_stop_reason(getattr(response, "stop_reason", None))
-        text = _strip_code_fence("".join(getattr(b, "text", "") for b in response.content))
+        # Trimmed here, deterministically, for two reasons: this method's
+        # contract is "the raw text response (stripped)", and
+        # `_strip_code_fence` is a NO-OP on an unfenced body (it returns `text`
+        # untouched) — so without it a whitespace-only reply passed `not text`
+        # and came back as a successful "   ", the very thing the next comment
+        # says must not happen (clear C-1635).
+        text = _strip_code_fence("".join(getattr(b, "text", "") for b in response.content)).strip()
         if not text:
             raise EmptyResponseError(f"empty text response from {self.model}")
+        _require_json(text, self.model, expects_json, self.last_stop_reason)
         return text
 
 
@@ -565,6 +681,7 @@ class OpenAICompatibleProvider:
         api_key: str,
         json_schema_mode: bool = True,
         disable_thinking: bool = False,
+        enable_thinking: bool = False,
         require_parameters: bool = False,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
@@ -597,11 +714,19 @@ class OpenAICompatibleProvider:
         #    the whole request 404s ("Filter by Parameters"). Keeping it off the
         #    text path is what lets a non-reasoning model (e.g. the qwen translate
         #    primary) route while reasoning is still being disabled.
+        #  - think:true / reasoning.enabled:true — the inverse: a reasoning model
+        #    (e.g. DeepSeek V3.2 via OpenRouter) may default to NON-thinking, so an
+        #    accuracy-critical role like the adversarial judge must EXPLICITLY turn
+        #    reasoning on (and be given a raised max_tokens so the reasoning tokens
+        #    don't starve the JSON). `disable_thinking` wins if both are set.
         # No-ops on providers that ignore unknown body fields.
         base_extra_body: dict[str, Any] = {}
         if disable_thinking:
             base_extra_body["think"] = False
             base_extra_body["reasoning"] = {"enabled": False}
+        elif enable_thinking:
+            base_extra_body["think"] = True
+            base_extra_body["reasoning"] = {"enabled": True}
         self._base_extra_body = base_extra_body
         self._require_parameters = require_parameters
 
@@ -730,6 +855,7 @@ class OpenAICompatibleProvider:
         max_tokens: int = 1024,
         cache_key: str | None = None,
         images: list[tuple[str, bytes]] | None = None,
+        expects_json: bool = False,
     ) -> str:
         # No response_format — plain chat completion. No JSON to parse, so any
         # chat model works regardless of structured-output support.
@@ -759,9 +885,10 @@ class OpenAICompatibleProvider:
         # complete_structured strips them). And an empty/whitespace body is a
         # FAILURE, not a successful "" — returning it would silently poison this
         # chunk's context embedding, so raise to trigger the fallback + breaker.
-        text = _strip_code_fence(raw.choices[0].message.content or "")
+        text = _strip_code_fence(raw.choices[0].message.content or "").strip()
         if not text:
             raise EmptyResponseError(f"empty text response from {self.model}")
+        _require_json(text, self.model, expects_json, self.last_stop_reason)
         return text
 
 
@@ -906,6 +1033,10 @@ def make_llm_provider(role: LLMRole) -> LLMProvider:
       LLM_<ROLE>_MODEL      = e.g. "claude-haiku-4-5", "meta-llama/…"
       LLM_<ROLE>_API_KEY    = provider API key
       LLM_<ROLE>_BASE_URL   = required for "openai_compat" only
+      LLM_<ROLE>_THINK      = "true" to EXPLICITLY enable reasoning for a model
+                              that defaults to non-thinking (judge role); pair
+                              with a raised max_tokens. THINK overrides an
+                              inherited NO_THINK.
       LLM_<ROLE>_NO_THINK   = "true" to disable an Ollama thinking model's
                               reasoning (sent as `think: false`) — otherwise a
                               short-output role gets an empty `content`.
@@ -915,13 +1046,23 @@ def make_llm_provider(role: LLMRole) -> LLMProvider:
                               backend that honours `response_format` — needed for
                               structured output to actually be enforced (openai_compat).
 
-    For ``datapoints`` / ``narrative`` a missing role-scoped var falls back
-    to the ``extraction`` role's equivalent (see ``_ROLE_ENV_FALLBACK``).
+    A missing role-scoped var falls back along the whole ``_ROLE_ENV_FALLBACK``
+    chain (e.g. ``analysis_judge`` → ``analysis`` → ``extraction``), so a
+    deployment that configures only an upstream role still serves the rest.
     """
     def _env(suffix: str, *, required: bool) -> str | None:
-        val = os.environ.get(f"LLM_{role.upper()}_{suffix}")
-        if not val and role in _ROLE_ENV_FALLBACK:
-            val = os.environ.get(f"LLM_{_ROLE_ENV_FALLBACK[role].upper()}_{suffix}")
+        # Walk the WHOLE fallback chain, not just one hop: a role can fall back
+        # through another role (e.g. analysis_judge → analysis → extraction), so a
+        # deployment that configures only LLM_EXTRACTION_* still serves the judge.
+        seen: set[str] = set()
+        cur: str | None = role
+        val: str | None = None
+        while cur and cur not in seen:
+            val = os.environ.get(f"LLM_{cur.upper()}_{suffix}")
+            if val:
+                break
+            seen.add(cur)
+            cur = _ROLE_ENV_FALLBACK.get(cur)
         if not val and required:
             raise RuntimeError(
                 f"Missing env var LLM_{role.upper()}_{suffix}. "
@@ -942,6 +1083,15 @@ def make_llm_provider(role: LLMRole) -> LLMProvider:
     # Claude fallback (AnthropicProvider ignores the flag) and on a non-reasoning
     # model (the switch is a no-op).
     no_think = (_env("NO_THINK", required=False) or "").strip().lower() in ("1", "true", "yes")
+    # Inverse switch: explicitly turn reasoning ON for a role whose model defaults
+    # to non-thinking (the adversarial judge).
+    think = (_env("THINK", required=False) or "").strip().lower() in ("1", "true", "yes")
+    # An explicit THINK=true overrides NO_THINK. This matters because a role can
+    # INHERIT NO_THINK from its fallback role (_ROLE_ENV_FALLBACK) — e.g. the
+    # judge (analysis_judge) inherits LLM_ANALYSIS_NO_THINK=true — but must still
+    # reason. Only THINK-opted roles are affected; everything else is unchanged.
+    if think:
+        no_think = False
     # Force OpenRouter to route to a backend that honours `response_format`;
     # without it a "supports structured outputs" model can still land on a
     # backend that ignores the schema → free-form output → truncation.
@@ -949,7 +1099,8 @@ def make_llm_provider(role: LLMRole) -> LLMProvider:
 
     def _construct(
         prov: str, mdl: str, key: str, base_url: str | None, *,
-        disable_thinking: bool = False, require_parameters: bool = False,
+        disable_thinking: bool = False, enable_thinking: bool = False,
+        require_parameters: bool = False,
     ) -> LLMProvider:
         if prov == "anthropic":
             return AnthropicProvider(role=role, model=mdl, api_key=key)
@@ -961,6 +1112,7 @@ def make_llm_provider(role: LLMRole) -> LLMProvider:
             return OpenAICompatibleProvider(
                 role=role, model=mdl, base_url=base_url, api_key=key,
                 disable_thinking=disable_thinking,
+                enable_thinking=enable_thinking,
                 require_parameters=require_parameters,
             )
         raise ValueError(
@@ -972,6 +1124,7 @@ def make_llm_provider(role: LLMRole) -> LLMProvider:
         provider, model, api_key,
         _env("BASE_URL", required=(provider == "openai_compat")),
         disable_thinking=no_think,
+        enable_thinking=think,
         require_parameters=require_params,
     )
 
@@ -996,7 +1149,8 @@ def make_llm_provider(role: LLMRole) -> LLMProvider:
         fb_provider = (_env("FALLBACK_PROVIDER", required=False) or "anthropic").strip().lower()
         fallback = _construct(
             fb_provider, fb_model, fb_key, _env("FALLBACK_BASE_URL", required=False),
-            disable_thinking=no_think, require_parameters=require_params,
+            disable_thinking=no_think, enable_thinking=think,
+            require_parameters=require_params,
         )
         logger.info(
             "[LLM] role=%s primary=%s with fallback=%s", role, model, fb_model,

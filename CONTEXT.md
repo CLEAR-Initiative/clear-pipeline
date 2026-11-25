@@ -58,7 +58,7 @@ _Avoid_: failed geocode (an outage is not a miss)
 Every specific place a post names as a site of what it reports, from a separate model call (`named_places`, prompt `place-names-v1`). The location prompt gives one `place_name` and is left unchanged: its wording is fragile. The locator tries the answer's own name first, then the other named places, and only when the model placed the post in a state: a name must geocode inside that state. The first hit places the signal; each name that does not is a **Geocode miss**. An **Area name** is not tried.
 
 **Area name**:
-A name that no point stands for: the country's or a state's own name, a region phrase ("South Blue Nile", "N. Kordofan", "Darfur", "وسط دارفور"), or a natural feature (a river, a plain, a mountain range). The locator gives it no point, whether it is the name the location answer is based on or another named place: the signal stays at the area the model chose. Three checks find one. The name itself (`_names_a_place`). The gazetteer's match: a state, a region or a mountain range by its GeoNames feature code (`_AREA_FEATURE_CODES`); an exact one ends the lookup. A LocationIQ result whose address names only a state or a country. GeoNames and LocationIQ give each such area a centre point, and a signal promoted to it lands in whatever district holds that centre. A district is not an area name: its point lies inside the district it names. A town is not one either, whatever its name reads like: "Khartoum North" is a city, and the name check asks the gazetteer for an exact town of that name before it refuses a region phrase.
+A name that no point stands for: the country's or a state's own name, a region phrase ("South Blue Nile", "N. Kordofan", "Darfur", "وسط دارفور"), or a natural feature (a river, a plain, a mountain range). The locator gives it no point, whether it is the name the location answer is based on or another named place: the signal stays at the area the model chose. Three checks find one. The name itself (`_names_a_place`). The gazetteer's match: a state, a region or a mountain range by its GeoNames feature code (`_AREA_FEATURE_CODES`); an exact one ends the lookup. A LocationIQ result whose address names only a state or a country. And, for a match that is not a town, the gazetteer's exact match for the name in the whole country: the lookup inside an area never sees a range or a region itself, so "Jabal Marrah" inside a district answers with the district "Gharb Jabal Marrah" or a volcano entry, which only share the name. GeoNames and LocationIQ give each such area a centre point, and a signal promoted to it lands in whatever district holds that centre. A district is not an area name: its point lies inside the district it names. A town is not one either, whatever its name reads like: "Khartoum North" is a city, and the name check asks the gazetteer for an exact town of that name before it refuses a region phrase.
 _Avoid_: region (one kind of area name)
 
 **Place alias hit**:
@@ -119,3 +119,9 @@ because clear-api now computes the ImpactPrior from accepted history and the web
 Claude routine) proposes individual cases for analysts to accept. The generic **Task
 Worker** stays for future kinds.
 _Avoid_: precedent, history, prior events
+
+### Storage
+
+**Lake**:
+The pipeline's S3 bucket: blobs, JSON objects and Iceberg tables. The Iceberg warehouse defaults to a prefix of the bucket, so Iceberg tables are part of the Lake.
+_Avoid_: "lake" for the blobs and JSON alone

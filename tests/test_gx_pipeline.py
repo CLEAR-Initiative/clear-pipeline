@@ -26,6 +26,11 @@ from clear_pipeline.defs.gx_pipeline.sources import (
 )
 from clear_pipeline.providers import idmc
 from clear_pipeline.providers.classify import SignalClassification
+from clear_pipeline.providers.router import RoutingDecision
+
+_OCCURRENCE = RoutingDecision(occurrence=True, analysis=False, decided_by="source_kind")
+_ANALYSIS_ONLY = RoutingDecision(occurrence=False, analysis=True, decided_by="source_kind")
+_BOTH = RoutingDecision(occurrence=True, analysis=True, decided_by="source_kind")
 
 
 def test_registered_sources_conform_to_protocol():
@@ -137,6 +142,7 @@ class FakeSource:
     """Two synthetic records; second poll returns none (simulates drained)."""
 
     source = "fakesrc"
+    id_prefix = "fakesrc:"
 
     def __init__(self):
         self._records = [
@@ -213,8 +219,8 @@ def test_unknown_severity_stays_none_through_silver(tmp_path):
     with (
         patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=FakeS3()),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
         patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
     ):
         mock_classify.return_value.relevance = 0.9
@@ -242,6 +248,258 @@ def test_gold_writers_share_a_single_flight_pool():
     assert config["run_monitoring"]["free_slots_after_run_end_seconds"] > 0, "a crashed run would hold the slot forever"
 
 
+def _run_full_pipeline(tmp_path, route_fn, *, gate_active):
+    """Materialize the whole gx chain for FakeSource with a fixed routing function
+    and the given gate flag; return the signals pushed to clear-api."""
+    fake_s3 = FakeS3()
+    created = []
+
+    def fake_create_signal(input_data):
+        row = {**input_data, "id": f"sig-{len(created)}",
+               "generalLocation": {"id": "loc-1", "level": 2, "ancestorIds": []}}
+        created.append(row)
+        return row
+
+    # Enable the router for the test source (ROUTER_SOURCES defaults to sudan_witness
+    # only); the DAG shape is captured at build time, so patch it around the build.
+    with patch("clear_pipeline.defs.gx_pipeline.factory.ROUTER_SOURCES", frozenset({"fakesrc"})):
+        defs_list = build_gx_source_assets(FakeSource())
+    assets = [d for d in defs_list if isinstance(d, dg.AssetsDefinition)]
+    checks = [d for d in defs_list if isinstance(d, dg.AssetChecksDefinition)]
+    with (
+        patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+        patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
+        patch("clear_pipeline.defs.gx_pipeline.factory.route", side_effect=route_fn),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_gate_active", gate_active),
+        patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
+    ):
+        mock_classify.return_value.relevance = 0.9
+        mock_classify.return_value.type_level_2 = "conflict"
+        mock_classify.return_value.disaster_types = ["cv"]
+        result = dg.materialize(assets + checks)
+    assert result.success
+    return created
+
+
+def test_router_gate_shadow_keeps_analysis_only_rows(tmp_path):
+    # SHADOW (default): even an all-analysis-only routing leaves the event path
+    # unchanged — both FakeSource records still materialize a Signal.
+    created = _run_full_pipeline(tmp_path, lambda *a, **k: _ANALYSIS_ONLY, gate_active=False)
+    assert len(created) == 2
+
+
+def test_router_gate_active_is_a_noop_for_occurrence(tmp_path):
+    # ACTIVE gate drops nothing when every item is an occurrence — unchanged.
+    created = _run_full_pipeline(tmp_path, lambda *a, **k: _OCCURRENCE, gate_active=True)
+    assert len(created) == 2
+
+
+def test_router_gate_active_drops_analysis_only_rows(tmp_path):
+    # ACTIVE: an analysis-only row (r1) is dropped before reconcile, so it produces
+    # no Signal; the occurrence row (r2, "near Testville") still does.
+    def _route_fn(rec, **_kw):
+        return _OCCURRENCE if "near" in (rec.title or "") else _ANALYSIS_ONLY
+    created = _run_full_pipeline(tmp_path, _route_fn, gate_active=True)
+    assert len(created) == 1
+    assert "near" in created[0]["title"]
+
+
+def test_router_gate_active_skips_leftover_analysis_only_gold_row(tmp_path):
+    """Cross-run safety (Greptile): a shadow run stores analysis-only rows in gold
+    pending push; a later ACTIVE run's push must skip them (routeOccurrence=False) so
+    they never become Signals — even though signals_to_sync scans the whole table,
+    not the current batch, and the reconcile gate is batch-scoped."""
+    fake_s3 = FakeS3()
+    iceberg_warehouse = f"file://{tmp_path / 'warehouse'}"
+    iceberg_catalog_uri = f"sqlite:///{tmp_path / 'catalog.db'}"
+    created = []
+
+    def fake_create_signal(input_data):
+        row = {**input_data, "id": f"sig-{len(created)}",
+               "generalLocation": {"id": "loc-1", "level": 2, "ancestorIds": []}}
+        created.append(row)
+        return row
+
+    with patch("clear_pipeline.defs.gx_pipeline.factory.ROUTER_SOURCES", frozenset({"fakesrc"})):
+        defs_list = build_gx_source_assets(FakeSource())
+    assets = [d for d in defs_list if isinstance(d, dg.AssetsDefinition)]
+    upto_gold = [a for a in assets if any(k.to_user_string() in {
+        f"fakesrc_{s}" for s in ("bronze", "silver", "route", "reconcile", "classify",
+                                 "geo", "temporal", "match", "gold")} for k in a.keys)]
+    push_only = [a for a in assets if any(k.to_user_string() == "fakesrc_push" for k in a.keys)]
+
+    # Run 1 — SHADOW: store analysis-only rows in gold, pending (push not run here).
+    with (
+        patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
+        patch("clear_pipeline.defs.gx_pipeline.factory.route", side_effect=lambda *a, **k: _ANALYSIS_ONLY),
+        patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
+    ):
+        mock_classify.return_value.relevance = 0.9
+        mock_classify.return_value.type_level_2 = "conflict"
+        mock_classify.return_value.disaster_types = ["cv"]
+        assert dg.materialize(upto_gold).success
+
+    # Run 2 — ACTIVE: push the same gold table. The analysis-only leftovers must be
+    # skipped, so no Signal is created.
+    with (
+        patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
+        patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_gate_active", True),
+    ):
+        assert dg.materialize(push_only).success
+
+    assert created == []
+
+
+def test_router_scoped_per_source():
+    from clear_pipeline.defs.gx_pipeline.factory import ROUTER_SOURCES
+    # Rollout scope: sudan_witness on, iom_dtm_flash_alerts deliberately excluded
+    # (displacement flows still in development there).
+    assert "sudan_witness" in ROUTER_SOURCES
+    assert "iom_dtm_flash_alerts" not in ROUTER_SOURCES
+
+    def _route_keys(enabled):
+        ctx = patch("clear_pipeline.defs.gx_pipeline.factory.ROUTER_SOURCES", frozenset(enabled))
+        with ctx:
+            return {k.to_user_string() for d in build_gx_source_assets(FakeSource())
+                    if isinstance(d, dg.AssetsDefinition) for k in d.keys}
+
+    # Not enabled → no _route asset; reconcile reads silver directly.
+    assert "fakesrc_route" not in _route_keys(set())
+    # Enabled → the _route asset appears in the DAG.
+    assert "fakesrc_route" in _route_keys({"fakesrc"})
+
+
+def test_context_asset_scoped_per_source():
+    # The context branch exists only for ROUTER_SOURCES, alongside _route.
+    def _keys(enabled):
+        with patch("clear_pipeline.defs.gx_pipeline.factory.ROUTER_SOURCES", frozenset(enabled)):
+            return {k.to_user_string() for d in build_gx_source_assets(FakeSource())
+                    if isinstance(d, dg.AssetsDefinition) for k in d.keys}
+
+    assert "fakesrc_context" not in _keys(set())
+    assert "fakesrc_context" in _keys({"fakesrc"})
+
+
+class _FakeEmbedder:
+    provider_name = "fake-provider"
+    model = "fake-model"
+
+    def embed(self, texts, *, input_type="document"):
+        from types import SimpleNamespace
+        return [SimpleNamespace(embedding=[0.1, 0.2, 0.3]) for _ in texts]
+
+
+def _run_with_context(tmp_path, route_fn, *, context_active, gate_active=False):
+    """Materialize the whole gx chain (including `_context`) for FakeSource with a
+    fixed routing function. Returns (signals_created, kb_upserts): the clear-api
+    Signals the event branch pushed, and the knowledgebase upserts the context
+    branch made (kwargs per call)."""
+    fake_s3 = FakeS3()
+    created = []
+    kb_upserts = []
+
+    def fake_create_signal(input_data):
+        row = {**input_data, "id": f"sig-{len(created)}",
+               "generalLocation": {"id": "loc-1", "level": 2, "ancestorIds": []}}
+        created.append(row)
+        return row
+
+    def fake_upsert(**kwargs):
+        kb_upserts.append(kwargs)
+        return {"reportId": kwargs["report_id"], "chunksDeleted": 0,
+                "chunksInserted": len(kwargs["chunks"])}
+
+    with patch("clear_pipeline.defs.gx_pipeline.factory.ROUTER_SOURCES", frozenset({"fakesrc"})):
+        defs_list = build_gx_source_assets(FakeSource())
+    assets = [d for d in defs_list if isinstance(d, dg.AssetsDefinition)]
+    checks = [d for d in defs_list if isinstance(d, dg.AssetChecksDefinition)]
+    with (
+        patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+        patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
+        patch("clear_pipeline.defs.gx_pipeline.factory.route", side_effect=route_fn),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_gate_active", gate_active),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_context_active", context_active),
+        patch("clear_pipeline.providers.embedding.make_embedding_provider", return_value=_FakeEmbedder()),
+        patch("clear_pipeline.providers.clear_api.upsert_knowledgebase_chunks", side_effect=fake_upsert),
+        # Geocoder off in tests (coord→location is unit-tested in test_router_context).
+        patch("clear_pipeline.providers.nominatim.reverse", return_value=None),
+        patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
+    ):
+        mock_classify.return_value.relevance = 0.9
+        mock_classify.return_value.type_level_2 = "conflict"
+        mock_classify.return_value.disaster_types = ["cv"]
+        result = dg.materialize(assets + checks)
+    assert result.success
+    return created, kb_upserts
+
+
+def test_router_context_shadow_writes_nothing(tmp_path):
+    # SHADOW (default): analysis rows are counted but never embedded/upserted.
+    created, kb_upserts = _run_with_context(
+        tmp_path, lambda *a, **k: _ANALYSIS_ONLY, context_active=False,
+    )
+    assert kb_upserts == []
+    # Event branch unaffected (gate shadow): both records still become Signals.
+    assert len(created) == 2
+
+
+def test_router_context_active_ingests_analysis_rows(tmp_path):
+    # ACTIVE: every analysis-labelled row is ingested into the knowledgebase.
+    created, kb_upserts = _run_with_context(
+        tmp_path, lambda *a, **k: _ANALYSIS_ONLY, context_active=True,
+    )
+    assert len(kb_upserts) == 2
+    assert all(u["report_id"].startswith("fakesrc:") for u in kb_upserts)
+    # event_type is extracted BEFORE the router now (C-1445 slice 4), so the context
+    # chunk carries it — not the empty list it would be if classify ran downstream.
+    assert all(u["chunks"][0]["eventTypes"] == ["conflict"] for u in kb_upserts)
+    # Gate still shadow, so the event branch is untouched.
+    assert len(created) == 2
+
+
+def test_router_context_both_fans_to_both_branches(tmp_path):
+    # AC2: a `both` row lands in context AND events off the one record — even with
+    # the event gate ACTIVE (occurrence keeps it) and the context write ACTIVE.
+    created, kb_upserts = _run_with_context(
+        tmp_path, lambda *a, **k: _BOTH, context_active=True, gate_active=True,
+    )
+    assert len(created) == 2          # occurrence → event branch
+    assert len(kb_upserts) == 2       # analysis → context branch
+    # Same records, no re-parse: the context report id (`<source>:<externalId>`)
+    # is exactly the event branch's Signal externalId, off the one intake record.
+    assert {u["report_id"] for u in kb_upserts} == {c["externalId"] for c in created}
+
+
+def test_router_context_only_analysis_rows_ingested(tmp_path):
+    # Mixed routing with both flags ACTIVE: occurrence-only rows go to events only,
+    # analysis-only rows go to context only — a clean complementary split.
+    def _route_fn(rec, **_kw):
+        return _OCCURRENCE if "near" in (rec.title or "") else _ANALYSIS_ONLY
+
+    created, kb_upserts = _run_with_context(
+        tmp_path, _route_fn, context_active=True, gate_active=True,
+    )
+    # Event branch: only the occurrence ("near Testville").
+    assert len(created) == 1
+    assert "near" in created[0]["title"]
+    # Context branch: only the analysis-only row ("Clash in Testville", no "near").
+    assert len(kb_upserts) == 1
+    assert "near" not in kb_upserts[0]["report_title"]
+
+
 def test_gx_pipeline_end_to_end(tmp_path):
     fake_s3 = FakeS3()
     iceberg_warehouse = f"file://{tmp_path / 'warehouse'}"
@@ -260,8 +518,8 @@ def test_gx_pipeline_end_to_end(tmp_path):
     with (
         patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
         patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
         patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
     ):
@@ -277,8 +535,8 @@ def test_gx_pipeline_end_to_end(tmp_path):
     # Gold signals is Iceberg (§6, Type-1) — inspect the table directly.
     from clear_pipeline.defs.gx_pipeline import iceberg_signals
     with (
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
     ):
         signals_table = iceberg_signals.get_signals_table("fakesrc")
         all_signals = signals_table.scan().to_pandas()
@@ -298,8 +556,8 @@ def test_gx_pipeline_end_to_end(tmp_path):
     with (
         patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
         patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
     ):
         push_asset = next(a for a in assets if "fakesrc_push" in [k.to_user_string() for k in a.keys])
@@ -359,8 +617,8 @@ def _run_gx(assets, checks, fake_s3, warehouse, catalog_uri, create_signal):
     with (
         patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", warehouse),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", catalog_uri),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", catalog_uri),
         patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=create_signal),
         patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
     ):
@@ -379,8 +637,8 @@ def _gold_rows(warehouse, catalog_uri, source="fakesrc"):
 
     from clear_pipeline.defs.gx_pipeline import iceberg_signals
     with (
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", warehouse),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", catalog_uri),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", catalog_uri),
     ):
         table = iceberg_signals.get_signals_table(source)
         return {
@@ -578,12 +836,18 @@ def test_reconcile_fails_rather_than_overwrite_a_concurrent_gold_write(tmp_path)
     with (
         patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=harness.s3),
         patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", harness.warehouse),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", harness.catalog_uri),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", harness.warehouse),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", harness.catalog_uri),
         patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=harness._create_signal),
-        patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal"),
+        patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
         patch.object(iceberg_signals, "signals_in_groups", side_effect=read_then_concurrent_write),
     ):
+        # classify runs before reconcile now (C-1445 slice 4), so its output is
+        # materialized (pickled) even on a run that fails at reconcile — give the
+        # mock picklable field values instead of bare Mocks.
+        mock_classify.return_value.relevance = 0.9
+        mock_classify.return_value.type_level_2 = "conflict"
+        mock_classify.return_value.disaster_types = ["cv"]
         result = dg.materialize(harness.assets + harness.checks, raise_on_error=False)
 
     failures = {e.step_key: e.event_specific_data.error.cause.cls_name
@@ -627,8 +891,8 @@ def test_gx_pipeline_rerun_does_not_repush_already_pushed_signal(tmp_path):
         with (
             patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
             patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-            patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
-            patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
+            patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", iceberg_warehouse),
+            patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", iceberg_catalog_uri),
             patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
             patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
         ):
@@ -673,7 +937,8 @@ def test_gold_table_gains_new_columns_on_load(tmp_path, interrupted):
     from pyiceberg.schema import Schema
     from pyiceberg.types import DoubleType, LongType, NestedField, StringType
 
-    from clear_pipeline.defs.gx_pipeline import iceberg_catalog, iceberg_signals
+    from clear_pipeline.defs import iceberg_catalog
+    from clear_pipeline.defs.gx_pipeline import iceberg_signals
 
     pre_migration_schema = Schema(
         NestedField(1, "externalId", StringType(), required=True),
@@ -692,13 +957,13 @@ def test_gold_table_gains_new_columns_on_load(tmp_path, interrupted):
     )
 
     with (
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
     ):
         cat = iceberg_catalog.catalog()
-        iceberg_catalog.ensure_namespace(cat)
+        iceberg_catalog.ensure_namespace(cat, iceberg_signals.NAMESPACE)
         old_table = cat.create_table(
-            f"{iceberg_catalog.NAMESPACE}.oldsrc_signals", schema=pre_migration_schema
+            f"{iceberg_signals.NAMESPACE}.oldsrc_signals", schema=pre_migration_schema
         )
         old_table.append(pa.Table.from_pylist(
             [{"externalId": "pre-1", "eventId": "e1", "relevanceScore": 0.9,
@@ -735,8 +1000,8 @@ def test_iceberg_signals_type1_upsert(tmp_path):
     from clear_pipeline.defs.gx_pipeline import iceberg_signals
 
     with (
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
-        patch("clear_pipeline.defs.gx_pipeline.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
     ):
         table = iceberg_signals.get_signals_table("scdtest")
         row = {
@@ -800,3 +1065,42 @@ def test_silver_check_blocks_a_mostly_unlocated_batch():
     result = _silver_check(PartialSeverityFakeSource())(_silver_df({}, {"countryIds": []}, {"locationId": "l"}))
     assert not result.passed
     assert result.severity == dg.AssetCheckSeverity.ERROR
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# `geo_resolution_rate` is source-aware. A source that geoparses WARNs when a
+# batch mostly lacks a district (a real resolution miss); a source that never
+# geoparses (sudan_witness — CIR point coords, so districtKey is structurally
+# null) observes without WARNing, since `_match` legitimately keys each such
+# signal as its own event.
+# ══════════════════════════════════════════════════════════════════════════
+class NonGeoparsingFakeSource(FakeSource):
+    """A source that anchors on point coords and never geoparses, like
+    sudan_witness: districtKey is always null, which is expected, not a miss."""
+
+    resolves_district = False
+
+
+def _geo_check(source):
+    return next(d for d in build_gx_source_assets(source)
+                if isinstance(d, dg.AssetChecksDefinition) and d.check_key.name == "geo_resolution_rate")
+
+
+def _geo_df(*district_keys) -> pd.DataFrame:
+    return pd.DataFrame([{"districtKey": k} for k in district_keys])
+
+
+def test_geo_check_warns_when_a_resolving_source_mostly_lacks_a_district():
+    # Default source geoparses; 3/4 rows null districtKey is a real resolution
+    # miss → observational WARN (non-blocking).
+    result = _geo_check(FakeSource())(_geo_df(None, None, None, "Khartoum"))
+    assert not result.passed
+    assert result.severity == dg.AssetCheckSeverity.WARN
+
+
+def test_geo_check_does_not_warn_for_a_source_that_never_resolves_districts():
+    # sudan_witness-style source: a structurally-null districtKey is expected,
+    # so the check passes and records why rather than crying wolf every run.
+    result = _geo_check(NonGeoparsingFakeSource())(_geo_df(None, None, None))
+    assert result.passed
+    assert result.metadata["skipped"].value == "source does not resolve districts"

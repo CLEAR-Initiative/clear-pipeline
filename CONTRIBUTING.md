@@ -61,7 +61,7 @@ Outside contributors: small fixes are welcome as pull requests. For anything big
 
 ### Branch and pull request
 
-- The model is trunk-based on `dev`. Branch from `dev` and open a PR back into `dev`. `master` is legacy; do not target it. See [docs/agents/git-flow.md](docs/agents/git-flow.md).
+- Branch from `dev` and open a PR back into `dev`. A merge into `dev` ships to dev; "Sync prod with dev" PRs ship `dev` to `prod` (production). `master` is legacy; do not target it. See [docs/agents/git-flow.md](docs/agents/git-flow.md).
 - Name branches `feat/<short-slug>` (or `fix/<short-slug>` for a fix).
 - Merge through a PR, never a direct push to `dev`. Each push to `dev` ships a new dev image.
 
@@ -90,10 +90,79 @@ PRs are squash-merged, so the PR title becomes the commit on `dev`. Give it the 
 
 ### Review and merge
 
-- Every PR into `dev` runs pytest and ruff (`Check`).
+- Every PR into `dev` runs pytest and ruff (`Check`). `Check` also fails while the PR description's **Manual deploy steps** section is blank: write "None", or list each step the code needs but no code performs (for example a clear-api `data_sources` row) with its exact command, a `- [ ] dev` and a `- [ ] prod` checkbox, and a link to the ticket that tracks the prod step. You own each step until prod is ticked.
 - [Greptile](https://www.greptile.com/) reviews PRs automatically. A workflow ([`bot-greptile-automerge.yml`](.github/workflows/bot-greptile-automerge.yml)) squash-merges the PR once Greptile has reviewed its latest commit with no unresolved P0/P1 findings and the required checks pass. P2 findings don't block.
 - Add the `no-automerge` label to keep a PR for a human.
 - PRs from forks, drafts and bot authors are never auto-merged. A maintainer merges them.
+
+### Shipping to prod
+
+A "Sync prod with dev" PR (head `dev`, base `prod`) is the release. Open it and
+leave the description alone: [`sync-pr-body.yml`](.github/workflows/sync-pr-body.yml)
+fills it in with every PR the sync ships and the **Manual deploy steps** those
+PRs declared, as a checklist. Anything you write outside the generated block is
+kept.
+
+Work down the checklist against prod, ticking each box as you go. While any
+`prod` box is unticked the PR carries a **`prod-steps-outstanding`** label and a
+*changes requested* review listing what is left; both clear themselves on the
+next run once every box is ticked, and re-running keeps the ticks you have
+already earned. PRs merged before the Manual deploy steps section was required
+have their **Merge Danger** notes reproduced instead; read those by hand.
+
+**The review really does block the merge.** `prod` is a protected branch
+requiring one approving review, so a sync PR sits at `BLOCKED` while the bot's
+*changes requested* review stands — verified on clear-api #358, which went from
+`CLEAN` to `BLOCKED` the moment protection was applied (clear #1556). Ticking
+the last box dismisses the review, and the PR then needs a human approval like
+any other.
+
+Administrators can still merge without an approval: `enforce_admins` is
+deliberately off so an emergency prod hotfix is never wedged behind an absent
+reviewer. The gate is loud, not absolute, and an override is visible in the PR
+timeline.
+
+The signal is a label and a review rather than a failing check on purpose. A
+sync PR's head branch is `dev`, so its head SHA *is* dev's tip, and GitHub
+attaches check runs to commits — a failing check showed up against whatever had
+just been merged into `dev` and read as that PR having broken something
+(clear #1562). So nothing here will ever make `dev` look red.
+
+To see what the next sync would say, or what is still outstanding on an open
+one:
+
+```bash
+GITHUB_REPOSITORY=CLEAR-Initiative/clear-pipeline \
+  node .github/scripts/build-sync-pr-body.mjs render
+
+gh pr view <sync-pr> --json body --jq .body \
+  | PR_BODY="$(cat)" node .github/scripts/build-sync-pr-body.mjs check
+```
+
+A hotfix merged straight into `prod` keeps the body its author wrote —
+`sync-pr-body.yml` only touches a PR whose head is `dev`. Its **Manual deploy
+steps** section *is* now checked, though (clear
+[#1550](https://www.exponential.im/w/clear/products/clear/tickets/1550)):
+`check.yml` runs on every PR into `dev` or `prod`, and its manual-steps gate on
+every such PR a person wrote the body of. The one exemption is this repo's own
+`dev` → `prod` sync — base `prod`, head `dev`, *and* same repository, since a
+fork's own branch can be called `dev` too. The gate is the last step in the job
+and runs even when an earlier step failed, so a missing section never hides the
+ruff or pytest result. Hotfixes run the tests now too.
+
+**Under time pressure the gate warns; it does not block.** This is a deliberate
+choice, not an oversight. The check reds the PR, so a missing step is visible to
+everyone who looks at it, but `prod` requires no status checks, so a red `Check`
+stops nothing mechanically. Anyone with merge rights can merge a hotfix over it,
+and an administrator can merge without the approving review as well
+(`enforce_admins` is off). The red check and the merge both stay in the PR's
+history.
+
+The reasoning: a hard block on a prod hotfix at 2am is its own incident, and the
+omission this check exists to prevent is *not writing the step down*, which
+costs seconds. A hotfix author may legitimately ship before performing the step
+— write it with a `- [ ] prod` box and a ticket, merge, then do it. You own the
+step until that box is ticked.
 
 ### Rules that matter here
 
@@ -101,7 +170,11 @@ PRs are squash-merged, so the PR title becomes the commit on `dev`. Give it the 
 - **All LLM calls go through [`providers/llm.py`](src/clear_pipeline/providers/llm.py)** (`make_llm_provider(role)`). That is where provider and model choice, timeouts, fallbacks and token usage are handled, so don't call a provider SDK directly.
 - **Extraction schemas are versioned.** Every extracted row carries its `SCHEMA_VERSION`, and aggregation only combines rows of the same version. A bump applies to reports as they are next extracted, and older reports need an explicit backfill to move to the new version. Re-extraction costs real money, so bundle schema changes into one bump. See [Schema versioning](docs/humanitarian-datapoint-extraction.md#7-schema-versioning).
 - **Use the domain vocabulary.** [CONTEXT.md](CONTEXT.md) defines the terms (Population Affected vs People in Need, Report vs Incident, why unknown severity stays null). Design decisions live in [docs/adr/](docs/adr/).
-- **Adding a signal source** means adding a connector to `CONNECTORS` in [`defs/signals/connectors.py`](src/clear_pipeline/defs/signals/connectors.py).
+- **Adding a signal source** means adding a connector to `CONNECTORS` in [`defs/signals/connectors.py`](src/clear_pipeline/defs/signals/connectors.py), and a clear-api migration seeding its `data_sources` row — the source resolves its id by name, so without the row its ingest fails at run time. Update `EXPECTED_REQUIRED` in [`tests/test_data_sources_check.py`](tests/test_data_sources_check.py) in the same PR (the test fails until you do) and put the migration under **Manual deploy steps**. The release workflows refuse to build an image for an environment that is missing a row ([clear #1523](https://www.exponential.im/w/clear/products/clear/tickets/1523)); check any environment yourself with:
+
+  ```bash
+  CLEAR_API_URL=… CLEAR_API_KEY=… uv run --frozen python -m clear_pipeline.checks.data_sources
+  ```
 
 ## Environment variables
 
@@ -109,7 +182,7 @@ To add a variable:
 
 1. Add it to [`.env.example`](.env.example) with a comment: what it is, whether it is required, and its default.
 2. Read it where the code needs it. Signal-pipeline settings live in [`signals/config.py`](src/clear_pipeline/signals/config.py); other areas read it in the provider or asset that uses it. Follow the existing pattern: a missing credential must not stop the definitions loading. Check for it when the asset runs and fail with a clear message.
-3. Values for the deployed environments are set by the team in a private infrastructure repo. Say in your PR that the new variable needs adding for dev and prod.
+3. Values for the deployed environments are set by the team in a private infrastructure repo. List it under **Manual deploy steps** in your PR so it gets added for dev and prod.
 
 ## Secrets
 

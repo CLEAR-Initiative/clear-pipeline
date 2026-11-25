@@ -2,7 +2,10 @@
 upserted on `externalId`, no history (docs/data-quality-medallion-implementation.md §6).
 `signalInput` is a JSON string column. `groupKey`/`retracted` keep cross-poll
 supersession readable from gold (`retracted` is reversible). `pushedState` is
-the `sync_state` Postgres last received; a mismatch means the row needs an update."""
+the `sync_state` Postgres last received; a mismatch means the row needs an update.
+`signalId` is the id the pipeline minted (`signal_ids.py`). Where Postgres
+kept an older id, `gold.signal_id_aliases` maps it: read Postgres ids
+through `postgres_ids`, never `signalId` alone."""
 
 import json
 
@@ -11,17 +14,21 @@ from pyiceberg.expressions import In
 from pyiceberg.schema import Schema
 from pyiceberg.types import BooleanType, DoubleType, LongType, NestedField, StringType
 
-from clear_pipeline.defs.gx_pipeline.iceberg_catalog import (
-    NAMESPACE,
+from clear_pipeline.defs.gx_pipeline.signal_ids import signal_id
+from clear_pipeline.defs.iceberg_catalog import (
     catalog,
     ensure_namespace,
+    ensure_table,
+    snapshot_predates_schema,
 )
+
+NAMESPACE = "gold"
 
 _COLUMNS = [
     "externalId", "eventId", "relevanceScore", "eventType", "districtKey",
     "matchOutcome", "severity", "populationAffectedContribution",
     "casualtiesContribution", "createdAt", "pushedAt", "signalInputJson",
-    "groupKey", "retracted", "pushedState",
+    "groupKey", "retracted", "pushedState", "signalId", "routeOccurrence",
 ]
 
 _SCHEMA = Schema(
@@ -40,44 +47,47 @@ _SCHEMA = Schema(
     NestedField(13, "groupKey", StringType(), required=False),
     NestedField(14, "retracted", BooleanType(), required=False),
     NestedField(15, "pushedState", StringType(), required=False),
+    NestedField(16, "signalId", StringType(), required=False),
+    # The ingestion router's per-item occurrence label (C-1445 slice 3). NULL for
+    # non-router sources and rows that predate the router. False = analysis-only:
+    # `_push` skips it when `router_gate_active`, so a stored analysis-only row can
+    # never be pushed cross-run even though the reconcile gate is batch-scoped.
+    NestedField(17, "routeOccurrence", BooleanType(), required=False),
+    identifier_field_ids=[1],
+)
+
+# One table for every source: a Signal id is unique across sources.
+_ALIASES = f"{NAMESPACE}.signal_id_aliases"
+_ALIAS_SCHEMA = Schema(
+    NestedField(1, "signalId", StringType(), required=True),
+    NestedField(2, "externalId", StringType(), required=False),
+    NestedField(3, "legacyId", StringType(), required=False),
     identifier_field_ids=[1],
 )
 
 
-def _ensure_columns(cat, identifier: str, table):
-    """Add any `_SCHEMA` column the table lacks (`_SCHEMA` applies only at
-    create), then rewrite the rows if the current snapshot predates the schema.
-    `Table.upsert` scans via `use_ref("main")`, which PyIceberg 0.12.0 projects
-    through that snapshot's schema, so a pre-evolution snapshot breaks the next
-    upsert ("Target schema's field names are not matching"). The two steps are
-    separate commits; keying the rewrite on the snapshot's `schema_id`, not on
-    missing columns, lets a run interrupted between them resume. Loads the
-    table into memory."""
-    missing = [f for f in _SCHEMA.fields if f.name not in table.schema().column_names]
-    if missing:
-        with table.update_schema() as update:
-            for field in missing:
-                update.add_column(field.name, field.field_type)
-        table = cat.load_table(identifier)
+def _fill_signal_ids(arrow_table):
+    """A NULL `signalId` minted from the row's stored signalInput.externalId.
+    No prefix check: gold only holds rows that passed it, or predate it."""
+    import pyarrow as pa  # lazy — keep the heavy arrow import out of module load
 
-    snapshot = table.current_snapshot()
-    if snapshot is None or snapshot.schema_id == table.metadata.current_schema_id:
-        return table
-    # Projects the new columns as NULL. Rewritten even when empty: the stale
-    # snapshot, not its rows, is what breaks the upsert.
-    table.overwrite(table.scan().to_arrow())
-    return cat.load_table(identifier)
+    rows = arrow_table.to_pylist()
+    for row in rows:
+        external_id = (json.loads(row["signalInputJson"] or "null") or {}).get("externalId")
+        if row.get("signalId") is None and external_id:
+            row["signalId"] = signal_id(external_id)
+    return pa.Table.from_pylist(rows, schema=arrow_table.schema)
 
 
 def get_signals_table(source: str):
-    """The `gold.<source>_signals` table, created on first use and migrated
-    up to `_SCHEMA` if it predates a column."""
-    cat = catalog()
-    ensure_namespace(cat)
-    identifier = f"{NAMESPACE}.{source}_signals"
-    if not cat.table_exists(identifier):
-        return cat.create_table(identifier, schema=_SCHEMA)
-    return _ensure_columns(cat, identifier, cat.load_table(identifier))
+    """The `gold.<source>_signals` table, created or evolved toward `_SCHEMA`; its rows
+    are rewritten (in memory) while its snapshot predates the schema."""
+    table = ensure_table(NAMESPACE, f"{source}_signals", _SCHEMA)
+    if snapshot_predates_schema(table):
+        # Projects the new columns as NULL. Rewritten even when empty: the stale
+        # snapshot, not its rows, is what breaks the upsert.
+        table.overwrite(_fill_signal_ids(table.scan().to_arrow()))
+    return table
 
 
 def _na_to_none(value):
@@ -200,3 +210,39 @@ def existing_push_state(table, external_ids: list[str]) -> dict[str, dict]:
         }
         for row in df.to_dict("records")
     }
+
+
+def get_aliases_table():
+    """`gold.signal_id_aliases`, created on first use."""
+    cat = catalog()
+    ensure_namespace(cat, NAMESPACE)
+    if not cat.table_exists(_ALIASES):
+        return cat.create_table(_ALIASES, schema=_ALIAS_SCHEMA)
+    return cat.load_table(_ALIASES)
+
+
+def upsert_aliases(rows: list[dict]) -> int:
+    """Record ``{signalId, externalId, legacyId}``: Postgres kept ``legacyId``
+    for this Signal. Returns how many rows were new or changed. Keyed by
+    `signalId`: re-recording a stored alias writes nothing and makes no
+    Iceberg commit (PyIceberg skips an empty transaction)."""
+    if not rows:
+        return 0
+    import pyarrow as pa  # lazy — keep the heavy arrow import out of module load
+
+    table = get_aliases_table()
+    result = table.upsert(pa.Table.from_pylist(rows, schema=table.schema().as_arrow()), join_cols=["signalId"])
+    return result.rows_updated + result.rows_inserted
+
+
+def aliases_df() -> pd.DataFrame:
+    return get_aliases_table().scan().to_pandas()
+
+
+def postgres_ids(source: str) -> dict[str, str]:
+    """``{signalId: Postgres id}`` for every gold row of ``source``: the
+    alias's `legacyId` when there is one, else `signalId` itself. The SQL
+    equivalent is in ADR-0016: change both together."""
+    signal_ids = get_signals_table(source).scan(selected_fields=("signalId",)).to_pandas()["signalId"]
+    legacy = dict(aliases_df()[["signalId", "legacyId"]].itertuples(index=False))
+    return {sid: legacy.get(sid, sid) for sid in signal_ids.dropna()}

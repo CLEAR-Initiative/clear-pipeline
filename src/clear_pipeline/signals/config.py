@@ -1,5 +1,6 @@
 from datetime import date
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings
 
 
@@ -125,15 +126,21 @@ class Settings(BaseSettings):
     inso_poll_interval_minutes: int = 24 * 60
 
     # Manual — analyst-created signals (no poll, no lake blob). The drain reads
-    # NEW signals with this source name straight from clear-api. No ingest asset;
-    # a drain sensor checks for pending manual signals every N minutes (low so
-    # an analyst's signal is classified/grouped promptly). MANUAL_SOURCE_NAME must
-    # match a data_sources row and the `source` clear-api tags on those signals.
-    manual_source_name: str = "manual"
-    # The data_sources rows clear-api's createManualSignal accepts — a mirror of
-    # its TRUSTED_SOURCE_NAMES (src/resolvers/signal.resolver.ts). Drained exactly
-    # like MANUAL_SOURCE_NAME; a name missing here is marked FAILED as an unknown
-    # source instead of being grouped. Comma-separated.
+    # NEW signals with these source names straight from clear-api. No ingest
+    # asset; a drain sensor checks for pending manual signals every N minutes
+    # (low so an analyst's signal is classified/grouped promptly).
+    #
+    # A mirror of clear-api's TRUSTED_SOURCE_NAMES (src/resolvers/signal.resolver.ts):
+    # the data_sources rows its createManualSignal accepts. Each must match a
+    # data_sources row and the `source` clear-api tags on those signals; a name
+    # missing here is marked FAILED as an unknown source instead of being
+    # grouped. Comma-separated.
+    #
+    # There was a separate MANUAL_SOURCE_NAME here, defaulting to `manual`, from
+    # the Celery era. It was dead and is gone (clear #1567): createManualSignal
+    # rejects any name outside the three below, dev had no `manual` row at all,
+    # prod had no signal from it, and no deployment set the variable. "Manual"
+    # survives as the data_sources *type* of these three rows, not as a name.
     manual_trusted_source_names: str = "field_officer,partner,government"
     manual_poll_interval_minutes: int = 1
     # Whether `signals_drain_sensor` ships RUNNING. Non-polled sources (manual
@@ -235,6 +242,66 @@ class Settings(BaseSettings):
     # error (OpenRouter/Jev likely degraded — signals are being requeued, not
     # classified). Only evaluated when at least one signal was attempted in the run.
     signal_jev_failure_alert_rate: float = 0.25
+    # ── Ingestion router (C-1445 §4) — occurrence/analysis routing ──────────────
+    # Gate 2 (Jev occurrence/analysis, providers/router.py) emits two INDEPENDENT
+    # Noul probabilities. Per label: asserted (yes) at/above `router_assert_threshold`,
+    # denied (no) at/below `router_deny_threshold`. Jev DECIDES only when BOTH labels
+    # land outside that uncertain middle band; any label left inside it abstains the
+    # item to the LLM backstop (Gate 3). A wider band ⇒ more LLM calls (higher cost,
+    # fewer Jev mistakes). CALIBRATE on a live routing eval before tightening — these
+    # are first-cut defaults, not measured. router_assert_threshold must exceed
+    # router_deny_threshold.
+    router_assert_threshold: float = 0.6
+    router_deny_threshold: float = 0.4
+    # Event-branch gate (C-1445 slice 3, gx_pipeline `_reconcile`). False (default)
+    # = SHADOW: the router labels every item and logs what it WOULD drop, but every
+    # row still flows to materialization — no behavior change. True = the event
+    # branch drops analysis-only rows (no Signal). Flip per source only once the
+    # context branch (slice 4) gives analysis rows a home, else their data is lost.
+    router_gate_active: bool = False
+    # Context-branch write (C-1445 slice 4, gx_pipeline `_context`). False (default)
+    # = SHADOW: the `_context` asset counts/logs the analysis-labelled rows it WOULD
+    # ingest but writes nothing — no embedding cost, no clear-api mutation. True =
+    # analysis/`both` rows are embedded and upserted into the knowledgebase. Rollout
+    # order per source: land (shadow) → `router_context_active` True (analysis rows
+    # now land in context) → `router_gate_active` True (event branch drops
+    # analysis-only rows). Flipping the gate before the context write means
+    # analysis-only rows are dropped from events yet never reach context — the one
+    # window where their data is lost. `_check_router_rollout` warns on that ordering.
+    router_context_active: bool = False
+
+    @model_validator(mode="after")
+    def _check_router_thresholds(self) -> "Settings":
+        """The abstain band is meaningless unless deny < assert, both in [0, 1].
+        Equal or reversed thresholds (e.g. from env overrides) would collapse the
+        band so every Jev answer DECIDES and the LLM backstop is never reached —
+        reject at load rather than silently routing on borderline scores."""
+        lo, hi = self.router_deny_threshold, self.router_assert_threshold
+        if not 0.0 <= lo < hi <= 1.0:
+            raise ValueError(
+                "router thresholds must satisfy "
+                f"0 <= router_deny_threshold ({lo}) < router_assert_threshold ({hi}) <= 1"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_router_rollout(self) -> "Settings":
+        """Warn (don't reject) on the one unsafe flag ordering: the event gate
+        active while the context write is still shadow. In that window an
+        analysis-only item is dropped from the event branch yet never ingested
+        into the context branch, so its data is lost. A deliberate drop-only
+        config is legitimate (hence a warning, not an error), but it is almost
+        always a mis-sequenced rollout — enable `router_context_active` first."""
+        if self.router_gate_active and not self.router_context_active:
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "router_gate_active is True but router_context_active is False: "
+                "analysis-only items will be dropped from the event branch and NOT "
+                "ingested into context (data loss). Enable router_context_active first.",
+            )
+        return self
+
     dedup_ttl_hours: int = 48
     dataminr_source_name: str = "dataminr"
     max_pages_per_poll: int = 50  # Safety cap on pagination
@@ -246,26 +313,9 @@ class Settings(BaseSettings):
     s3_access_key_id: str = ""
     s3_secret_access_key: str = ""
 
-    # Iceberg (gold events SCD2 table — docs/data-quality-medallion-implementation.md §6).
-    # SQL catalog: no new service, just a metadata pointer store (2 small
-    # tables: iceberg_tables, iceberg_namespace_properties). SQLite by
-    # default — fine for local dev/CI, but a local file doesn't survive
-    # across pods/redeploys, so production MUST set this via env.
-    #
-    # Point it at the SAME Postgres server deploy/dagster.yaml already uses
-    # (DAGSTER_POSTGRES_URL) — but a DIFFERENT DATABASE, not that one. That
-    # file is explicit: "[DAGSTER_POSTGRES_URL] DEDICATED to Dagster (its
-    # own database, NOT clear-api's — Dagster owns and migrates its own
-    # schema)". Reusing it here would put Iceberg's tables inside a database
-    # this repo has deliberately reserved for Dagster's own migrations.
-    # A sibling database on the same server is still "no new infrastructure"
-    # (same Postgres instance, just `CREATE DATABASE iceberg_catalog;`).
-    #
-    # Verified against a real Postgres 16 instance before this was set as
-    # the recommended production value: "postgresql+psycopg2://user:pass@
-    # host:5432/iceberg_catalog" — driver must be `+psycopg2` explicitly
-    # (psycopg2 is already pulled in transitively by dagster-postgres).
-    iceberg_catalog_uri: str = "sqlite:///.dagster_iceberg_catalog.db"
+    # Iceberg catalog for the gx pipeline's tables. Required, no default.
+    # See docs/data-quality-medallion-implementation.md §6, "Catalog".
+    iceberg_catalog_uri: str = ""
     iceberg_warehouse: str = ""  # defaults to f"s3://{s3_bucket}/gold-iceberg" when empty
 
     # API server

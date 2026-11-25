@@ -65,23 +65,28 @@ import pandas as pd
 
 from clear_pipeline.defs.gx_pipeline import iceberg_events, iceberg_signals
 from clear_pipeline.defs.gx_pipeline.gx_utils import validate_dataframe
+from clear_pipeline.defs.gx_pipeline.signal_ids import InvalidExternalId, mint
 from clear_pipeline.defs.gx_pipeline.sources import GXSource, Quarantined
 from clear_pipeline.defs.run_limits import max_runtime_tags
 from clear_pipeline.defs.signals import lake
 from clear_pipeline.defs.signals.poll_sensor import build_poll_sensor
 from clear_pipeline.providers.clear_api import (
     ClearApiNotFound,
+    GraphQLErrors,
     create_signal_for_sync,
     dagster_run_id,
     pipeline_run,
     update_signal_content,
 )
+from clear_pipeline.providers.intake_record import IntakeRecord
+from clear_pipeline.providers.llm import make_llm_provider
+from clear_pipeline.providers.router import RouterMetrics, route
 from clear_pipeline.providers.signal_classifier import classify_signal
 from clear_pipeline.providers.event import ACTIVE_EVENTS_WINDOW_DAYS
 from clear_pipeline.signals.config import settings
 
 _BRONZE_COLUMNS = ["externalId", "publishedAt", "s3Key"]
-_SILVER_COLUMNS = ["externalId", "publishedAt", "title", "description", "severity"]
+_SILVER_COLUMNS = ["externalId", "signalId", "publishedAt", "title", "description", "severity"]
 
 # Concurrency pool shared by every asset that writes a source's gold table
 # (see the module docstring and deploy/dagster.yaml's `concurrency.pools`).
@@ -89,9 +94,20 @@ _SILVER_COLUMNS = ["externalId", "publishedAt", "title", "description", "severit
 def gold_pool(source: str) -> str:
     return f"gx_{source}_gold"
 
+# Re-runs a step that failed on a transient fault, such as an S3 timeout while
+# Iceberg reads table metadata. Only on steps that are safe to re-run: bronze
+# re-polls the same window (its watermark holds until the step succeeds) and
+# gold's upsert is keyed on externalId. Not on push, which writes to clear-api.
+GX_RETRY_POLICY = dg.RetryPolicy(max_retries=2, delay=30, backoff=dg.Backoff.EXPONENTIAL)
+
 # The only `resolve_group` verdict that retracts. Any other value keeps the
 # row, so an unexpected value can never retract (contract: IDMCGXSource).
 _RETRACT = "retract"
+
+
+class _IdConflict(Exception):
+    """createSignal answered CONFLICT: the minted id is held by another
+    (source, externalId). No retry fixes it; `_push` counts it as `conflict`."""
 
 
 def _s3():
@@ -128,11 +144,23 @@ def _already_synced(polled_hash: str | None, gold_hash: str | None, pushed_state
     )
 
 
+# Sources whose gx DAG includes the ingestion router (C-1445 slice 3). Scoped
+# per source during rollout — the `_route` asset + event-branch gate are added
+# only for these; all other sources keep the plain silver → reconcile path.
+# NOTE: `iom_dtm_flash_alerts` is deliberately EXCLUDED until its displacement-flows
+# integration lands — do not add it here before then.
+ROUTER_SOURCES: frozenset[str] = frozenset({"sudan_witness"})
+
+
 def build_gx_source_assets(source: GXSource) -> list:
     """Return one source's full GX-gated defs: [9 assets (10 with ``extract``), 6 checks, 1 job,
     + a poll sensor when the source sets ``poll_interval_minutes``]."""
     src = source.source
     group = f"{src}_gx"
+    # Ingestion router (C-1445 slice 3) is wired per source during rollout: only a
+    # source in `ROUTER_SOURCES` gets the `_route` asset + event-branch gate; every
+    # other source keeps the plain silver → reconcile wiring, unchanged.
+    router_on = src in ROUTER_SOURCES
 
     # ══════════════════════════════════════════════════════════════════════
     # Bronze: raw records, untouched. GX-gated on shape before anything reads it.
@@ -172,6 +200,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         name=f"{src}_bronze",
         group_name=group,
         description=f"Poll {src}, write each raw record to S3 bronze (unchanged from production's raw_{src}).",
+        retry_policy=GX_RETRY_POLICY,
     )
     def _bronze(context: dg.AssetExecutionContext) -> pd.DataFrame:
         poll_started = datetime.now(UTC)
@@ -210,13 +239,6 @@ def build_gx_source_assets(source: GXSource) -> list:
                 context.log.exception("[%s bronze] failed to write a record", src)
                 failed += 1
 
-        # Same clean-batch-only watermark advance as production's factory.py:
-        # a partial failure holds it so the next poll retries the window.
-        if failed == 0:
-            source.set_watermark(poll_started)
-        else:
-            context.log.warning("[%s bronze] %d record(s) failed — watermark held for retry", src, failed)
-
         # Skip rows Postgres already holds unchanged (their blob was rewritten
         # above with identical content, at the same per-revision key).
         skipped = 0
@@ -232,6 +254,14 @@ def build_gx_source_assets(source: GXSource) -> list:
                 else:
                     kept.append(row)
             rows = kept
+
+        # Same clean-batch-only watermark advance as production's factory.py:
+        # a partial failure holds it so the next poll retries the window. Last,
+        # so a step that raises above (e.g. the Iceberg read) holds it too.
+        if failed == 0:
+            source.set_watermark(poll_started)
+        else:
+            context.log.warning("[%s bronze] %d record(s) failed — watermark held for retry", src, failed)
 
         context.add_output_metadata({
             "records_fetched": len(records), "written": written, "failed": failed,
@@ -322,25 +352,45 @@ def build_gx_source_assets(source: GXSource) -> list:
             silver_inputs.extend((bronze_row, signal_input, ext_id) for signal_input, ext_id in batch)
 
         rows: list[dict] = []
+        id_failed = 0
         for bronze_row, signal_input, ext_id in silver_inputs:
+            try:
+                sid = mint(signal_input.get("externalId"), source.id_prefix)
+            except InvalidExternalId:
+                # TODO(#1491): only this row fails, and it is lost: the
+                # watermark already moved on. Decide between quarantine and a
+                # GX row-level gate (an unprefixed id is a connector bug).
+                context.log.exception("[%s silver] %s gets no Signal id — dropped", src, ext_id)
+                id_failed += 1
+                continue
             signal_input["rawS3Key"] = bronze_row["s3Key"]
+            # Silver's output is a source-agnostic IntakeRecord (C-1445 §3), the
+            # shared artifact the router forks on. The event branch gets the
+            # clear-api input back via `to_signal_input()`; V0 retains
+            # `signal_input` verbatim, so everything below is byte-identical.
+            intake = IntakeRecord.from_signal_input(
+                signal_input, external_id=ext_id, source=src,
+                published_at=bronze_row["publishedAt"],
+            )
+            signal_input = intake.to_signal_input()
 
             key = lake.raw_key(src, bronze_row["publishedAt"], ext_id, layer="silver")
-            lake.write_json(s3, bucket, key, signal_input)
+            lake.write_json(s3, bucket, key, {**signal_input, "id": sid})
 
             rows.append({
                 "externalId": ext_id,
+                "signalId": sid,
                 "publishedAt": bronze_row["publishedAt"],
-                "title": signal_input.get("title"),
-                "description": signal_input.get("description"),
-                "severity": signal_input.get("severity"),
-                "lat": signal_input.get("lat"),
-                "lng": signal_input.get("lng"),
-                "geoparsedData": signal_input.get("geoparsedData"),
+                "title": intake.title,
+                "description": intake.lead,
+                "severity": intake.severity,
+                "lat": intake.lat,
+                "lng": intake.lng,
+                "geoparsedData": intake.geoparsed_data,
                 "signalInput": signal_input,
             })
 
-        context.add_output_metadata({"rows": len(rows), "quarantined": quarantined})
+        context.add_output_metadata({"rows": len(rows), "quarantined": quarantined, "id_failed": id_failed})
         if not rows:
             return pd.DataFrame(columns=_SILVER_COLUMNS)
         df = pd.DataFrame(rows)
@@ -361,10 +411,160 @@ def build_gx_source_assets(source: GXSource) -> list:
         return hooks if all(hooks) else None
 
     @dg.asset(
+        name=f"{src}_route",
+        group_name=group,
+        ins={"silver_df": dg.AssetIn(key=f"{src}_classify")},
+        description=(
+            "Ingestion router (C-1445 §4): per-item occurrence/analysis labels on the "
+            "intake record — the fork point between the event and context branches. Adds "
+            "`occurrence`/`analysis`/`routeDecidedBy` and passes EVERY row through (the "
+            "context branch, slice 4, reads the analysis rows). The event-branch gate "
+            "lives in `_reconcile` and is SHADOW by default (settings.router_gate_active). "
+            "A router failure fails safe to occurrence=True so a Jev/LLM outage never "
+            "breaks ingestion."
+        ),
+    )
+    def _route(context: dg.AssetExecutionContext, silver_df: pd.DataFrame) -> pd.DataFrame:
+        df = silver_df.copy()
+        if df.empty:
+            df["occurrence"] = pd.Series(dtype=bool)
+            df["analysis"] = pd.Series(dtype=bool)
+            df["routeDecidedBy"] = pd.Series(dtype=object)
+            return df
+        try:
+            llm = make_llm_provider("signal")
+        except Exception:  # noqa: BLE001 — provider construction must not break ingest
+            context.log.warning(
+                "[%s route] LLM provider unavailable — Gate 3 (LLM) will be skipped "
+                "and abstained items fail safe to occurrence", src, exc_info=True,
+            )
+            llm = None
+        metrics = RouterMetrics()
+        occ, ana, by, errors = [], [], [], 0
+        for row in df.to_dict("records"):
+            ext_id = row.get("externalId")
+            try:
+                rec = IntakeRecord.from_signal_input(
+                    row["signalInput"], external_id=ext_id,
+                    source=src, published_at=row.get("publishedAt"),
+                )
+                # `_classify` ran before the router, so the classified event type is
+                # on the row — fold it onto the record (from_signal_input leaves it
+                # None) so it is on the routing surface AND carried to the context
+                # branch. A common field, extracted once, shared by both branches.
+                rec.event_type = row.get("eventType")
+                d = route(rec, llm=llm, metrics=metrics)
+                occ.append(d.occurrence)
+                ana.append(d.analysis)
+                by.append(d.decided_by)
+            except Exception as exc:  # noqa: BLE001 — shadow router must never break ingest
+                # Fail safe: keep in the event branch (today's path), but record the
+                # cause and the item so a systematic failure (bad input, broken
+                # provider, code bug) is diagnosable, not just a bare counter.
+                context.log.warning(
+                    "[%s route] routing failed for externalId=%s (%s: %s) — defaulting to occurrence",
+                    src, ext_id, type(exc).__name__, exc,
+                )
+                occ.append(True)
+                ana.append(False)
+                by.append("error")
+                errors += 1
+        df["occurrence"] = occ
+        df["analysis"] = ana
+        df["routeDecidedBy"] = by
+        analysis_only = int(((~df["occurrence"]) & df["analysis"]).sum())
+        neither = int(((~df["occurrence"]) & (~df["analysis"])).sum())
+        context.add_output_metadata({
+            "rows": len(df),
+            "occurrence": int(df["occurrence"].sum()),
+            "analysis": int(df["analysis"].sum()),
+            "analysis_only": analysis_only,
+            "neither": neither,
+            "router_errors": errors,
+            "llm_fallback_rate": round(metrics.llm_fallback_rate, 4),
+        })
+        context.log.info(
+            "[%s route] rows=%d occurrence=%d analysis=%d analysis_only=%d neither=%d "
+            "errors=%d llm_fallback_rate=%.3f",
+            src, len(df), int(df["occurrence"].sum()), int(df["analysis"].sum()),
+            analysis_only, neither, errors, metrics.llm_fallback_rate,
+        )
+        return df
+
+    @dg.asset(
+        name=f"{src}_context",
+        group_name=group,
+        ins={"route_df": dg.AssetIn(key=f"{src}_route")},
+        description=(
+            "Context branch (C-1445 slice 4): analysis-/both-labelled intake records "
+            "are mapped straight into the knowledgebase — text = title + lead, "
+            "locations and event span reused from the record (no re-parse, no "
+            "re-extract) — and embedded. A leaf off `_route`, parallel to the event "
+            "branch: a `both` row stays in `_reconcile` too, so it lands in context "
+            "AND events off the one record. SHADOW by default "
+            "(settings.router_context_active): counts what it WOULD ingest and writes "
+            "nothing (no embedding cost, no clear-api mutation)."
+        ),
+    )
+    def _context(context: dg.AssetExecutionContext, route_df: pd.DataFrame) -> dg.MaterializeResult:
+        active = settings.router_context_active
+        mode = "active" if active else "shadow"
+        if route_df.empty or "analysis" not in route_df.columns:
+            return dg.MaterializeResult(metadata={"analysis_rows": 0, "ingested": 0, "mode": mode})
+
+        analysis_df = route_df[route_df["analysis"].fillna(False)].copy()
+        n = len(analysis_df)
+        both = int((analysis_df["occurrence"].fillna(False) & analysis_df["analysis"]).sum()) if n else 0
+
+        if not active:
+            if n:
+                context.log.info(
+                    "[%s context] router context SHADOW — would ingest %d analysis row(s) "
+                    "(%d both) into the knowledgebase (none written)", src, n, both,
+                )
+            return dg.MaterializeResult(
+                metadata={"analysis_rows": n, "both_rows": both, "ingested": 0, "mode": "shadow"},
+            )
+
+        # Lazy imports: keep the knowledgebase module and the embedding client out
+        # of the gx import graph (and off the shadow path) — built only when the
+        # context write is actually enabled for this source.
+        from clear_pipeline.defs.knowledgebase.router_context import ingest_intake_records
+        from clear_pipeline.providers.embedding import make_embedding_provider
+
+        records = []
+        for row in analysis_df.to_dict("records"):
+            rec = IntakeRecord.from_signal_input(
+                row["signalInput"], external_id=row.get("externalId"),
+                source=src, published_at=row.get("publishedAt"),
+            )
+            # Classified before the fork (see `_route`) — carry it to the KB chunk.
+            rec.event_type = row.get("eventType")
+            records.append(rec)
+        summary = ingest_intake_records(records, embedder=make_embedding_provider(), log=context.log)
+        context.log.info(
+            "[%s context] router context ACTIVE — ingested %d/%d analysis row(s) into the "
+            "knowledgebase (chunks_inserted=%d skipped=%d failed=%d)",
+            src, summary["records_ingested"], n, summary["chunks_inserted"],
+            summary["skipped"], summary["failed"],
+        )
+        return dg.MaterializeResult(
+            metadata={
+                "analysis_rows": n,
+                "both_rows": both,
+                "ingested": summary["records_ingested"],
+                "chunks_inserted": summary["chunks_inserted"],
+                "skipped": summary["skipped"],
+                "failed": summary["failed"],
+                "mode": "active",
+            },
+        )
+
+    @dg.asset(
         name=f"{src}_reconcile",
         pool=gold_pool(src),
         group_name=group,
-        ins={"silver_df": dg.AssetIn(key=f"{src}_silver")},
+        ins={"silver_df": dg.AssetIn(key=f"{src}_route" if router_on else f"{src}_classify")},
         description=(
             "Resolve supersession groups against the whole gold table (not just this "
             "batch); drop superseded rows and flag retractions. Pass-through if the "
@@ -372,12 +572,34 @@ def build_gx_source_assets(source: GXSource) -> list:
         ),
     )
     def _reconcile(context: dg.AssetExecutionContext, silver_df: pd.DataFrame) -> pd.DataFrame:
-        """Must sit between `_silver` (it reads `signalInput`) and `_classify`:
-        a retracted row must never reach `_match`, which would fold it into
-        event severity/casualties totals. Gold is read by plain call, not an
-        `AssetIn` on `<source>_gold`: gold depends on this asset, so that would
-        be a cycle (same as `_load_open_gold_event_ids`)."""
+        """Sits after `_classify`/`_route` and before `_geo`/`_match`: a retracted or
+        superseded row must never reach `_match`, which would fold it into event
+        severity/casualties totals. Classification runs upstream now (C-1445 slice 4),
+        but reconcile does not touch the classifier's inputs, so dropping a row here
+        after it was classified is only a few wasted Jev calls, never a wrong label.
+        Gold is read by plain call, not an `AssetIn` on `<source>_gold`: gold depends
+        on this asset, so that would be a cycle (same as `_load_open_gold_event_ids`)."""
         df = silver_df.copy()
+        # Ingestion-router gate (C-1445 slice 3): the event branch processes only
+        # occurrence/both rows. SHADOW by default — log what WOULD drop but keep
+        # every row, so nothing changes until settings.router_gate_active flips on
+        # (per source). Analysis rows now have a home — the `_context` branch (slice
+        # 4) — so enable settings.router_context_active for the source FIRST, else
+        # dropped analysis-only rows reach neither branch (see _check_router_rollout).
+        if "occurrence" in df.columns and not df.empty:
+            would_drop = int((~df["occurrence"]).sum())
+            if settings.router_gate_active:
+                if would_drop:
+                    context.log.info(
+                        "[%s reconcile] router gate ACTIVE — dropped %d non-occurrence row(s)",
+                        src, would_drop,
+                    )
+                df = df[df["occurrence"]].copy()
+            elif would_drop:
+                context.log.info(
+                    "[%s reconcile] router gate SHADOW — would drop %d non-occurrence row(s) (kept)",
+                    src, would_drop,
+                )
         hooks = _group_hooks()
         if df.empty or hooks is None:
             # Every row survives; `_match` still reads `groupKey`/`retracted`.
@@ -481,8 +703,17 @@ def build_gx_source_assets(source: GXSource) -> list:
     @dg.asset(
         name=f"{src}_classify",
         group_name=group,
-        ins={"silver_df": dg.AssetIn(key=f"{src}_reconcile")},
-        description="Relevance + event type (classify_signal, or the source's classify hook) — pure transform over reconciled silver.",
+        ins={"silver_df": dg.AssetIn(key=f"{src}_silver")},
+        description=(
+            "Relevance + event type (classify_signal, or the source's classify hook) — "
+            "pure transform over silver. Runs BEFORE the router (C-1445 slice 4): "
+            "`event_type` is a common per-item field both branches need, so it is "
+            "extracted once here and folded onto the intake record the router forks on "
+            "(the context branch would otherwise have no event type). Classifying "
+            "pre-reconcile means a few soon-superseded rows are classified too; the "
+            "result for surviving rows is identical (reconcile does not change the "
+            "classifier's inputs)."
+        ),
     )
     def _classify(context: dg.AssetExecutionContext, silver_df: pd.DataFrame) -> pd.DataFrame:
         df = silver_df.copy()
@@ -515,7 +746,7 @@ def build_gx_source_assets(source: GXSource) -> list:
     @dg.asset(
         name=f"{src}_geo",
         group_name=group,
-        ins={"classify_df": dg.AssetIn(key=f"{src}_classify")},
+        ins={"classify_df": dg.AssetIn(key=f"{src}_reconcile")},
         description="Heuristic district key from the geoparser's display_name — see factory.py's module docstring.",
     )
     def _geo(context: dg.AssetExecutionContext, classify_df: pd.DataFrame) -> pd.DataFrame:
@@ -641,7 +872,7 @@ def build_gx_source_assets(source: GXSource) -> list:
                 bundle["title"] = row.title or bundle["title"]
                 bundle["description"] = row.description or bundle["description"]
 
-            bundle["signalIds"] = list({*bundle["signalIds"], row.externalId})
+            bundle["signalIds"] = list({*bundle["signalIds"], row.signalId})
             # Highest known severity across the bundle's signals; stays null while
             # every contributing signal's severity is unknown (no invented floor).
             _sevs = [s for s in (bundle["severity"], row.severity) if s is not None]
@@ -649,6 +880,7 @@ def build_gx_source_assets(source: GXSource) -> list:
             bundle["lastSignalCreatedAt"] = row.publishedAt
             bundle.setdefault("newSignalRows", []).append({
                 "externalId": row.externalId,
+                "signalId": row.signalId,
                 "eventId": row.eventId,
                 "relevanceScore": row.relevanceScore,
                 "eventType": row.eventType,
@@ -660,6 +892,9 @@ def build_gx_source_assets(source: GXSource) -> list:
                 "groupKey": row.groupKey,
                 "retracted": row.retracted,
                 "signalInput": row.signalInput,
+                # Router label carried into gold so `_push` can exclude analysis-only
+                # rows cross-run (C-1445 slice 3). None for non-router sources.
+                "routeOccurrence": getattr(row, "occurrence", None),
             })
             casualties = (row.signalInput or {}).get("casualties")
             if casualties is not None:
@@ -698,6 +933,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         group_name=group,
         ins={"bundles": dg.AssetIn(key=f"{src}_match")},
         description="Upsert signal rows (Type-1) into Iceberg (§6). Event persistence is stubbed (iceberg_events.py).",
+        retry_policy=GX_RETRY_POLICY,
         # Only sources that revise rows in place re-classify a stored row with
         # new content; elsewhere a re-processed row's drift is classifier noise.
         check_specs=[dg.AssetCheckSpec("grouping_key_drift", asset=f"{src}_gold")] if content_hash else [],
@@ -714,6 +950,8 @@ def build_gx_source_assets(source: GXSource) -> list:
         signal_rows: list[dict] = []
         new_versions = no_op_versions = 0
         for bundle in bundles:
+            # A copy: a retried attempt may get the same input objects back.
+            bundle = dict(bundle)
             new_signals = bundle.pop("newSignalRows", [])
             merged = iceberg_events.merge_event(events_table, bundle)
             if merged["version"] != bundle.get("version"):
@@ -772,8 +1010,15 @@ def build_gx_source_assets(source: GXSource) -> list:
     content_update_input = getattr(source, "content_update_input", None)
     commit_watermark = getattr(source, "commit_watermark", None)
 
-    def _send_update(row: dict, *, retracted: bool) -> None:
-        update_signal_content(content_update_input(row["signalInput"], retracted=retracted))
+    def _send_update(row: dict, *, retracted: bool) -> dict:
+        return update_signal_content(content_update_input(row["signalInput"], retracted=retracted))
+
+    def _alias(row: dict, postgres_id: str) -> dict | None:
+        """The alias to record when Postgres keeps another id for this row:
+        a row that predates pipeline ids keeps its Prisma id."""
+        if postgres_id == row["signalId"]:
+            return None
+        return {"signalId": row["signalId"], "externalId": row["signalInput"]["externalId"], "legacyId": postgres_id}
 
     @dg.asset(
         name=f"{src}_push",
@@ -793,22 +1038,54 @@ def build_gx_source_assets(source: GXSource) -> list:
             commit_watermark()
         todo = iceberg_signals.signals_to_sync(signals_table, can_update=content_update_input is not None)
 
-        counts = {"created": 0, "updated": 0, "probed": 0, "not_found": 0, "failed": 0}
+        # Router gate at the materialization boundary (C-1445 slice 3): when active,
+        # a gold row the router labelled analysis-only (routeOccurrence is False) is
+        # never created — even one stored by an earlier shadow run whose push failed
+        # and is only now being retried. The reconcile gate is batch-scoped and would
+        # miss such a leftover; `signals_to_sync` scans the whole table, so this is
+        # the only place that makes "analysis-only → no Signal" hold across runs.
+        if settings.router_gate_active and todo.get("create"):
+            kept = [r for r in todo["create"] if r.get("routeOccurrence") is not False]
+            dropped = len(todo["create"]) - len(kept)
+            if dropped:
+                context.log.info(
+                    "[%s push] router gate ACTIVE — skipped %d analysis-only gold row(s) (no Signal)",
+                    src, dropped,
+                )
+            todo["create"] = kept
+
+        counts = {
+            "created": 0, "updated": 0, "probed": 0, "not_found": 0, "failed": 0, "conflict": 0, "aliased": 0,
+        }
         to_upsert: list[dict] = []
+        aliases: list[dict] = []
         now_iso = datetime.now(UTC).isoformat()
 
         for action, rows in todo.items():
             for row in rows:
                 state = iceberg_signals.sync_state(row)
+                # clear-api's answer, when it reached a row: its `id` is the Postgres id.
+                response: dict | None = None
                 try:
                     if action == "create":
-                        with pipeline_run(run_id=dagster_run_id(context)):
-                            created = create_signal_for_sync(row["signalInput"])
+                        signal_id = row.get("signalId")
+                        if not signal_id:
+                            raise ValueError("gold row has no signalId")
+                        try:
+                            with pipeline_run(run_id=dagster_run_id(context)):
+                                response = create_signal_for_sync({**row["signalInput"], "id": signal_id})
+                        except GraphQLErrors as exc:
+                            # From createSignal, CONFLICT means the id belongs to another
+                            # (source, externalId). An update's CONFLICT is a concurrent
+                            # change, transient, so only this call raises _IdConflict.
+                            if "CONFLICT" in exc.codes():
+                                raise _IdConflict(exc.messages()) from exc
+                            raise
                         sent_hash = (row["signalInput"] or {}).get("contentHash")
                         # get-or-create may return an older row (earlier half-failed
                         # push, or one production created): bring it up to date.
                         if content_update_input is not None and (
-                            created.get("contentHash") != sent_hash or created.get("retracted")
+                            response.get("contentHash") != sent_hash or response.get("retracted")
                         ):
                             _send_update(row, retracted=False)
                         source.mark_seen(row["externalId"])
@@ -816,7 +1093,7 @@ def build_gx_source_assets(source: GXSource) -> list:
                         counts["created"] += 1
                     elif action == "update":
                         try:
-                            _send_update(row, retracted=bool(row.get("retracted")))
+                            response = _send_update(row, retracted=bool(row.get("retracted")))
                             counts["updated"] += 1
                         except ClearApiNotFound:
                             # Deleted in clear-api (admin delete or DB reset): not re-created.
@@ -827,10 +1104,18 @@ def build_gx_source_assets(source: GXSource) -> list:
                             counts["not_found"] += 1
                     else:  # probe
                         try:
-                            _send_update(row, retracted=True)
+                            # Lands on a row an earlier create left unrecorded.
+                            response = _send_update(row, retracted=True)
                         except ClearApiNotFound:
                             pass  # never created — nothing to retract
                         counts["probed"] += 1
+                except _IdConflict as exc:
+                    context.log.error(
+                        "[%s push] signal id of %s is held by another Signal — needs a person, "
+                        "retried next poll: %s", src, row["externalId"], exc,
+                    )
+                    counts["conflict"] += 1
+                    continue
                 except Exception:
                     context.log.exception(
                         "[%s push] %s of signal %s failed — retried next poll", src, action, row["externalId"]
@@ -839,7 +1124,12 @@ def build_gx_source_assets(source: GXSource) -> list:
                     continue
                 row["pushedState"] = state
                 to_upsert.append(row)
+                if response is not None and (alias := _alias(row, response["id"])) is not None:
+                    aliases.append(alias)
 
+        # Aliases first: a row is marked pushed only once its alias is stored,
+        # so a failed write here re-creates it next run and records it again.
+        counts["aliased"] = iceberg_signals.upsert_aliases(aliases)
         iceberg_signals.upsert_signals(signals_table, to_upsert)
 
         context.log.info("[%s push] %s", src, " ".join(f"{k}={v}" for k, v in counts.items()))
@@ -913,6 +1203,18 @@ def build_gx_source_assets(source: GXSource) -> list:
 
     @dg.asset_check(asset=_geo, name="geo_resolution_rate")
     def _geo_check(df: pd.DataFrame) -> dg.AssetCheckResult:
+        # A source that never geoparses has a structurally-null districtKey:
+        # sudan_witness anchors on CIR point coordinates and skips the geoparser
+        # by design (build_sudan_witness_signal_input), so `geoparsedData` — and
+        # hence districtKey — is always None. That's not a resolution failure, so
+        # don't WARN on it: report the row count and move on. `_match` already
+        # treats a null districtKey as its own event, so each such signal stands
+        # alone (no locality clustering), which is the intended behaviour here.
+        if not getattr(source, "resolves_district", True):
+            return dg.AssetCheckResult(
+                passed=True,
+                metadata={"row_count": len(df), "skipped": "source does not resolve districts"},
+            )
         import great_expectations as gx  # lazy — heavy import, gx jobs only
         result = validate_dataframe(
             df, suite_name=f"{src}_geo",
@@ -968,11 +1270,11 @@ def build_gx_source_assets(source: GXSource) -> list:
 
     job = dg.define_asset_job(
         name=f"{src}_gx",
-        selection=[_bronze, *extract_assets, _silver, _reconcile, _classify, _geo, _temporal, _match, _gold, _push],
+        selection=[_bronze, *extract_assets, _silver, _classify, *([_route, _context] if router_on else []), _reconcile, _geo, _temporal, _match, _gold, _push],
         tags=max_runtime_tags(3600),
     )
 
-    defs = [_bronze, *extract_assets, _silver, _reconcile, _classify, _geo, _temporal, _match, _gold, _push, *checks, job]
+    defs = [_bronze, *extract_assets, _silver, _classify, *([_route, _context] if router_on else []), _reconcile, _geo, _temporal, _match, _gold, _push, *checks, job]
     # Only a source whose sole ingestion path is this job gets a trigger (see
     # IDMCGXSource). RUNNING: a fresh sensor name inherits no UI toggle state.
     poll_interval_minutes = getattr(source, "poll_interval_minutes", None)

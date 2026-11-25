@@ -16,7 +16,7 @@ v4: <relevance> matches the reference extraction prompt: a statement is
 NOT_RELEVANT unless it carries a new combat/humanitarian fact.
 """
 
-SHARED_PROMPT_VERSION = "shared-event-classification-v4"
+SHARED_PROMPT_VERSION = "shared-event-classification-v5"
 
 SHARED_EVENT_CLASSIFICATION_PROMPT = """
 You are a humanitarian early-warning analyst. You classify ONE incident: its CLEAR event type,
@@ -174,14 +174,16 @@ When unsure → NOT_RELEVANT.
 <severity>
 1 Low — Limited impact; no life threat; services OK; local capacity enough → record & monitor
 2 Moderate — Limited but noteworthy; manageable locally; minor disruption → verify & notify
-3 High — Significant impact / deterioration risk; services strained; external support needed → alert & assess
-4 Very High — Severe harm / major unmet needs / critical services down; capacity overwhelmed → urgent mobilize
+3 Medium — Significant impact / deterioration risk, but no sign of risk to civilians; services strained; external support may be needed → alert & assess
+4 High — ANY indication of risk or harm to civilians, or severe harm / major unmet needs / critical services down; capacity overwhelmed → urgent mobilize
 5 Critical — Imminent/ongoing life threat or catastrophic escalation → immediate life-saving action
 
-Heuristics: statements/admin/crime/economy/small protests → 1; localized clash/few casualties → 2;
-multiple casualties / hospital or aid hit / displacement hundreds+ → 3;
-mass casualties / displacement thousands+ / critical infrastructure destroyed → 4;
+Heuristics: statements/admin/crime/economy/small protests → 1; localized clash between combatants/few combatant casualties → 2;
+significant impact with no civilian exposure (e.g. combatant-only fighting with multiple casualties, military/infrastructure damage away from populated areas) → 3;
+ANY sign of risk to civilians → 4: strikes, shelling, explosions or clashes in or near populated areas, camps, markets, airports/airfields close to civilians, hospitals or aid sites; civilian casualties or attacks on civilians; displacement; siege or access denial;
+also mass casualties / critical infrastructure destroyed → 4;
 catastrophic or rapidly escalating mass life-threat → 5.
+Risk to civilians does not need to be confirmed: if the text places violence or a hazard where civilians live or shelter, score 4.
 Unspecified casualties are not zero casualties: score on what is stated, not on the worst case.
 If NOT_RELEVANT, still score best-fit severity from content (often 1–2).
 </severity>

@@ -14,11 +14,19 @@ Exponential has no triage labels — the five canonical triage roles map to `tic
 
 ### Domain docs
 
-Single-context: one `CONTEXT.md` + `docs/adr/` at the root. Neither exists yet; skills should proceed silently without them. See `docs/agents/domain.md`.
+Single-context: `CONTEXT.md` (domain terms) and `docs/adr/` (decisions). Before naming anything (a variable, test, table, asset or ticket), read `CONTEXT.md`. Before changing an area, read the ADRs whose title touches it (`ls docs/adr/`). Skills that read `GLOSSARY.md` read `CONTEXT.md` here. See `docs/agents/domain.md`.
+
+### Rules
+
+`.claude/rules/`: before creating or editing a file, read every rule whose `paths:` matches it.
 
 ### Git flow
 
-Trunk-based on `dev` — `dev` is both the default branch and the deploy trigger. `master` is legacy and strictly behind; do not target it. See `docs/agents/git-flow.md`.
+`dev` → `prod`. Branch from `dev` and PR into `dev`; "Sync prod with dev" PRs ship `dev` to `prod`, which is production and the deploy trigger: a Ticket is `DONE` only once its commit is on `prod`. `master` is legacy; do not target it. See `docs/agents/git-flow.md`.
+
+### Dagster logs
+
+Run logs for both environments are readable from the CLI with `scripts/dagster-logs` — the Dagster GraphQL event log, the same records the UI run page shows. Prefer it over asking a human to paste an excerpt: `scripts/dagster-logs runs -e prod -j translate_job -s FAILURE` to find a run, then `logs <run-id> -l WARNING` to read it. Needs one `~/.netrc` line per environment, and the password there is the plaintext, not the bcrypt hash in Vaultwarden. See `docs/agents/dagster-logs.md`.
 
 ### Installed skills
 
