@@ -182,7 +182,17 @@ def test_assert_threshold_exceeds_deny_threshold():
 
 
 # ── Real Jev Noul parser (not injected probabilities) ──────────────────────────
+def test_noul_probability_parses_live_noul_key():
+    # The live Decisions API shape: {"type": "noul", "noul": <p>} (confirmed against
+    # docs.typesafe.ai/api). This is the key the old parser missed — every route-gate
+    # call raised, so Gate 2 silently abstained to the LLM 100% of the time.
+    assert _noul_probability({"type": "noul", "noul": 0.98}) == 0.98
+    assert _noul_probability({"type": "noul", "noul": 0}) == 0.0
+    assert _noul_probability({"type": "noul", "noul": 1}) == 1.0
+
+
 def test_noul_probability_parses_valid_scores():
+    # Tolerant fallbacks retained for robustness against older/variant payloads.
     assert _noul_probability({"probability": 0.7}) == 0.7
     assert _noul_probability({"p": 0}) == 0.0
     assert _noul_probability({"yes": 1}) == 1.0
@@ -195,7 +205,7 @@ def test_noul_probability_rejects_out_of_range_scores(bad):
     # Invalid scores must raise so gate_jev abstains to the LLM, not DECIDE on
     # garbage (NaN clears neither band comparison and would read as a confident no).
     with pytest.raises(JevError):
-        _noul_probability({"probability": bad})
+        _noul_probability({"noul": bad})
 
 
 def test_noul_probability_rejects_missing_probability():

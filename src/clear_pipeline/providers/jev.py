@@ -362,17 +362,19 @@ class OccurrenceAnalysis:
 
 
 def _noul_probability(answer: dict) -> float:
-    """Extract P(yes) from a Jev Noul answer. The Decisions API field name for a
-    Noul is not yet pinned against a live response here, so this reads the likely
-    keys defensively; CONFIRM against a real Decisions Noul payload before relying
-    on it in production (the glide Choice uses `confidence`/`probabilities`).
+    """Extract P(yes) from a Jev Noul answer. The Decisions API returns the
+    probability under the key ``noul`` (confirmed against the live /v1/systemone
+    response: ``{"type": "noul", "noul": 0.98}`` — docs.typesafe.ai/api). The older
+    guessed keys (``probability``/``p``/``yes``/``value``) are kept only as tolerant
+    fallbacks; a real response carries ``noul``. (The glide Choice, by contrast,
+    uses ``confidence``/``probabilities``.)
 
     A parsed number must be finite and within [0, 1]: a NaN, an inf, or a value
     outside the unit interval is a malformed answer, not a confident one. Returning
     it would let ``gate_jev`` DECIDE on garbage (e.g. NaN clears neither abstain-band
     comparison, so it reads as a confident "no") instead of abstaining to the LLM;
     rejecting it with ``JevError`` routes the item to the backstop (§4.3)."""
-    for key in ("probability", "p", "yes"):
+    for key in ("noul", "probability", "p", "yes"):
         v = answer.get(key)
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             p = float(v)
@@ -427,7 +429,13 @@ def classify_occurrence_analysis(
             occurrence_p=_noul_probability(occ),
             analysis_p=_noul_probability(ana),
         )
-    except JevError:
+    except JevError as exc:
+        # Surface the real reason (HTTP status/body, or a malformed-answer parse
+        # error): providers/router.py:gate_jev swallows this JevError as an abstain,
+        # so without this line the failure is invisible everywhere but the
+        # circuit-open summary. Bounded — the is_open() short-circuit above means
+        # this fires at most ``threshold`` times before the breaker fast-fails.
+        logger.warning("[JEV ROUTE] call failed (abstaining to LLM): %s", exc)
         _BREAKER.record_failure()
         raise
     except Exception as exc:  # noqa: BLE001 — any other shape/parse error → JevError
