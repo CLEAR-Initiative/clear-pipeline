@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# Read Dagster run logs from the CLI, so they can be pasted or piped anywhere
+# (including into a Claude Code session) without opening the UI.
+#
+# Source: the Dagster webserver's GraphQL API, the same event log the UI run
+# page reads — structured records written by the run, stored in the `dagster`
+# Postgres DB. Reached through Caddy on the app VM, which gates it with basic
+# auth (clear-infrastructure docs/dagster.md).
+#
+# Two transports, -t:
+#
+#   ssh    run curl on the app VM, which reaches the Dagster VM at
+#          10.10.0.30:3000 over sg-internal. The webserver has no auth of its
+#          own, so this needs no password — only the SSH key already listed in
+#          `additional_ssh_public_keys` (docs/ssh-access.md). Works the same
+#          for dev and prod.
+#
+#   https  (default) go through Caddy at <env>-dagster.clearinitiative.io,
+#          which gates the UI with basic auth. Needs a ~/.netrc (mode 600)
+#          line per env:
+#            machine dagster.clearinitiative.io login <user> password <password>
+#          The password is the PLAINTEXT you type in the browser, not the
+#          bcrypt hash in the `dagster_ui_basic_auth_cred` Vaultwarden item —
+#          that hash is the server side of the comparison (Caddyfile.tftpl).
+#
+# Usage:
+#   dagster-logs runs [-e prod|dev] [-t ssh|https] [-j <job>] [-s FAILURE,...] [-n 20]
+#   dagster-logs logs <run-id> [-e prod|dev] [-t ssh|https] [-l WARNING] [-g <regex>]
+#   dagster-logs tail  [-e prod|dev] [-t ssh|https] [-j <job>] [-l WARNING] [-g <regex>]
+#
+#   runs   list recent runs, newest first
+#   logs   print every event of one run, oldest first
+#   tail   the logs of the most recent run (optionally of one job)
+#
+#   -l  minimum level: DEBUG INFO WARNING ERROR CRITICAL (default DEBUG)
+#   -g  only lines whose message matches this regex (jq test(), case-sensitive)
+set -euo pipefail
+
+ENV=prod JOB= STATUSES= LIMIT=20 LEVEL=DEBUG GREP= TRANSPORT=https
+SSH_KEY=${DAGSTER_SSH_KEY:-$HOME/.ssh/id_ed25519}
+CMD=${1:-}; shift || true
+RUN_ID=
+case $CMD in
+  logs) RUN_ID=${1:-}; shift || true
+        [[ -n $RUN_ID ]] || { echo "logs needs a run id" >&2; exit 2; } ;;
+  runs|tail) ;;
+  *) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac
+
+while getopts "e:j:s:n:l:g:t:" opt; do
+  case $opt in
+    e) ENV=$OPTARG ;; j) JOB=$OPTARG ;; s) STATUSES=$OPTARG ;;
+    n) LIMIT=$OPTARG ;; l) LEVEL=$OPTARG ;; g) GREP=$OPTARG ;;
+    t) TRANSPORT=$OPTARG ;;
+    *) exit 2 ;;
+  esac
+done
+
+# App-VM floating IPs from clear-infrastructure docs/ssh-access.md. The
+# Dagster VM is private-only at 10.10.0.30 in both envs.
+case $ENV in
+  prod) HOST=dagster.clearinitiative.io;     APP_VM=179.237.94.140 ;;
+  dev)  HOST=dev-dagster.clearinitiative.io; APP_VM=84.234.26.1 ;;
+  *)    echo "unknown env: $ENV (prod|dev)" >&2; exit 2 ;;
+esac
+DAGSTER_VM=10.10.0.30
+URL="https://$HOST/graphql"
+case $TRANSPORT in ssh|https) ;; *) echo "unknown transport: $TRANSPORT (ssh|https)" >&2; exit 2 ;; esac
+
+# POST one GraphQL document. Fails loudly: a 401 here means ~/.netrc has no
+# entry for this host, which is the one mistake worth naming.
+gql() {
+  local query=$1 variables=${2:-'{}'} body code
+  body=$(jq -nc --arg q "$query" --argjson v "$variables" '{query:$q,variables:$v}')
+  local out; out=$(mktemp)
+
+  if [[ $TRANSPORT == ssh ]]; then
+    # The body goes over stdin, not argv, so no quoting dance and nothing
+    # about the query lands in the VM's process list.
+    if ! ssh -i "$SSH_KEY" -o BatchMode=yes -o ConnectTimeout=15 \
+         "ubuntu@$APP_VM" \
+         "curl -sS --max-time 120 -X POST http://$DAGSTER_VM:3000/graphql \
+            -H 'content-type: application/json' --data-binary @-" \
+         <<<"$body" >"$out" 2>"$out.err"; then
+      echo "ssh/curl via ubuntu@$APP_VM failed:" >&2; cat "$out.err" >&2
+      rm -f "$out" "$out.err"; exit 1
+    fi
+    rm -f "$out.err"
+    if jq -e '.errors' "$out" >/dev/null 2>&1; then
+      echo "GraphQL errors:" >&2; jq '.errors' "$out" >&2; rm -f "$out"; exit 1
+    fi
+    cat "$out"; rm -f "$out"; return
+  fi
+
+  code=$(curl -sS -n --max-time 120 -o "$out" -w '%{http_code}' \
+    -X POST "$URL" -H 'content-type: application/json' --data-binary "$body")
+  if [[ $code == 401 ]]; then
+    echo "401 from $HOST — add a 'machine $HOST login … password …' line to ~/.netrc (chmod 600)" >&2
+    rm -f "$out"; exit 1
+  elif [[ $code != 200 ]]; then
+    echo "HTTP $code from $URL" >&2; cat "$out" >&2; rm -f "$out"; exit 1
+  fi
+  if jq -e '.errors' "$out" >/dev/null 2>&1; then
+    echo "GraphQL errors:" >&2; jq '.errors' "$out" >&2; rm -f "$out"; exit 1
+  fi
+  cat "$out"; rm -f "$out"
+}
+
+RUNS_Q='query Runs($filter: RunsFilter, $limit: Int) {
+  runsOrError(filter: $filter, limit: $limit) {
+    __typename
+    ... on Runs { results {
+      runId jobName status creationTime startTime endTime
+    } }
+    ... on PythonError { message }
+    ... on InvalidPipelineRunsFilterError { message }
+  }
+}'
+
+LOGS_Q='query Logs($runId: ID!, $cursor: String, $limit: Int) {
+  logsForRun(runId: $runId, afterCursor: $cursor, limit: $limit) {
+    __typename
+    ... on EventConnection {
+      cursor
+      hasMore
+      events { __typename ... on MessageEvent {
+        timestamp level stepKey message
+      } }
+    }
+    ... on PythonError { message }
+    ... on RunNotFoundError { runId }
+  }
+}'
+
+runs_filter() {
+  jq -nc --arg job "$JOB" --arg st "$STATUSES" '
+    {}
+    + (if $job == "" then {} else {pipelineName: $job} end)
+    + (if $st  == "" then {} else {statuses: ($st | split(",") | map(ascii_upcase))} end)'
+}
+
+list_runs() {
+  gql "$RUNS_Q" "$(jq -nc --argjson f "$(runs_filter)" --argjson n "$LIMIT" \
+      '{filter:$f, limit:$n}')" |
+  jq -r '.data.runsOrError as $r
+    | if $r.__typename != "Runs" then ("ERROR: " + ($r.message // $r.__typename)) | halt_error
+      else $r.results[]
+        | [ (.startTime // .creationTime | strftime("%Y-%m-%d %H:%M:%SZ")),
+            (if .endTime and .startTime
+             then ((.endTime - .startTime) | floor | tostring + "s") else "-" end),
+            .status, .jobName, .runId ]
+        | @tsv
+      end'
+}
+
+latest_run_id() {
+  gql "$RUNS_Q" "$(jq -nc --argjson f "$(runs_filter)" '{filter:$f, limit:1}')" |
+  jq -r '.data.runsOrError.results[0].runId // ("no run found" | halt_error)'
+}
+
+# Walk the event log forward with the cursor the server hands back, so a long
+# run is printed whole rather than truncated at the page size.
+print_logs() {
+  local run=$1 cursor=null page
+  local min; min=$(jq -nr --arg l "$LEVEL" '
+    {DEBUG:0,INFO:1,WARNING:2,ERROR:3,CRITICAL:4}[$l|ascii_upcase] // 0')
+  while :; do
+    page=$(gql "$LOGS_Q" "$(jq -nc --arg r "$run" --argjson c "$cursor" \
+        '{runId:$r, cursor:$c, limit:1000}')")
+    jq -r --argjson min "$min" --arg re "$GREP" '
+      .data.logsForRun as $c
+      | if $c.__typename != "EventConnection"
+        then ("ERROR: " + ($c.message // $c.runId // $c.__typename)) | halt_error
+        else $c.events[]
+          | select(.message != null)
+          | select(({DEBUG:0,INFO:1,WARNING:2,ERROR:3,CRITICAL:4}[.level] // 1) >= $min)
+          | select($re == "" or (.message | test($re)))
+          | [ ((.timestamp | tonumber / 1000) | strftime("%H:%M:%S")),
+              .level, (.stepKey // "-"), (.message | gsub("\n"; " ⏎ ")) ]
+          | @tsv
+        end' <<<"$page"
+    [[ $(jq -r '.data.logsForRun.hasMore' <<<"$page") == true ]] || break
+    cursor=$(jq -c '.data.logsForRun.cursor' <<<"$page")
+  done
+}
+
+case $CMD in
+  runs) list_runs ;;
+  logs) print_logs "$RUN_ID" ;;
+  tail) run=$(latest_run_id); echo "# run $run on $ENV" >&2; print_logs "$run" ;;
+esac
