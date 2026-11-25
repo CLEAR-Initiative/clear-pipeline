@@ -1203,6 +1203,18 @@ def build_gx_source_assets(source: GXSource) -> list:
 
     @dg.asset_check(asset=_geo, name="geo_resolution_rate")
     def _geo_check(df: pd.DataFrame) -> dg.AssetCheckResult:
+        # A source that never geoparses has a structurally-null districtKey:
+        # sudan_witness anchors on CIR point coordinates and skips the geoparser
+        # by design (build_sudan_witness_signal_input), so `geoparsedData` — and
+        # hence districtKey — is always None. That's not a resolution failure, so
+        # don't WARN on it: report the row count and move on. `_match` already
+        # treats a null districtKey as its own event, so each such signal stands
+        # alone (no locality clustering), which is the intended behaviour here.
+        if not getattr(source, "resolves_district", True):
+            return dg.AssetCheckResult(
+                passed=True,
+                metadata={"row_count": len(df), "skipped": "source does not resolve districts"},
+            )
         import great_expectations as gx  # lazy — heavy import, gx jobs only
         result = validate_dataframe(
             df, suite_name=f"{src}_geo",
