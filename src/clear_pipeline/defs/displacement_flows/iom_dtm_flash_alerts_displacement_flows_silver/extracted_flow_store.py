@@ -1,3 +1,6 @@
+import calendar
+import re
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -5,6 +8,7 @@ from pydantic import BaseModel, Field
 from clear_pipeline.defs.signals import lake
 
 S3_PREFIX = "extracted/iom_dtm_flash_alerts_displacement_flows/"
+_DATE = re.compile(r"(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?")
 
 
 class ExtractedFlow(BaseModel):
@@ -22,6 +26,20 @@ class ExtractedFlow(BaseModel):
     start: str | None = Field(None, description="Start of the period as written, as YYYY-MM-DD, YYYY-MM or YYYY; null when not stated.")
     end: str | None = Field(None, description="End of the period as written, same format as start; null when not stated.")
     parent: int | None = Field(None, description="Position (1-based) of an earlier flow in this list that this figure is a part of; else null.")
+
+
+def stated_range(value: str) -> tuple[date, date, Literal["Day", "Month", "Year"]]:
+    """First and last day a stated `start` or `end` can mean, and its accuracy; raises ValueError when malformed."""
+    m = _DATE.fullmatch(value)
+    try:
+        year, month, day = int(m[1]), int(m[2] or 0), int(m[3] or 0)
+        if day:
+            return date(year, month, day), date(year, month, day), "Day"
+        if month:
+            return date(year, month, 1), date(year, month, calendar.monthrange(year, month)[1]), "Month"
+        return date(year, 1, 1), date(year, 12, 31), "Year"
+    except (TypeError, ValueError):
+        raise ValueError(value) from None
 
 
 class ExtractedFlowList(BaseModel):

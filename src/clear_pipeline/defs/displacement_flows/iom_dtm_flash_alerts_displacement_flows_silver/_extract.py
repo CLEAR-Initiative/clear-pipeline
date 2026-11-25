@@ -1,12 +1,11 @@
 """Reads IOM DTM Flash Alerts from S3 and extracts the displacement flows from each one."""
 
-import calendar
 import re
 from dataclasses import dataclass
-from datetime import date
 
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.extracted_flow_store import (
     ExtractedFlowList,
+    stated_range,
 )
 from clear_pipeline.defs.signals import lake
 
@@ -41,23 +40,8 @@ class ExtractedFlowError(ValueError):
     pass
 
 
-_DATE = re.compile(r"(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?")
 _NUMBER = re.compile(r"\d[\d,]*")
 _PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s?(?:%|per ?cent)")
-
-
-def _bounds(value: str) -> tuple[date, date]:
-    """First and last day a stated date can mean; raises ValueError when malformed."""
-    m = _DATE.fullmatch(value)
-    try:
-        year, month, day = int(m[1]), int(m[2] or 0), int(m[3] or 0)
-        if day:
-            return date(year, month, day), date(year, month, day)
-        if month:
-            return date(year, month, 1), date(year, month, calendar.monthrange(year, month)[1])
-        return date(year, 1, 1), date(year, 12, 31)
-    except (TypeError, ValueError):
-        raise ValueError(value) from None
 
 
 def check_extracted_flows(alert: FlashAlert, extracted: ExtractedFlowList) -> None:
@@ -80,8 +64,8 @@ def check_extracted_flows(alert: FlashAlert, extracted: ExtractedFlowList) -> No
         if f.parent is not None and not 1 <= f.parent < pos:
             raise ExtractedFlowError(f"flow {pos}: parent {f.parent} is not an earlier flow")
         try:
-            start = _bounds(f.start) if f.start else None
-            end = _bounds(f.end) if f.end else None
+            start = stated_range(f.start) if f.start else None
+            end = stated_range(f.end) if f.end else None
         except ValueError as e:
             raise ExtractedFlowError(f"flow {pos}: malformed date {e}") from None
         if start and end and start[0] > end[1]:

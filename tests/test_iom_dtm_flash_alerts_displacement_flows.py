@@ -142,13 +142,11 @@ def test_check_extracted_flows_rejects_percentage_flow(override, reason):
         check_extracted_flows(_AL_FASHER_14, _flows({}, {}, override))
 
 
-def test_silver_table_holds_the_golden_rows_of_a_saved_answer(tmp_path):
-    saved = {
-        "external_id": _AL_FASHER_14.external_id, "signal_id": _AL_FASHER_14.signal_id,
-        "published_at": _AL_FASHER_14.published_at, "model": "m", **_flows().model_dump(),
-    }
-    s3 = _FakeS3({f"extracted/iom_dtm_flash_alerts_displacement_flows/1/{_AL_FASHER_14.external_id}.json": saved})
-
+def _silver_rows(tmp_path, external_id: str, extracted: ExtractedFlowList) -> list[dict]:
+    """Materialize the silver asset over one saved file and return the table's rows."""
+    saved = {"external_id": external_id, "signal_id": "sig", "published_at": "2026-04-30T00:00:00Z",
+             "model": "m", **extracted.model_dump()}
+    s3 = _FakeS3({f"extracted/iom_dtm_flash_alerts_displacement_flows/1/{external_id}.json": saved})
     with (
         patch("clear_pipeline.defs.signals.lake.s3_client", return_value=s3),
         patch.object(settings, "s3_bucket", "b"),
@@ -156,18 +154,23 @@ def test_silver_table_holds_the_golden_rows_of_a_saved_answer(tmp_path):
         patch.object(settings, "iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
     ):
         assert dg.materialize([iom_dtm_flash_alerts_displacement_flows_silver]).success
-        rows = catalog().load_table("silver.iom_dtm_flash_alerts_displacement_flows").scan().to_arrow().to_pylist()
+        return catalog().load_table("silver.iom_dtm_flash_alerts_displacement_flows").scan().to_arrow().to_pylist()
+
+
+def test_silver_table_holds_the_golden_rows_of_a_saved_answer(tmp_path):
+    rows = _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows())
 
     value_by_key = {r["flow_key"]: r["value"] for r in rows}
     got = [
-        (r["value"], r["unit_type"], r["value_qualifier"], r["start_date"], r["end_date"],
+        (r["value"], r["unit_type"], r["value_qualifier"],
+         r["start_date"], r["start_date_accuracy"], r["end_date"], r["end_date_accuracy"],
          [o["location_name_raw"] for o in r["origin_locations"]],
          [d["location_name_raw"] for d in r["destination_locations"]],
          value_by_key.get(r["parent_flow_key"]))
         for r in sorted(rows, key=lambda r: -r["value"])
     ]
     # Al Fasher Update 14 in flows.json: children take the parent's origins and dates (period_source = parent_row).
-    window = (date(2025, 10, 26), date(2026, 3, 1))
+    window = (date(2025, 10, 26), "Day", date(2026, 3, 1), "Day")
     origin = ["Al Fasher town and surrounding villages"]
     assert got == [
         (138194, "people", "estimate", *window, origin, [], None),
@@ -175,4 +178,38 @@ def test_silver_table_holds_the_golden_rows_of_a_saved_answer(tmp_path):
         (66169, "people", "approximately", *window, origin, ["Al Fasher locality"], 91208),
         (30159, "households", "estimate", *window, origin, [], None),
         (11491, "people", "approximately", *window, origin, ["Tawila locality"], 91208),
+    ]
+
+
+_Q_ZAMZAM = [
+    "North Darfur remained an epicenter of clashes since the onset of the conflict on 15 April 2023: an estimated"
+    " 781,998 individuals (155,602 households) were displaced from Al Fasher town and Zamzam IDP Camp.",
+    "In April and May 2025, DTM recorded an estimated 498,955 IDPs displaced from Zamzam IDP Camp in Sudan.",
+    "As of 29 June 2025, an estimated 436,685 IDPs displaced from Zamzam Camp were recorded across 26 localities"
+    " in four states across Sudan.",
+    "IDPs from Zamzam were primarily displaced to locations across Tawila (75%) and Al Fasher (10%) localities.",
+]
+
+
+def test_silver_child_dates_follow_what_it_states(tmp_path):
+    extracted = ExtractedFlowList.model_validate({"flows": [
+        {"quote": _Q_ZAMZAM[0], "figure": 781998, "unit": "people", "qualifier": "estimate",
+         "origins": ["Al Fasher town and Zamzam IDP Camp"], "start": "2023-04-15", "end": "2025-06-29"},
+        {"quote": _Q_ZAMZAM[1], "figure": 498955, "unit": "people", "qualifier": "estimate",
+         "origins": ["Zamzam IDP Camp"], "start": "2025-04", "end": "2025-05", "parent": 1},
+        {"quote": _Q_ZAMZAM[2], "figure": 436685, "unit": "people", "qualifier": "estimate",
+         "origins": ["Zamzam Camp"], "end": "2025-06-29", "parent": 2},
+        {"quote": _Q_ZAMZAM[3], "percentage": 75, "unit": "people", "destinations": ["Tawila locality"], "parent": 3},
+    ]})
+
+    rows = _silver_rows(tmp_path, "iom_dtm_flash_alert:zamzam-april-june-2025", extracted)
+
+    # Signal cmvz0rnyj000lrsyrof5bi0g4 in flows.csv, rows -01 to -04.
+    got = [(r["value"], r["start_date"], r["start_date_accuracy"], r["end_date"], r["end_date_accuracy"])
+           for r in sorted(rows, key=lambda r: -r["value"])]
+    assert got == [
+        (781998, date(2023, 4, 15), "Day", date(2025, 6, 29), "Day"),
+        (498955, date(2025, 4, 1), "Month", date(2025, 5, 31), "Month"),
+        (436685, date(2025, 4, 1), "Month", date(2025, 6, 29), "Day"),
+        (327514, date(2025, 4, 1), "Month", date(2025, 6, 29), "Day"),
     ]
