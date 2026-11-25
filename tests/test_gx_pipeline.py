@@ -7,7 +7,6 @@ guards against) that a pure-function unit test would miss.
 """
 
 import json
-import types
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1069,45 +1068,39 @@ def test_silver_check_blocks_a_mostly_unlocated_batch():
 
 
 # ══════════════════════════════════════════════════════════════════════════
-# `_coords_district_key` — the A2-for-the-event reverse-geocode fallback. A
-# source that carries point coords but never geoparses (sudan_witness) has a
-# null display_name district; this turns its own lat/lng into an admin-2
-# district id so `_match` can cluster by locality instead of one-event-each.
+# `geo_resolution_rate` is source-aware. A source that geoparses WARNs when a
+# batch mostly lacks a district (a real resolution miss); a source that never
+# geoparses (sudan_witness — CIR point coords, so districtKey is structurally
+# null) observes without WARNing, since `_match` legitimately keys each such
+# signal as its own event.
 # ══════════════════════════════════════════════════════════════════════════
-from clear_pipeline.defs.gx_pipeline import factory as _factory  # noqa: E402
-from clear_pipeline.defs.gx_pipeline.factory import _coords_district_key  # noqa: E402
+class NonGeoparsingFakeSource(FakeSource):
+    """A source that anchors on point coords and never geoparses, like
+    sudan_witness: districtKey is always null, which is expected, not a miss."""
 
-_LOG = types.SimpleNamespace(warning=lambda *a, **k: None, info=lambda *a, **k: None)
-
-
-def test_coords_district_key_takes_the_admin2_id_finest_first():
-    # location_ids_from_coords returns [a2, a1]; the event keys on the A2.
-    with patch.object(_factory, "location_ids_from_coords", return_value=["loc-a2", "loc-a1"]):
-        assert _coords_district_key(14.0, 33.4, log=_LOG) == "loc-a2"
+    resolves_district = False
 
 
-def test_coords_district_key_falls_back_to_admin1_when_no_district_resolves():
-    # Only the state resolved — a coarser key still beats a fresh event per signal.
-    with patch.object(_factory, "location_ids_from_coords", return_value=["loc-a1"]):
-        assert _coords_district_key(14.0, 33.4, log=_LOG) == "loc-a1"
+def _geo_check(source):
+    return next(d for d in build_gx_source_assets(source)
+                if isinstance(d, dg.AssetChecksDefinition) and d.check_key.name == "geo_resolution_rate")
 
 
-def test_coords_district_key_is_none_when_the_point_resolves_to_nothing():
-    with patch.object(_factory, "location_ids_from_coords", return_value=[]):
-        assert _coords_district_key(14.0, 33.4, log=_LOG) is None
+def _geo_df(*district_keys) -> pd.DataFrame:
+    return pd.DataFrame([{"districtKey": k} for k in district_keys])
 
 
-@pytest.mark.parametrize("lat,lng", [(None, 33.4), (14.0, None), (float("nan"), 33.4)])
-def test_coords_district_key_skips_the_geocoder_on_missing_coords(lat, lng):
-    # No coordinate → no network call, just None (sudan_witness rows without
-    # D_Latitude/D_Longitude keep a null district, same as before).
-    with patch.object(_factory, "location_ids_from_coords") as geocode:
-        assert _coords_district_key(lat, lng, log=_LOG) is None
-    geocode.assert_not_called()
+def test_geo_check_warns_when_a_resolving_source_mostly_lacks_a_district():
+    # Default source geoparses; 3/4 rows null districtKey is a real resolution
+    # miss → observational WARN (non-blocking).
+    result = _geo_check(FakeSource())(_geo_df(None, None, None, "Khartoum"))
+    assert not result.passed
+    assert result.severity == dg.AssetCheckSeverity.WARN
 
 
-def test_coords_district_key_swallows_a_geocoder_error():
-    # Best-effort: a ClearApiError (or any failure) from the shared path leaves
-    # the key null rather than failing the observational geo asset.
-    with patch.object(_factory, "location_ids_from_coords", side_effect=RuntimeError("boom")):
-        assert _coords_district_key(14.0, 33.4, log=_LOG) is None
+def test_geo_check_does_not_warn_for_a_source_that_never_resolves_districts():
+    # sudan_witness-style source: a structurally-null districtKey is expected,
+    # so the check passes and records why rather than crying wolf every run.
+    result = _geo_check(NonGeoparsingFakeSource())(_geo_df(None, None, None))
+    assert result.passed
+    assert result.metadata["skipped"].value == "source does not resolve districts"

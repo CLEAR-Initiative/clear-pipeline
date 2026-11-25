@@ -345,6 +345,13 @@ class SudanWitnessGXSource:
 
     id_prefix = sudan_witness.ID_PREFIX
 
+    # CIR gives point-level coordinates, so this source skips the geoparser
+    # (build_sudan_witness_signal_input) and never produces `geoparsedData`.
+    # districtKey is therefore always null — expected, not a resolution miss —
+    # so the gx `geo_resolution_rate` check observes rather than WARNs (probed
+    # via getattr in factory.py; every other source defaults to True).
+    resolves_district = False
+
     @property
     def source(self) -> str:
         return settings.sudan_witness_source_name
