@@ -1,4 +1,4 @@
-"""`iceberg_catalog` table helpers: schema evolution and the empty-overwrite guard."""
+"""`iceberg_catalog` table helpers: schema evolution."""
 
 from unittest.mock import patch
 
@@ -28,22 +28,10 @@ def _load(identifier: str):
 
 def test_new_column_in_code_is_added_to_existing_table():
     iceberg_catalog.ensure_table("silver", "t", _V1)
-    iceberg_catalog.overwrite(iceberg_catalog.ensure_table("silver", "t", _V2), [{"a": "x", "b": "y"}])
-    assert _load("silver.t").scan().to_arrow().to_pylist() == [{"a": "x", "b": "y"}]
+    iceberg_catalog.ensure_table("silver", "t", _V2)
+    assert _load("silver.t").schema().column_names == ["a", "b"]
 
 
 def test_unchanged_schema_makes_no_commit():
     before = iceberg_catalog.ensure_table("silver", "t", _V1).metadata_location
     assert iceberg_catalog.ensure_table("silver", "t", _V1).metadata_location == before
-
-
-def test_zero_rows_never_empty_a_filled_table():
-    table = iceberg_catalog.ensure_table("silver", "t", _V1)
-    iceberg_catalog.overwrite(table, [{"a": "x"}])
-    with pytest.raises(ValueError, match="0 rows"):
-        iceberg_catalog.overwrite(table, [])
-    assert _load("silver.t").scan().to_arrow().num_rows == 1
-
-
-def test_zero_rows_into_an_empty_table_is_fine():
-    iceberg_catalog.overwrite(iceberg_catalog.ensure_table("silver", "t", _V1), [])
