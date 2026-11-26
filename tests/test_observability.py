@@ -582,3 +582,77 @@ def test_a_job_that_logs_errors_but_never_fails_alerts_on_its_second_run(monkeyp
         handle(fifth)
         assert len(sent) == 2
         assert sent[1][2][3] != first.run_id
+
+
+def test_streak_head_is_the_newest_run_of_the_bad_block():
+    records = [_finished("r5", False), _finished("r4", True), _finished("r3", False, logged_errors=True), _finished("r2", False)]
+    assert observability_defs.streak_head(records, "r3") == "r4"
+    assert observability_defs.streak_head(records, "r4") == "r4"
+    assert observability_defs.streak_head(records, "r2") == "r2"  # a clean run is its own head
+    assert observability_defs.streak_head(records, "gone") == "gone"
+
+
+def test_a_failure_handled_before_the_earlier_logged_error_run_still_alerts(monkeypatch):
+    # r1 succeeded with errors, r2 failed. The failure sensor handles r2 first:
+    # r1 is not tagged yet, so it sees a streak of one and sends no repeated
+    # alert. When the success sensor then tags r1, it must send it.
+    sent = []
+    monkeypatch.setattr(
+        observability_defs, "capture_message", lambda msg, **kw: sent.append((msg, kw.get("level"), kw.get("fingerprint")))
+    )
+    r1 = _finished("r1", False)
+    r2 = _finished("r2", True)
+    records = [r2, r1, _finished("r0", False)]
+    r1.dagster_run.job_name = r2.dagster_run.job_name = "darfur24_ingest"
+
+    def add_run_tags(run_id, tags):
+        r1.dagster_run.tags.update(tags)
+
+    instance = SimpleNamespace(
+        get_run_records=lambda **kw: records,
+        all_logs=lambda run_id: [SimpleNamespace(dagster_event=None, level=40, user_message="429")],
+        add_run_tags=add_run_tags,
+    )
+    failure_ctx = SimpleNamespace(dagster_run=r2.dagster_run, failure_event=SimpleNamespace(message="boom"), instance=instance)
+    observability_defs.run_failure_glitchtip_sensor._run_status_sensor_fn(failure_ctx)
+    assert [level for _, level, _ in sent] == ["error"]
+
+    success_ctx = SimpleNamespace(dagster_run=r1.dagster_run, instance=instance)
+    observability_defs.run_logged_errors_glitchtip_sensor._run_status_sensor_fn(success_ctx)
+    assert [level for _, level, _ in sent] == ["error", "fatal"]
+    assert sent[1][2] == _repeated_fp("darfur24_ingest", "r1")
+    assert "last 2 runs" in sent[1][0]
+
+
+def test_a_connector_module_logger_reaches_the_event_log_and_the_sensor(monkeypatch):
+    # Connectors log with logging.getLogger("clear_pipeline.…"), not context.log.
+    # Those lines enter the event log only through python_logs in dagster.yaml:
+    # this test loads the baked deploy/dagster.yaml setting, so dropping it fails here.
+    import logging
+    import pathlib
+
+    import yaml
+
+    sent = []
+    monkeypatch.setattr(
+        observability_defs, "capture_message", lambda msg, **kw: sent.append((msg, kw.get("level"), kw.get("fingerprint")))
+    )
+    config = yaml.safe_load((pathlib.Path(__file__).parent.parent / "deploy" / "dagster.yaml").read_text())
+    assert "clear_pipeline" in config["python_logs"]["managed_python_loggers"]
+    module_logger = logging.getLogger("clear_pipeline.providers.darfur24")
+
+    @dg.op
+    def fetch():
+        module_logger.error("[DARFUR24] feed request failed: 429 Too Many Requests")
+
+    @dg.job
+    def module_logger_ingest():
+        fetch()
+
+    with dg.instance_for_test(overrides={"python_logs": config["python_logs"]}) as instance:
+        for _ in range(2):
+            result = module_logger_ingest.execute_in_process(instance=instance)
+            ctx = SimpleNamespace(dagster_run=result.dagster_run, instance=instance)
+            observability_defs.run_logged_errors_glitchtip_sensor._run_status_sensor_fn(ctx)
+    assert len(sent) == 1
+    assert "module_logger_ingest logged errors on its last 2 runs" in sent[0][0]

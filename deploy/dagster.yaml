@@ -91,3 +91,12 @@ run_launcher:
 # No anonymous telemetry pings on every run start.
 telemetry:
   enabled: false
+
+# Capture the pipeline's module loggers (logging.getLogger("clear_pipeline.…"))
+# into the Dagster event log. The VM deployment's own dagster.yaml (clear-infra)
+# sets the same. run_logged_errors_glitchtip_sensor reads these lines: without
+# this block a connector's logged error never counts as a bad run.
+python_logs:
+  python_log_level: INFO
+  managed_python_loggers:
+    - clear_pipeline
