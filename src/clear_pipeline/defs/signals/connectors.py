@@ -69,7 +69,12 @@ from clear_pipeline.providers.clear_api import (
     get_locations_by_level,
     get_source_id_by_name,
 )
-from clear_pipeline.providers.location import LocationsUnavailableError, locate_in_country
+from clear_pipeline.providers.location import (
+    LocationsUnavailableError,
+    PlacedBy,
+    Placement,
+    locate_in_country,
+)
 from clear_pipeline.providers.signal import build_signal_input
 from clear_pipeline.signals.config import settings
 
@@ -138,8 +143,10 @@ class LocatingSource(SignalSource, Protocol):
     has no origin/general/destination location, so it pins to a district and
     groups instead of landing as a lone, location-less event."""
 
-    def locate(self, view: SignalView) -> str | None:
-        """Resolve a ``locations.id`` for the signal, or None if nothing fits."""
+    def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
+        """Resolve the signal to a :class:`Placement` (location, how it was
+        placed, geocode misses). ``plan=True`` resolves without writing — a
+        point it would create comes back as ``Placement.planned_landmark``."""
         ...
 
 
@@ -432,7 +439,7 @@ class Darfur24Connector:
         # so a darfur24 signal never ends up location-less (expo-385).
         return darfur24.build_darfur24_signal_input(record, api_source_id, None)
 
-    def locate(self, view: SignalView) -> str | None:
+    def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
         """Every article on this feed is about Sudan, but carries no
         coordinates: resolve the most specific state or district Claude can
         match in the text, geocode the place it names to a point inside that
@@ -448,6 +455,7 @@ class Darfur24Connector:
             view.full_text or view.description,
             settings.darfur24_default_country,
             country_code=settings.darfur24_country_code or None,
+            plan=plan,
         )
 
     def last_synced(self) -> datetime | None:
@@ -576,13 +584,13 @@ class InsoConnector:
             url=created.get("url"),
         )
 
-    def locate(self, view: SignalView) -> str | None:
+    def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
         """Most specific state/district in the report's country, geocoded to a
         point when the country has an ISO2, else the country itself. Reads the
         incident's own title and description (written by extraction), not the
         report: one email spans several places."""
         if not view.location_name:
-            return None
+            return Placement(None, PlacedBy.NONE)
         if self._countries is None:
             try:
                 self._countries = get_locations_by_level(0)
@@ -591,10 +599,12 @@ class InsoConnector:
         country = inso.match_country(view.location_name, self._countries)
         if country is None:  # gx quarantines an unknown country, so only a renamed L0 lands here
             logger.warning("[inso] country %r matches no L0 location", view.location_name)
-            return None
+            return Placement(None, PlacedBy.NONE)
         # Errors propagate: a locations outage defers the incident (the drain), where
         # a country pin, or none, would lose its district for good.
-        return locate_in_country(view.title, view.description, country.name, country_code=country.iso2)
+        return locate_in_country(
+            view.title, view.description, country.name, country_code=country.iso2, plan=plan,
+        )
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -628,11 +638,11 @@ class IOMDTMFlashAlertsConnector:
             url=parsed.get("field_report_file"),
         )
 
-    def locate(self, view: SignalView) -> str | None:
+    def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
         """Most specific state/district in the bulletin's country, geocoded to a point if it has an ISO2,
         else the country itself. Pinned to the displacement's origin: the summary also lists where people went."""
         if not view.location_name:
-            return None
+            return Placement(None, PlacedBy.NONE)
         # Errors propagate: a locations outage defers the bulletin (the drain), where
         # a country pin, or none, would lose its district for good.
         return locate_in_country(
@@ -640,6 +650,7 @@ class IOMDTMFlashAlertsConnector:
             view.description,
             view.location_name,
             country_code=settings.iom_dtm_flash_alerts_country_codes.get(view.location_name),
+            plan=plan,
         )
 
 
@@ -695,7 +706,7 @@ class SudanWarXConnector:
     drained = True
     poll_interval_minutes = settings.manual_poll_interval_minutes  # shared drain sensor
 
-    def locate(self, view: SignalView) -> str | None:
+    def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
         """Every post on this feed is about Sudan, but the poller sends no
         location: resolve the most specific Sudanese state/district Claude can
         match in the (mostly Arabic) text, geocode the place it names down to
@@ -705,6 +716,7 @@ class SudanWarXConnector:
             view.description,
             settings.sudan_war_x_default_country,
             country_code=settings.sudan_war_x_country_code or None,
+            plan=plan,
         )
 
     def project(self, record: Any, created: dict) -> SignalView:

@@ -153,10 +153,11 @@ def test_a_replay_move_on_an_older_clear_api_drops_the_run_inputs_and_the_marker
 
 def test_the_drain_groups_on_a_kept_location():
     from clear_pipeline.defs.signals.connectors import LocatingSource
+    from clear_pipeline.providers.location import PlacedBy, Placement
 
     class Locator(LocatingSource):
-        def locate(self, view):
-            return "model-loc"
+        def locate(self, view, *, plan=False):
+            return Placement("model-loc", PlacedBy.AREA_CHOSEN)
 
     kept = {"id": "s1", "generalLocation": {"id": "decided", "name": "Decided"}, "locationCorrectedAt": "2026-11-26T10:00:00Z"}
     with (

@@ -44,7 +44,6 @@ from clear_pipeline.providers.llm import LLMUnavailableError
 from clear_pipeline.providers.location import (
     GeocodeMiss,
     LocationsUnavailableError,
-    collect_geocode_misses,
 )
 from clear_pipeline.providers.signal_classifier import (
     classifier_stats_snapshot,
@@ -113,7 +112,7 @@ _INGEST_DEPS = [f"raw_{c.source}" for c in CONNECTORS if c.polled]
 # Stage 1 — classify + group (source-agnostic)
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _project(created: dict):
+def project_signal(created: dict):
     """Rehydrate + project a NEW signal via its source connector.
     Reads the lake blob whenever the row has a ``rawS3Key``; otherwise a
     non-polled source projects from the row (``record=None``).
@@ -206,13 +205,14 @@ def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
     retry leaves the signal NEW rather than grouping it location-less."""
     if _event_location_id(created) or not isinstance(connector, LocatingSource):
         return created
-    with collect_geocode_misses() as misses:
-        location_id = connector.locate(view)
-    if not location_id:
-        _record_geocode_misses(created["id"], misses)
+    # The locator carries its geocode misses on the Placement — no ambient
+    # collector to open (C-1636).
+    placement = connector.locate(view)
+    if not placement.location_id:
+        _record_geocode_misses(created["id"], placement.misses)
         logger.info("[classify_group] signal %s: no location resolved", created["id"])
         return created
-    updated = update_signal_location(created["id"], location_id)
+    updated = update_signal_location(created["id"], placement.location_id)
     if updated.get("locationCorrectedAt"):
         # A person decided this Signal's location (clear-api ADR-0024): clear-api
         # kept it, and the drain groups on the kept location below.
@@ -222,7 +222,7 @@ def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
     # as it records the miss. A failed save leaves the signal NEW, and the
     # next drain locates it and records the miss again.
     general_location = updated.get("generalLocation")
-    if _record_geocode_misses(created["id"], misses):
+    if _record_geocode_misses(created["id"], placement.misses):
         # The signal may now be at the alias location: group on where it is,
         # not on the location saved a moment ago.
         try:
@@ -234,7 +234,7 @@ def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
             )
     logger.info(
         "[classify_group] signal %s: located → %s",
-        created["id"], (general_location or {}).get("name") or location_id,
+        created["id"], (general_location or {}).get("name") or placement.location_id,
     )
     return {**created, "generalLocation": general_location}
 
@@ -365,7 +365,7 @@ _DROP_FAILED = "drop_failed"   # unknown/undrained source → mark FAILED (anoma
 
 
 def _process_one_signal(created: dict, touched_events: set[str]) -> str:
-    projected = _project(created)
+    projected = project_signal(created)
     if isinstance(projected, str):
         # Permanent skip — mark it out of the queue so it can't poison the head.
         return _DROP_DONE if projected == "no_blob" else _DROP_FAILED
@@ -610,7 +610,7 @@ def _member_text(member: dict) -> tuple[str | None, str | None]:
     if not member.get("rawS3Key"):
         return fallback
     try:
-        projected = _project(member)
+        projected = project_signal(member)
     except ClientError as e:
         if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
             return fallback
