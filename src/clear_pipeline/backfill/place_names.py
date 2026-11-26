@@ -540,7 +540,10 @@ def apply_move(entry: dict) -> str:
             return "point_gave_no_location"
     else:
         location_id = proposed["locationId"]
-    update_signal_location(entry["signalId"], location_id)
+    moved = update_signal_location(entry["signalId"], location_id)
+    if moved.get("locationCorrectedAt"):
+        # clear-api kept the location a person decided (clear-api ADR-0024).
+        return "kept_decided_location"
     return "moved"
 
 

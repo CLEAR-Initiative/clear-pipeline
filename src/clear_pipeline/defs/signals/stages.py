@@ -73,6 +73,8 @@ from clear_pipeline.providers.clear_api import (
     get_signal_location,
     record_unresolved_place_name,
     sync_event_cards,
+    refused_writes_snapshot,
+    reset_refused_writes,
     update_signal_location,
     update_signal_severity,
 )
@@ -211,6 +213,10 @@ def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
         logger.info("[classify_group] signal %s: no location resolved", created["id"])
         return created
     updated = update_signal_location(created["id"], location_id)
+    if updated.get("locationCorrectedAt"):
+        # A person decided this Signal's location (clear-api ADR-0024): clear-api
+        # kept it, and the drain groups on the kept location below.
+        logger.info("[classify_group] signal %s: location kept (a person decided it)", created["id"])
     # After the location is saved: when the name was resolved in the meantime,
     # clear-api moves the signal from its saved location to the alias location
     # as it records the miss. A failed save leaves the signal NEW, and the
@@ -476,6 +482,7 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
     # whole lifetime (a serial drain owns the single-flight lock, so no other
     # drain is mutating these counters concurrently).
     reset_classifier_stats()
+    reset_refused_writes()
     queues: list[str | None] = [None]  # None: every source, oldest-first
     capped = False
     while queues and not capped:
@@ -579,8 +586,12 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
             settings.signal_jev_failure_alert_rate * 100,
         )
 
+    # Writes clear-api refused because a person decided the field (clear-api
+    # ADR-0024): what a replay tried to change, and what its model calls cost.
+    refused = refused_writes_snapshot()
     metadata = {
         "processed": processed, "dropped": dropped, "requeued": requeued, "failed": failed,
+        "refused_severity_writes": refused["severity"], "refused_location_writes": refused["location"],
         "locate_deferred": len(deferred), "mark_conflicts": conflicts, **recompute,
         "jev_classified": jev_ok, "jev_failed": jev_failed,
         "jev_failure_rate": round(failure_rate, 4),
