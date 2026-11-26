@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     darfur24_feed_urls: str = "https://darfur24.com/en/feed/"
     darfur24_poll_interval_minutes: int = 30
     darfur24_source_name: str = "darfur24"
+    # Hours of failed fetches before one "feed is stale" error is logged. A
+    # single 429 or timeout only logs a warning: the next poll recovers.
+    darfur24_stale_alert_hours: float = 3
     # Country every darfur24 article is about. The drain resolves each
     # article's location from its text, scoped to this country's states and
     # districts (``Darfur24Connector.locate``), and falls back to the country
