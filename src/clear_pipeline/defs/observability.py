@@ -7,6 +7,7 @@ threshold, and any run failure, are reported to GlitchTip."""
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime
 
 import dagster as dg
@@ -107,8 +108,52 @@ FAILURE_STREAK_LOOKBACK = 50
 FAILURE_STREAK_FETCH = FAILURE_STREAK_LOOKBACK + 20
 
 
+# Set on a run that succeeded but wrote ERROR lines to its log (a connector that
+# catches a failed fetch, logs it and returns nothing). Its value is the count.
+LOGGED_ERRORS_TAG = "clear/logged_errors"
+
+
+def logged_errors(entries) -> list[str]:
+    """The ERROR-level log lines of a run, from its event-log entries.
+
+    Dagster's own events are left out: a step that failed and then passed on a
+    retry is not a logged error."""
+    messages = []
+    for entry in entries:
+        if entry.dagster_event is not None:
+            continue
+        level = entry.level
+        if isinstance(level, str):
+            level = logging.getLevelNamesMapping().get(level.upper(), 0)
+        if level >= logging.ERROR:
+            messages.append(entry.user_message)
+    return messages
+
+
+def run_is_bad(run) -> bool:
+    """True for a run that failed, or that succeeded with errors in its log."""
+    if run.status == dg.DagsterRunStatus.FAILURE:
+        return True
+    return LOGGED_ERRORS_TAG in (getattr(run, "tags", None) or {})
+
+
+def alert_day(records, run_id: str | None, now_ts: float) -> str:
+    """The UTC date the run ``run_id`` ended on (today when that is unknown).
+
+    Taken from the run, not the clock, so a callback handled late lands on the
+    issue of the day the run belongs to."""
+    ended = None
+    for rec in records:
+        if rec.dagster_run.run_id == run_id:
+            ended = getattr(rec, "end_time", None)
+            break
+    return datetime.fromtimestamp(ended or now_ts, UTC).date().isoformat()
+
+
 def failure_streak(records, run_id: str | None = None, fetched: int | None = None) -> tuple[int, str | None]:
-    """Consecutive failures of a job ending at the run ``run_id``, newest first.
+    """Consecutive bad runs of a job ending at the run ``run_id``, newest first.
+
+    A bad run failed, or succeeded with errors in its log (:func:`run_is_bad`).
 
     ``records`` are the job's finished runs, newest first. Runs newer than
     ``run_id`` are ignored: the daemon can handle a failure after a later run has
@@ -131,7 +176,7 @@ def failure_streak(records, run_id: str | None = None, fetched: int | None = Non
     count = 0
     first = None
     for rec in records[:FAILURE_STREAK_LOOKBACK]:
-        if rec.dagster_run.status != dg.DagsterRunStatus.FAILURE:
+        if not run_is_bad(rec.dagster_run):
             return count, first
         count += 1
         first = rec.dagster_run.run_id
@@ -141,25 +186,50 @@ def failure_streak(records, run_id: str | None = None, fetched: int | None = Non
     return count, first
 
 
-def repeated_failure_alert(run, streak: int, streak_start: str | None, failure_message: str) -> dict | None:
-    """The louder alert for a job that has failed on its last two or more runs.
+def repeated_failure_alert(
+    run, streak: int, streak_start: str | None, failure_message: str, day: str, *, failed: bool = True
+) -> dict | None:
+    """The louder alert for a job whose last two or more runs were bad.
 
-    One GlitchTip issue per streak (fingerprinted on the run the streak began
-    with), so the "new issue" alert rule posts it once, on the second failure in
-    a row; later failures add events to it. A job that recovers and breaks again
-    starts a new streak and alerts again. None when the streak is under two, and
-    None once the streak reaches past the lookback: its start is then unknown, so
-    a new fingerprint would open a second issue for the same streak; the issue
-    opened at its second failure, and the per-job run-failure issue, carry on."""
-    if streak < 2 or streak_start is None:
+    One GlitchTip issue per streak per UTC day (fingerprinted on the run the
+    streak began with, and ``day``). The "new issue" alert rule therefore posts
+    it on the second bad run in a row, and again on the first bad run of each
+    later day: a job that stays broken is reported every day until it recovers.
+    A job that recovers and breaks again starts a new streak and alerts again.
+
+    None when the streak is under two. Past the lookback the streak's start is
+    unknown; the fingerprint then carries ``long-streak`` in its place, so the
+    daily alert carries on. ``failed`` is False when the run succeeded and only
+    logged errors."""
+    if streak < 2:
         return None
     job = run.job_name or "unknown"
     count = str(streak)
+    what = "failed its" if failed else "logged errors on its"
     return {
-        "message": f"Dagster job failing repeatedly: {job} failed its last {count} runs — {failure_message}",
+        "message": f"Dagster job failing repeatedly: {job} {what} last {count} runs — {failure_message}",
         "tags": {"run_id": run.run_id, "job": job, "failure_streak": count},
-        "fingerprint": ["dagster-repeated-failure|", job, "|", streak_start],
+        "fingerprint": ["dagster-repeated-failure|", job, "|", streak_start or "long-streak", "|day=", day],
     }
+
+
+def _send_repeated_alert(context, run, message: str, *, failed: bool) -> None:
+    """Send the repeated-failure alert when ``run`` extends a streak of bad runs."""
+    records = context.instance.get_run_records(
+        filters=dg.RunsFilter(
+            job_name=run.job_name,
+            statuses=[dg.DagsterRunStatus.SUCCESS, dg.DagsterRunStatus.FAILURE],
+        ),
+        limit=FAILURE_STREAK_FETCH,
+        order_by="update_timestamp",
+    )
+    streak, streak_start = failure_streak(records, run.run_id, FAILURE_STREAK_FETCH)
+    day = alert_day(records, run.run_id, datetime.now(UTC).timestamp())
+    repeated = repeated_failure_alert(run, streak, streak_start, message, day, failed=failed)
+    if repeated:
+        capture_message(
+            repeated["message"], level="fatal", fingerprint=repeated["fingerprint"], **repeated["tags"]
+        )
 
 
 @dg.sensor(
@@ -217,20 +287,30 @@ def run_failure_glitchtip_sensor(context: dg.RunFailureSensorContext) -> None:
     capture_message(alert["message"], level="error", fingerprint=alert["fingerprint"], **alert["tags"])
     if not run.job_name:
         return
-    records = context.instance.get_run_records(
-        filters=dg.RunsFilter(
-            job_name=run.job_name,
-            statuses=[dg.DagsterRunStatus.SUCCESS, dg.DagsterRunStatus.FAILURE],
-        ),
-        limit=FAILURE_STREAK_FETCH,
-        order_by="update_timestamp",
-    )
-    streak, streak_start = failure_streak(records, run.run_id, FAILURE_STREAK_FETCH)
-    repeated = repeated_failure_alert(run, streak, streak_start, message)
-    if repeated:
-        capture_message(
-            repeated["message"], level="fatal", fingerprint=repeated["fingerprint"], **repeated["tags"]
-        )
+    _send_repeated_alert(context, run, message, failed=True)
+
+
+@dg.run_status_sensor(
+    name="run_logged_errors_glitchtip_sensor",
+    run_status=dg.DagsterRunStatus.SUCCESS,
+    # As above: RUNNING so it is live from the moment of deploy.
+    default_status=dg.DefaultSensorStatus.RUNNING,
+)
+def run_logged_errors_glitchtip_sensor(context: dg.RunStatusSensorContext) -> None:
+    """Catch the job that is broken but never fails: a run that succeeded with
+    ERROR lines in its log.
+
+    Each line is already one GlitchTip event, grouped per job + step, so only
+    the first ever posts an alert. This sensor tags the run, so the streak counts
+    it, and sends the repeated-failure alert when the run before was bad too."""
+    run = context.dagster_run
+    if not run.job_name:
+        return
+    errors = logged_errors(context.instance.all_logs(run.run_id))
+    if not errors:
+        return
+    context.instance.add_run_tags(run.run_id, {LOGGED_ERRORS_TAG: str(len(errors))})
+    _send_repeated_alert(context, run, errors[-1], failed=False)
 
 
 def check_outcomes(events) -> list[CheckOutcome]:
