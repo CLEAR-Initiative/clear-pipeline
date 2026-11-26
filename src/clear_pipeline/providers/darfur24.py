@@ -136,12 +136,28 @@ def _parse_item(item: ET.Element) -> dict | None:
     }
 
 
+# httpx's default "python-httpx/x.y" agent looks like an anonymous scraper to
+# the site's rate limiter. Name the client, as feed readers do.
+_HEADERS = {"User-Agent": "CLEAR-feed-reader/1.0 (+https://clearinitiative.io)"}
+
+
 def _fetch_feed(url: str) -> str | None:
     """Fetch one RSS feed; returns the response body or None on failure."""
     logger.info("[DARFUR24] Fetching feed url=%s", url)
     try:
-        resp = httpx.get(url, timeout=30, follow_redirects=True)
+        resp = httpx.get(url, timeout=30, follow_redirects=True, headers=_HEADERS)
         resp.raise_for_status()
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code == 429:
+            # Rate limited. The feed keeps its latest items, so the next poll
+            # picks up what this one missed: not an error worth an alert.
+            logger.warning(
+                "[DARFUR24] feed rate-limited (429) for %s, retry-after=%s; next poll catches up",
+                url, e.response.headers.get("retry-after"),
+            )
+        else:
+            logger.error("[DARFUR24] feed request failed for %s: %s", url, e)
+        return None
     except httpx.HTTPError as e:
         logger.error("[DARFUR24] feed request failed for %s: %s", url, e)
         return None
