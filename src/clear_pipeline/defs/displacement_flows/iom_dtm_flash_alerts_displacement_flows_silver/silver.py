@@ -12,7 +12,7 @@ from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_fl
 )
 from clear_pipeline.defs.iceberg_catalog import ensure_table, overwrite
 from clear_pipeline.defs.signals import lake
-from clear_pipeline.providers.llm import make_llm_provider
+from clear_pipeline.providers.llm import get_llm_environment_variable
 from clear_pipeline.signals.config import settings
 
 
@@ -94,8 +94,7 @@ SCHEMA = Schema(
 @dg.asset(group_name="displacement_flows", deps=["iom_dtm_flash_alerts_displacement_flows_extracted"])
 def iom_dtm_flash_alerts_displacement_flows_silver() -> dg.MaterializeResult:
     """Displacement flows of every saved IOM DTM flash alert answer, rebuilt in full; no LLM call."""
-    # A provider that hasn't served a call reports its primary model.
-    primary = make_llm_provider("extraction").model
+    primary = get_llm_environment_variable("extraction", "MODEL", required=True)
     rows = [
         {**row, "is_latest": is_latest}
         for saved, is_latest in extracted_flow_store.read_all(lake.s3_client(), settings.s3_bucket, primary)

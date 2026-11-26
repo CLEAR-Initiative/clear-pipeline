@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 from datetime import date
 from unittest.mock import patch
 
@@ -213,9 +214,9 @@ def _silver_rows(tmp_path, external_id: str, extracted: ExtractedFlowList, prima
         patch.object(settings, "s3_bucket", "b"),
         patch.object(settings, "iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
         patch.object(settings, "iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
-        patch.object(silver, "make_llm_provider") as make_llm,
+        patch.dict(os.environ, {"LLM_EXTRACTION_MODEL": primary}),
     ):
-        make_llm.return_value.model = primary
+        os.environ.pop("LLM_EXTRACTION_API_KEY", None)
         assert dg.materialize([silver.iom_dtm_flash_alerts_displacement_flows_silver]).success
         return catalog().load_table("silver.iom_dtm_flash_alerts_displacement_flows").scan().to_arrow().to_pylist()
 
