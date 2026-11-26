@@ -437,6 +437,17 @@ def test_an_off_taxonomy_topic_drops_that_item_not_the_section():
     assert [i.topic for i in access.items] == ["security"]
 
 
+def test_a_list_or_object_topic_drops_that_item_without_raising():
+    parsed = _ShocksLLM.model_validate({
+        "mitigating_factors": [
+            {"topic": ["preparedness"], "text": "List topic. [R1]"},
+            {"topic": {"name": "preparedness"}, "text": "Object topic. [R1]"},
+            {"topic": "preparedness", "text": "Stocks: kits pre-positioned. [R1]"},
+        ],
+    })
+    assert [f.text for f in parsed.mitigating_factors] == ["Stocks: kits pre-positioned. [R1]"]
+
+
 # ────────────────────────────────────────────────────────────────────
 # Displacement Narrative
 # ────────────────────────────────────────────────────────────────────

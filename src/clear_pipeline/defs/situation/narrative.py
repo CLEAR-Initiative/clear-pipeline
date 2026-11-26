@@ -189,9 +189,18 @@ def _drop_off_taxonomy(items: Any, allowed: Any, field: str) -> Any:
     if not isinstance(items, list):
         return items
     topics = set(get_args(allowed))
-    kept = [i for i in items if not isinstance(i, dict) or i.get("topic") in topics]
+
+    def on_taxonomy(item: Any) -> bool:
+        # A list or object topic is unhashable: test the type first, so a
+        # malformed topic drops its item instead of raising.
+        if not isinstance(item, dict):
+            return True
+        topic = item.get("topic")
+        return isinstance(topic, str) and topic in topics
+
+    kept = [i for i in items if on_taxonomy(i)]
     if len(kept) < len(items):
-        dropped = sorted({str(i.get("topic")) for i in items if isinstance(i, dict) and i.get("topic") not in topics})
+        dropped = sorted({repr(i.get("topic"))[:40] for i in items if not on_taxonomy(i)})
         logger.warning("[situation] dropped %d %s item(s) with an off-taxonomy topic: %s",
                        len(items) - len(kept), field, ", ".join(dropped))
     return kept
