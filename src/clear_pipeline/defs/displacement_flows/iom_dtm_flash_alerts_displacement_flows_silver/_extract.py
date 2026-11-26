@@ -78,7 +78,7 @@ def check_extracted_flows(alert: FlashAlert, extracted: ExtractedFlowList) -> No
             raise ExtractedFlowError(f"flow {pos}: start {f.start} is after end {f.end}")
 
 
-@dg.asset(group_name="displacement_flows")
+@dg.asset(group_name="displacement_flows", deps=["iom_dtm_flash_alerts_silver"])
 def iom_dtm_flash_alerts_displacement_flows_extracted() -> dg.MaterializeResult:
     """The LLM's checked answer for every IOM DTM flash alert, saved under the current logic version."""
     s3 = lake.s3_client()
