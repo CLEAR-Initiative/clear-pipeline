@@ -715,7 +715,7 @@ def _items_recorder(sink):
     return mark
 
 
-def _run_lanes(new_batches, recompute_batches, *, recompute=None, mark=None, incr=1, rewrite=False):
+def _run_lanes(new_batches, recompute_batches, *, recompute=None, mark=None, incr=1, rewrite=False, process=None):
     calls: list[tuple] = []
     marked: list = []
 
@@ -743,7 +743,7 @@ def _run_lanes(new_batches, recompute_batches, *, recompute=None, mark=None, inc
         patch.object(stages, "pending_recomputes", side_effect=pending_rc),
         patch.object(stages, "recompute_event", side_effect=recompute_event),
         patch.object(stages, "mark_signals_processed", side_effect=mark or _items_recorder(marked)),
-        patch.object(stages, "_process_one_signal", return_value=stages._PROCESSED),
+        patch.object(stages, "_process_one_signal", side_effect=process, return_value=stages._PROCESSED),
         patch.object(stages, "_sync_event_cards") as sync,
         patch.object(stages._redis, "incr", return_value=incr) as redis_incr,
         patch.object(stages._redis, "expire"),
@@ -1026,10 +1026,28 @@ def test_drain_metadata_keys():
     result, *_ = _run_lanes([], [])
     assert set(result.metadata) == {
         "processed", "dropped", "requeued", "failed", "locate_deferred", "mark_conflicts",
+        "refused_severity_writes", "refused_location_writes",
         "recompute_rows", "recomputed_events", "recompute_failed", "recompute_deferred", "recompute_stale",
         "recompute_head_blocked",
         "jev_classified", "jev_failed", "jev_failure_rate",
     }
+
+
+def test_drain_metadata_counts_refused_writes_of_this_run_only():
+    from clear_pipeline.providers import clear_api
+
+    clear_api._REFUSED["severity"] = 7  # left over from an earlier run
+
+    def process(created, touched):
+        clear_api._count_refused("severity")
+        if created["id"] == "s2":
+            clear_api._count_refused("location")
+        return stages._PROCESSED
+
+    rows = [{"id": f"s{i}", "source": {"name": "sudan-war-x"}, "revision": 0, "events": []} for i in (1, 2)]
+    result, *_ = _run_lanes([rows, []], [[]], process=process)
+    assert result.metadata["refused_severity_writes"] == 2
+    assert result.metadata["refused_location_writes"] == 1
 
 
 # ── other sources are unaffected ─────────────────────────────────────────────
