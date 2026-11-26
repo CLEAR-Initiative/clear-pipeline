@@ -150,6 +150,28 @@ def alert_day(records, run_id: str | None, now_ts: float) -> str:
     return datetime.fromtimestamp(ended or now_ts, UTC).date().isoformat()
 
 
+def streak_head(records, run_id: str) -> str:
+    """The newest run of the unbroken block of bad runs that ``run_id`` is in.
+
+    ``records`` are newest first. The success and failure sensors have their own
+    cursors, so a run can be tagged as bad after the failure that followed it was
+    handled: that failure saw a streak of one and sent nothing. Counting from the
+    head of the block, not from the run in hand, sends the alert then. It is the
+    same issue (same streak start, and the head's day), so a repeat adds an event
+    and posts nothing new. ``run_id`` itself when it is not in ``records`` or is not
+    a bad run."""
+    runs = [rec.dagster_run for rec in records]
+    ids = [run.run_id for run in runs]
+    if run_id not in ids:
+        return run_id
+    head = ids.index(run_id)
+    if not run_is_bad(runs[head]):
+        return run_id
+    while head > 0 and run_is_bad(runs[head - 1]):
+        head -= 1
+    return ids[head]
+
+
 def failure_streak(records, run_id: str | None = None, fetched: int | None = None) -> tuple[int, str | None]:
     """Consecutive bad runs of a job ending at the run ``run_id``, newest first.
 
@@ -223,8 +245,9 @@ def _send_repeated_alert(context, run, message: str, *, failed: bool) -> None:
         limit=FAILURE_STREAK_FETCH,
         order_by="update_timestamp",
     )
-    streak, streak_start = failure_streak(records, run.run_id, FAILURE_STREAK_FETCH)
-    day = alert_day(records, run.run_id, datetime.now(UTC).timestamp())
+    head = streak_head(records, run.run_id)
+    streak, streak_start = failure_streak(records, head, FAILURE_STREAK_FETCH)
+    day = alert_day(records, head, datetime.now(UTC).timestamp())
     repeated = repeated_failure_alert(run, streak, streak_start, message, day, failed=failed)
     if repeated:
         capture_message(
