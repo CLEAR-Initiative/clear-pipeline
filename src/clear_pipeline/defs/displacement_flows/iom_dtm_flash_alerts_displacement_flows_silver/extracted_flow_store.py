@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from clear_pipeline.defs.signals import lake
 
 S3_PREFIX = "extracted/iom_dtm_flash_alerts_displacement_flows/"
+QUARANTINE_PREFIX = "quarantine/iom_dtm_flash_alerts_displacement_flows/"
 _MANIFEST = "_logic_version.json"
 _DATE = re.compile(r"(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?")
 
@@ -83,6 +84,12 @@ def save(s3, bucket: str, saved: SavedExtractedFlowList) -> str:
         lake.write_json(s3, bucket, manifest, {**_logic(saved.model), "created_at": datetime.now(UTC).isoformat()})
     lake.write_json(s3, bucket, f"{S3_PREFIX}{version}/{saved.external_id}.json", saved.model_dump())
     return version
+
+
+def quarantine(s3, bucket: str, saved: SavedExtractedFlowList, reason: str) -> None:
+    """Write a rejected `saved` and its `reason` in the quarantine folder of its model's logic version."""
+    key = f"{QUARANTINE_PREFIX}{_logic_version(saved.model)}/{saved.external_id}.json"
+    lake.write_json(s3, bucket, key, {**saved.model_dump(), "reason": reason})
 
 
 def read_all(s3, bucket: str, primary_model: str) -> list[tuple[SavedExtractedFlowList, bool]]:

@@ -13,6 +13,7 @@ from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_fl
 )
 from clear_pipeline.defs.signals import lake
 from clear_pipeline.providers.llm import make_llm_provider
+from clear_pipeline.providers.observability import capture_message
 from clear_pipeline.signals.config import settings
 
 S3_PREFIX = "silver/iom_dtm_flash_alerts/"
@@ -79,22 +80,35 @@ def check_extracted_flows(alert: FlashAlert, extracted: ExtractedFlowList) -> No
 
 
 @dg.asset(group_name="displacement_flows", deps=["iom_dtm_flash_alerts_silver"])
-def iom_dtm_flash_alerts_displacement_flows_extracted() -> dg.MaterializeResult:
+def iom_dtm_flash_alerts_displacement_flows_extracted(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
     """The LLM's checked answer for every IOM DTM flash alert, saved under the current logic version."""
     s3 = lake.s3_client()
     llm = make_llm_provider("extraction")
     alerts = load_flash_alerts(s3, settings.s3_bucket)
     versions = set()
+    quarantined: list[str] = []
     for alert in alerts:
         extracted = llm.complete_structured(
             system=extracted_flow_store.SYSTEM, user=f"{alert.title}\n\n{alert.text}", schema=ExtractedFlowList,
             max_tokens=4096,
         )
-        check_extracted_flows(alert, extracted)
         # The model is read after the call: a fallback provider may have answered with another one.
         saved = SavedExtractedFlowList(
             external_id=alert.external_id, signal_id=alert.signal_id, published_at=alert.published_at,
             model=llm.model, flows=extracted.flows,
         )
+        try:
+            check_extracted_flows(alert, extracted)
+        except ExtractedFlowError as e:
+            extracted_flow_store.quarantine(s3, settings.s3_bucket, saved, str(e))
+            context.log.warning("quarantined the answer for flash alert %s: %s", alert.external_id, e)
+            quarantined.append(f"{alert.external_id}: {e}")
+            continue
         versions.add(extracted_flow_store.save(s3, settings.s3_bucket, saved))
+    if quarantined:
+        # The run id in the fingerprint opens a new GlitchTip issue per run, so no run's quarantine goes unnoticed.
+        capture_message(
+            f"{len(quarantined)} flash alert answers quarantined:\n" + "\n".join(quarantined), level="error",
+            fingerprint=["displacement_flows_quarantine", context.run.run_id],
+        )
     return dg.MaterializeResult(metadata={"flash_alerts": len(alerts), "logic_versions": ", ".join(sorted(versions))})

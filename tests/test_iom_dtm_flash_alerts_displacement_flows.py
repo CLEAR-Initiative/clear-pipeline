@@ -116,14 +116,14 @@ def _flows(*overrides: dict) -> ExtractedFlowList:
     return ExtractedFlowList.model_validate({"flows": flows})
 
 
-def _extract_al_fasher_14(s3: _FakeS3, model: str) -> None:
-    """Materialize the extract asset over Al Fasher 14, with an LLM `model` that answers `_flows()`."""
+def _extract_al_fasher_14(s3: _FakeS3, model: str, answer: ExtractedFlowList | None = None) -> None:
+    """Materialize the extract asset over Al Fasher 14, with an LLM `model` that answers `answer`, else `_flows()`."""
     with (
         patch("clear_pipeline.defs.signals.lake.s3_client", return_value=s3),
         patch.object(settings, "s3_bucket", "b"),
         patch.object(_extract, "make_llm_provider") as make_llm,
     ):
-        make_llm.return_value.complete_structured.return_value = _flows()
+        make_llm.return_value.complete_structured.return_value = answer or _flows()
         make_llm.return_value.model = model
         assert dg.materialize([_extract.iom_dtm_flash_alerts_displacement_flows_extracted]).success
 
@@ -145,6 +145,31 @@ def test_extracted_asset_keeps_the_answers_of_each_model():
     _extract_al_fasher_14(s3, "model-a")
     _extract_al_fasher_14(s3, "model-b")
     assert sorted(s.model for s, _ in extracted_flow_store.read_all(s3, "b", "model-a")) == ["model-a", "model-b"]
+
+
+def test_extracted_asset_quarantines_a_rejected_answer_and_keeps_running():
+    s3 = _al_fasher_14_s3()
+    _extract_al_fasher_14(s3, "m", answer=_flows({"figure": 138195}))
+    assert extracted_flow_store.read_all(s3, "b", "m") == []
+    [key] = [k for k in s3.objects if k.startswith("quarantine/iom_dtm_flash_alerts_displacement_flows/")]
+    assert key.endswith(f"/{_AL_FASHER_14.external_id}.json")
+    quarantined = json.loads(s3.objects[key])
+    assert quarantined["flows"][0]["figure"] == 138195
+    assert "figure 138195 is not in quote" in quarantined["reason"]
+
+
+def test_extracted_asset_opens_one_glitchtip_issue_per_run_listing_its_quarantined_answers():
+    s3 = _al_fasher_14_s3()
+    other = {**_silver("iom_dtm_flash_alert:2", "2026-04-30", _AL_FASHER_14.title), "description": _AL_FASHER_14.text}
+    s3.objects["silver/iom_dtm_flash_alerts/2026-04-30/iom_dtm_flash_alert:2.json"] = json.dumps(other).encode()
+    with patch.object(_extract, "capture_message") as capture:
+        _extract_al_fasher_14(s3, "m", answer=_flows({"figure": 138195}))
+        _extract_al_fasher_14(s3, "m", answer=_flows({"figure": 138195}))
+    first, second = capture.call_args_list
+    for external_id in (_AL_FASHER_14.external_id, "iom_dtm_flash_alert:2"):
+        assert f"{external_id}: flow 1: figure 138195 is not in quote" in first.args[0]
+    assert first.kwargs["level"] == "error"
+    assert first.kwargs["fingerprint"] != second.kwargs["fingerprint"]
 
 
 def test_extracted_answer_is_latest_only_under_the_primary_model():
