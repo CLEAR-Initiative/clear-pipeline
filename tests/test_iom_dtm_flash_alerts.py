@@ -13,7 +13,7 @@ from clear_pipeline.defs.signals.connectors import (
     SignalView,
 )
 from clear_pipeline.providers.llm import LLMUnavailableError
-from clear_pipeline.providers.location import LocationsUnavailableError
+from clear_pipeline.providers.location import LocationsUnavailableError, PlacedBy, Placement
 from clear_pipeline.providers.iom_dtm_flash_alerts import (
     _extract_external_id_from_report_file,
     build_iom_dtm_flash_alert_signal_input,
@@ -287,23 +287,25 @@ def test_connector_is_located_by_the_drain():
 def test_connector_locates_within_the_bulletins_country():
     view = SignalView(external_id="e", title="t", timestamp="", description="d",
                       location_name="Sudan")
-    with patch(f"{_CONNECTORS}.locate_in_country", return_value="l4") as locate:
-        assert IOMDTMFlashAlertsConnector().locate(view) == "l4"
-    locate.assert_called_once_with("t", "d", "Sudan", country_code="sd")
+    with patch(f"{_CONNECTORS}.locate_in_country",
+               return_value=Placement("l4", PlacedBy.POINT)) as locate:
+        assert IOMDTMFlashAlertsConnector().locate(view).location_id == "l4"
+    locate.assert_called_once_with("t", "d", "Sudan", country_code="sd", plan=False)
 
 
 def test_connector_without_a_country_code_is_not_geocoded():
     view = SignalView(external_id="e", title="t", timestamp="", description="d",
                       location_name="Nigeria")
-    with patch(f"{_CONNECTORS}.locate_in_country", return_value="ng-borno") as locate:
-        assert IOMDTMFlashAlertsConnector().locate(view) == "ng-borno"
-    locate.assert_called_once_with("t", "d", "Nigeria", country_code=None)
+    with patch(f"{_CONNECTORS}.locate_in_country",
+               return_value=Placement("ng-borno", PlacedBy.AREA_CHOSEN)) as locate:
+        assert IOMDTMFlashAlertsConnector().locate(view).location_id == "ng-borno"
+    locate.assert_called_once_with("t", "d", "Nigeria", country_code=None, plan=False)
 
 
 def test_connector_without_a_country_is_not_located():
     view = SignalView(external_id="e", title="t", timestamp="")
     with patch(f"{_CONNECTORS}.locate_in_country") as locate:
-        assert IOMDTMFlashAlertsConnector().locate(view) is None
+        assert IOMDTMFlashAlertsConnector().locate(view).location_id is None
     locate.assert_not_called()
 
 

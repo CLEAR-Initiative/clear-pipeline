@@ -14,6 +14,11 @@ import pytest
 from clear_pipeline.defs.signals import connectors, stages
 from clear_pipeline.defs.signals.connectors import Darfur24Connector, LocatingSource
 from clear_pipeline.providers import darfur24
+from clear_pipeline.providers.location import PlacedBy, Placement
+
+
+def _placed(location_id):
+    return Placement(location_id, PlacedBy.AREA_CHOSEN if location_id else PlacedBy.NONE)
 from clear_pipeline.signals.config import settings
 
 ARTICLE = {
@@ -55,13 +60,14 @@ def test_builder_omits_location_when_none_is_given():
 
 
 def test_locate_scopes_the_lookup_to_the_configured_country():
-    with patch.object(connectors, "locate_in_country", return_value="sd-nd-elfasher") as locate:
-        assert Darfur24Connector().locate(_view()) == "sd-nd-elfasher"
+    with patch.object(connectors, "locate_in_country", return_value=_placed("sd-nd-elfasher")) as locate:
+        assert Darfur24Connector().locate(_view()).location_id == "sd-nd-elfasher"
     locate.assert_called_once_with(
         ARTICLE["title"],
         ARTICLE["description"],
         settings.darfur24_default_country,
         country_code=settings.darfur24_country_code,
+        plan=False,
     )
 
 
@@ -69,7 +75,7 @@ def test_drain_locates_an_unplaced_article_before_grouping():
     connector = Darfur24Connector()
     located = {"id": "sd-nd-elfasher", "name": "El Fasher", "level": 2, "ancestorIds": ["sd", "sd-nd"]}
     with (
-        patch.object(connector, "locate", return_value="sd-nd-elfasher"),
+        patch.object(connector, "locate", return_value=_placed("sd-nd-elfasher")),
         patch.object(stages, "update_signal_location", return_value={"id": ROW["id"], "generalLocation": located}) as update,
     ):
         row = stages._locate_if_unplaced(connector, _view(), dict(ROW))
@@ -107,8 +113,8 @@ def test_locate_reads_the_uncut_article_text():
     view = Darfur24Connector().project(article, ROW)
     assert len(view.description) == 500 and "Kutum" not in view.description
     assert view.full_text.endswith(tail)
-    with patch.object(connectors, "locate_in_country", return_value="sd-nd-kutum") as locate:
-        assert Darfur24Connector().locate(view) == "sd-nd-kutum"
+    with patch.object(connectors, "locate_in_country", return_value=_placed("sd-nd-kutum")) as locate:
+        assert Darfur24Connector().locate(view).location_id == "sd-nd-kutum"
     assert locate.call_args.args[1].endswith(tail)
 
 

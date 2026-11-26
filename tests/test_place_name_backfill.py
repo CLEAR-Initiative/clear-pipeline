@@ -122,18 +122,46 @@ def test_parse_time_reads_iso_and_epoch_milliseconds():
 POINT = {"name": "Al Dibab", "lat": 11.5, "lng": 28.5, "kind": "admin"}
 
 
+def _point_placement(location_id="planned-point:1", area_id="sd-wk"):
+    """A POINT placement: a promoted L4, carrying its planned landmark and the
+    admin area it sits in (C-1636 — what decide() reads instead of a _Hit)."""
+    return location.Placement(
+        location_id=location_id, placed_by=location.PlacedBy.POINT, area_id=area_id,
+        planned_landmark=location.PlannedLandmark("Al Dibab", 11.5, 28.5, "admin", area_id=area_id),
+    )
+
+
+def _area_placement(location_id, placed_by=location.PlacedBy.AREA_CHOSEN):
+    return location.Placement(location_id, placed_by, area_id=location_id)
+
+
 def test_a_point_inside_the_present_state_is_a_move():
-    hits = [backfill._Hit("planned-point:1", "sd-wk", "Al Dibab")]
-    outcome, proposed = backfill.decide(at(WEST_KORDOFAN), "planned-point:1", hits, {"planned-point:1": POINT}, INDEX)
+    outcome, proposed = backfill.decide(at(WEST_KORDOFAN), _point_placement(), INDEX)
     assert outcome == "move"
     assert proposed["kind"] == "point" and proposed["point"] == POINT and proposed["areaId"] == "sd-wk"
 
 
 def test_a_point_in_another_state_is_not_a_move():
     # The signal sits in Khartoum; the locator now reads West Kordofan.
-    hits = [backfill._Hit("planned-point:1", "sd-wk", "Al Dibab")]
-    outcome, _ = backfill.decide(at(KHARTOUM), "planned-point:1", hits, {"planned-point:1": POINT}, INDEX)
+    outcome, _ = backfill.decide(at(KHARTOUM), _point_placement(), INDEX)
     assert outcome == "differs"
+
+
+def test_a_point_from_exact_match_elsewhere_is_a_move_without_a_hit():
+    # The C-1636 fix: a _place_elsewhere point now carries its OWN admin-2 on the
+    # placement (area_id), so decide() positions it — the gap the old
+    # hit-reconstruction missed (it reported "differs" for a placement the drain
+    # keeps). The point sits in West Kordofan, where the signal is → "move".
+    outcome, _ = backfill.decide(at(WEST_KORDOFAN), _point_placement(location_id="planned-point:9"), INDEX)
+    assert outcome == "move"
+
+
+def test_a_district_the_post_names_is_a_move_even_without_a_hit():
+    # A model-named district kept by _post_names_district: a real L2 id, inside
+    # the signal's current state → "move".
+    placement = location.Placement("sd-wk-dibab", location.PlacedBy.DISTRICT_KEPT, area_id="sd-wk-dibab")
+    outcome, _ = backfill.decide(at(WEST_KORDOFAN), placement, INDEX)
+    assert outcome == "move"
 
 
 @pytest.mark.parametrize(("current", "located", "outcome"), [
@@ -148,15 +176,16 @@ def test_a_point_in_another_state_is_not_a_move():
     (WEST_KORDOFAN, None, "no_location"),
 ])
 def test_an_area_answer(current, located, outcome):
-    assert backfill.decide(at(current), located, [], {}, INDEX)[0] == outcome
+    assert backfill.decide(at(current), _area_placement(located), INDEX)[0] == outcome
 
 
 def test_an_alias_location_inside_the_present_state_is_a_move():
-    # A landmark a reviewer mapped the spelling to; made after the index was read.
-    hits = [backfill._Hit("landmark-9", "sd-wk", "Al-Laeit")]
-    outcome, proposed = backfill.decide(at(WEST_KORDOFAN), "landmark-9", hits, {}, INDEX)
+    # A landmark a reviewer mapped the spelling to; made after the index was read,
+    # so not in it. The placement carries the area it was found in.
+    placement = location.Placement("landmark-9", location.PlacedBy.ALIAS, area_id="sd-wk")
+    outcome, proposed = backfill.decide(at(WEST_KORDOFAN), placement, INDEX)
     assert outcome == "move"
-    assert proposed == {"kind": "alias", "locationId": "landmark-9", "name": "Al-Laeit", "level": None,
+    assert proposed == {"kind": "alias", "locationId": "landmark-9", "name": None, "level": None,
                         "areaId": "sd-wk", "areaName": "West Kordofan"}
 
 
@@ -206,11 +235,10 @@ def test_plan_finds_a_point_and_creates_no_location():
     with (
         locator(hit=geocoded(11.5, 28.5)) as promote,
         patch.object(backfill, "get_signal_for_relocate", return_value=signal()),
-        backfill.planning() as points,
     ):
-        entry = backfill.plan_signal("s1", points, INDEX)
+        entry = backfill.plan_signal("s1", INDEX)
 
-    promote.assert_not_called()
+    promote.assert_not_called()  # plan=True returns a planned landmark, no write
     assert entry["outcome"] == "move"
     assert entry["current"] == {"id": "sd-wk", "name": "West Kordofan", "level": 1}
     assert entry["proposed"]["point"] == {"name": "Al Dibab", "lat": 11.5, "lng": 28.5, "kind": "admin"}
@@ -223,9 +251,8 @@ def test_plan_keeps_the_name_the_locator_could_not_place():
     with (
         locator(hit=None, known_elsewhere=True),
         patch.object(backfill, "get_signal_for_relocate", return_value=signal()),
-        backfill.planning() as points,
     ):
-        entry = backfill.plan_signal("s1", points, INDEX)
+        entry = backfill.plan_signal("s1", INDEX)
 
     assert entry["outcome"] == "same"
     assert entry["misses"] == [{
@@ -240,22 +267,12 @@ def test_plan_pays_for_no_model_call_on_a_signal_it_must_not_touch():
         locator() as promote,
         patch.object(location, "make_llm_provider") as provider,
         patch.object(backfill, "get_signal_for_relocate", return_value=corrected),
-        backfill.planning() as points,
     ):
-        entry = backfill.plan_signal("s1", points, INDEX)
+        entry = backfill.plan_signal("s1", INDEX)
 
     assert (entry["outcome"], entry["reason"]) == ("skipped", "open_location_challenge")
     provider.assert_not_called()
     promote.assert_not_called()
-
-
-def test_planning_puts_the_locator_back():
-    geocode, promote = location._geocode_within, location.find_or_create_landmark_l4
-    with backfill.planning():
-        assert location._geocode_within is not geocode
-        assert location.find_or_create_landmark_l4 is not promote
-    assert location._geocode_within is geocode
-    assert location.find_or_create_landmark_l4 is promote
 
 
 # ── the queue threshold ──────────────────────────────────────────────────────
