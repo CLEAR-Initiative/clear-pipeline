@@ -89,7 +89,7 @@ SCHEMA = Schema(
 )
 
 
-@dg.asset(group_name="displacement_flows")
+@dg.asset(group_name="displacement_flows", deps=["iom_dtm_flash_alerts_displacement_flows_extracted"])
 def iom_dtm_flash_alerts_displacement_flows_silver() -> dg.MaterializeResult:
     """Displacement flows of every saved IOM DTM flash alert answer, rebuilt in full; no LLM call."""
     rows = [

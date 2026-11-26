@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 from datetime import date
@@ -5,8 +6,9 @@ from unittest.mock import patch
 
 import dagster as dg
 import pytest
+from botocore.exceptions import ClientError
 
-from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import _extract
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import _extract, extracted_flow_store
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver._extract import FlashAlert, ExtractedFlowError, check_extracted_flows
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.extracted_flow_store import ExtractedFlowList
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.silver import (
@@ -20,7 +22,12 @@ class _FakeS3:
     def __init__(self, objects: dict[str, dict | bytes]):
         self.objects = {k: v if isinstance(v, bytes) else json.dumps(v).encode() for k, v in objects.items()}
 
+    def put_object(self, Bucket, Key, Body, ContentType):
+        self.objects[Key] = Body
+
     def get_object(self, Bucket, Key):
+        if Key not in self.objects:
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
         return {"Body": io.BytesIO(self.objects[Key])}
 
     def get_paginator(self, _op):
@@ -102,6 +109,47 @@ def _flows(*overrides: dict) -> ExtractedFlowList:
     for f, o in zip(flows, overrides):
         f.update(o)
     return ExtractedFlowList.model_validate({"flows": flows})
+
+
+def _extract_al_fasher_14(s3: _FakeS3, model: str) -> None:
+    """Materialize the extract asset over Al Fasher 14, with an LLM `model` that answers `_flows()`."""
+    with (
+        patch("clear_pipeline.defs.signals.lake.s3_client", return_value=s3),
+        patch.object(settings, "s3_bucket", "b"),
+        patch.object(_extract, "make_llm_provider") as make_llm,
+    ):
+        make_llm.return_value.complete_structured.return_value = _flows()
+        make_llm.return_value.model = model
+        assert dg.materialize([_extract.iom_dtm_flash_alerts_displacement_flows_extracted]).success
+
+
+def _al_fasher_14_s3() -> _FakeS3:
+    doc = {**_silver(_AL_FASHER_14.external_id, "2026-04-30", _AL_FASHER_14.title), "description": _AL_FASHER_14.text}
+    return _FakeS3({f"silver/iom_dtm_flash_alerts/2026-04-30/{_AL_FASHER_14.external_id}.json": doc})
+
+
+def test_extracted_asset_saves_the_answer_of_each_flash_alert():
+    s3 = _al_fasher_14_s3()
+    _extract_al_fasher_14(s3, "m")
+    [saved] = extracted_flow_store.read_all(s3, "b")
+    assert (saved.external_id, saved.model, saved.flows) == (_AL_FASHER_14.external_id, "m", _flows().flows)
+
+
+def test_extracted_asset_keeps_the_answers_of_each_model():
+    s3 = _al_fasher_14_s3()
+    _extract_al_fasher_14(s3, "model-a")
+    _extract_al_fasher_14(s3, "model-b")
+    assert sorted(s.model for s in extracted_flow_store.read_all(s3, "b")) == ["model-a", "model-b"]
+
+
+def test_extracted_asset_names_its_folder_after_the_hash_of_the_manifest():
+    s3 = _al_fasher_14_s3()
+    _extract_al_fasher_14(s3, "m")
+    [key] = [k for k in s3.objects if k.endswith("/_logic_version.json")]
+    manifest = json.loads(s3.objects[key])
+    assert manifest.pop("created_at")
+    assert manifest["model"] == "m"
+    assert key.split("/")[-2] == hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()[:12]
 
 
 def test_check_extracted_flows_accepts_al_fasher_14_despite_nbsp_in_text():

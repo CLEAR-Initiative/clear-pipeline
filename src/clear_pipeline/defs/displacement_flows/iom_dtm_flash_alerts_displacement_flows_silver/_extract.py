@@ -3,11 +3,17 @@
 import re
 from dataclasses import dataclass
 
+import dagster as dg
+
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import extracted_flow_store
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.extracted_flow_store import (
     ExtractedFlowList,
+    SavedExtractedFlowList,
     stated_range,
 )
 from clear_pipeline.defs.signals import lake
+from clear_pipeline.providers.llm import make_llm_provider
+from clear_pipeline.signals.config import settings
 
 S3_PREFIX = "silver/iom_dtm_flash_alerts/"
 
@@ -70,3 +76,32 @@ def check_extracted_flows(alert: FlashAlert, extracted: ExtractedFlowList) -> No
             raise ExtractedFlowError(f"flow {pos}: malformed date {e}") from None
         if start and end and start[0] > end[1]:
             raise ExtractedFlowError(f"flow {pos}: start {f.start} is after end {f.end}")
+
+
+_SYSTEM = (
+    "You read one IOM DTM flash alert and list every displacement flow it states, in the order stated,"
+    " following the field descriptions. Return an empty list when it states none."
+)
+
+@dg.asset(group_name="displacement_flows")
+def iom_dtm_flash_alerts_displacement_flows_extracted() -> dg.MaterializeResult:
+    """The LLM's checked answer for every IOM DTM flash alert, saved under the current logic version."""
+    s3 = lake.s3_client()
+    llm = make_llm_provider("extraction")
+    alerts = load_flash_alerts(s3, settings.s3_bucket)
+    versions = set()
+    for alert in alerts:
+        extracted = llm.complete_structured(
+            system=_SYSTEM, user=f"{alert.title}\n\n{alert.text}", schema=ExtractedFlowList, max_tokens=4096,
+        )
+        check_extracted_flows(alert, extracted)
+        saved = SavedExtractedFlowList(
+            external_id=alert.external_id, signal_id=alert.signal_id, published_at=alert.published_at,
+            model=llm.model, flows=extracted.flows,
+        )
+        # The model is read after the call: a fallback provider may have answered with another one.
+        logic = {"model": llm.model, "system_prompt": _SYSTEM, "answer_schema": ExtractedFlowList.model_json_schema()}
+        version = extracted_flow_store.write_metadata(s3, settings.s3_bucket, logic)
+        extracted_flow_store.save(s3, settings.s3_bucket, version, saved)
+        versions.add(version)
+    return dg.MaterializeResult(metadata={"flash_alerts": len(alerts), "logic_versions": ", ".join(sorted(versions))})

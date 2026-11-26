@@ -1,6 +1,8 @@
 import calendar
+import hashlib
+import json
 import re
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -8,6 +10,7 @@ from pydantic import BaseModel, Field
 from clear_pipeline.defs.signals import lake
 
 S3_PREFIX = "extracted/iom_dtm_flash_alerts_displacement_flows/"
+_MANIFEST = "_logic_version.json"
 _DATE = re.compile(r"(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?")
 
 
@@ -57,7 +60,21 @@ class SavedExtractedFlowList(ExtractedFlowList):
     model: str
 
 
+def write_metadata(s3, bucket: str, logic: dict) -> str:
+    """Write the manifest of the folder named by the hash of `logic` (model, prompt, schema),
+    with when it was first used, unless it exists; return the folder name."""
+    version = hashlib.sha256(json.dumps(logic, sort_keys=True).encode()).hexdigest()[:12]
+    key = f"{S3_PREFIX}{version}/{_MANIFEST}"
+    if lake.read_json(s3, bucket, key) is None:
+        lake.write_json(s3, bucket, key, {**logic, "created_at": datetime.now(UTC).isoformat()})
+    return version
+
+
+def save(s3, bucket: str, logic_version: str, saved: SavedExtractedFlowList) -> None:
+    lake.write_json(s3, bucket, f"{S3_PREFIX}{logic_version}/{saved.external_id}.json", saved.model_dump())
+
+
 def read_all(s3, bucket: str) -> list[SavedExtractedFlowList]:
     """Every saved file, of every logic version."""
-    keys = [k for k in lake.list_keys(s3, bucket, S3_PREFIX) if k.endswith(".json")]
+    keys = [k for k in lake.list_keys(s3, bucket, S3_PREFIX) if k.endswith(".json") and not k.endswith(_MANIFEST)]
     return [SavedExtractedFlowList.model_validate(lake.read_json(s3, bucket, k)) for k in keys]
