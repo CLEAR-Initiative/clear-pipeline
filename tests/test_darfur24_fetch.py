@@ -74,7 +74,7 @@ def test_a_429_logs_a_warning_not_an_error(redis, monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         assert darfur24._fetch_feed(URL) is None
     assert [r.levelno for r in caplog.records] == [logging.WARNING]
-    assert darfur24._FAILING_SINCE_KEY in redis.data
+    assert darfur24._failing_since_key(URL) in redis.data
 
 
 def test_a_timeout_logs_a_warning_not_an_error(redis, monkeypatch, caplog):
@@ -89,12 +89,12 @@ def test_a_404_is_an_error_at_once(redis, monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         assert darfur24._fetch_feed(URL) is None
     assert [r.levelno for r in caplog.records] == [logging.ERROR]
-    assert darfur24._FAILING_SINCE_KEY not in redis.data
+    assert darfur24._failing_since_key(URL) not in redis.data
 
 
 def test_one_stale_error_per_outage_and_a_good_fetch_resets_it(redis, monkeypatch, caplog):
     long_ago = datetime.now(UTC) - timedelta(hours=settings.darfur24_stale_alert_hours + 1)
-    redis.data[darfur24._FAILING_SINCE_KEY] = long_ago.isoformat()
+    redis.data[darfur24._failing_since_key(URL)] = long_ago.isoformat()
     _respond(monkeypatch, status=429)
     with caplog.at_level(logging.WARNING):
         darfur24._fetch_feed(URL)
@@ -105,14 +105,14 @@ def test_one_stale_error_per_outage_and_a_good_fetch_resets_it(redis, monkeypatc
 
     _respond(monkeypatch)
     assert darfur24._fetch_feed(URL) == "<rss/>"
-    assert darfur24._FAILING_SINCE_KEY not in redis.data
-    assert darfur24._STALE_ALERTED_KEY not in redis.data
+    assert darfur24._failing_since_key(URL) not in redis.data
+    assert darfur24._stale_alerted_key(URL) not in redis.data
 
 
 def test_retry_after_stops_the_next_fetch(redis, monkeypatch):
     _respond(monkeypatch, status=429, headers={"Retry-After": "900"})
     darfur24._fetch_feed(URL)
-    assert redis.data[f"ttl:{darfur24._BACKOFF_KEY}"] == 900
+    assert redis.data["ttl:" + darfur24._backoff_key(URL)] == 900
 
     calls = _respond(monkeypatch)
     assert darfur24._fetch_feed(URL) is None
@@ -122,4 +122,39 @@ def test_retry_after_stops_the_next_fetch(redis, monkeypatch):
 def test_retry_after_is_capped(redis, monkeypatch):
     _respond(monkeypatch, status=429, headers={"Retry-After": "999999"})
     darfur24._fetch_feed(URL)
-    assert redis.data[f"ttl:{darfur24._BACKOFF_KEY}"] == darfur24._MAX_BACKOFF_SECONDS
+    assert redis.data["ttl:" + darfur24._backoff_key(URL)] == darfur24._MAX_BACKOFF_SECONDS
+
+
+def _long_ago():
+    return (datetime.now(UTC) - timedelta(hours=settings.darfur24_stale_alert_hours + 1)).isoformat()
+
+
+def test_the_stale_error_fires_while_waiting_for_retry_after(redis, monkeypatch, caplog):
+    redis.data[darfur24._failing_since_key(URL)] = _long_ago()
+    redis.data[darfur24._backoff_key(URL)] = "1"
+    calls = _respond(monkeypatch)
+    with caplog.at_level(logging.WARNING):
+        assert darfur24._fetch_feed(URL) is None
+        assert darfur24._fetch_feed(URL) is None
+    assert calls == []
+    assert [r.levelno for r in caplog.records] == [logging.ERROR]
+
+
+def test_a_healthy_feed_does_not_hide_a_broken_one(redis, monkeypatch, caplog):
+    other = "https://darfur24.com/feed/"
+    redis.data[darfur24._failing_since_key(other)] = _long_ago()
+    _respond(monkeypatch)
+    assert darfur24._fetch_feed(URL) == "<rss/>"
+    _respond(monkeypatch, status=500)
+    with caplog.at_level(logging.ERROR):
+        assert darfur24._fetch_feed(other) is None
+    assert any("feed is stale" in r.getMessage() for r in caplog.records)
+
+
+def test_an_empty_200_does_not_reset_the_outage(redis, monkeypatch, caplog):
+    redis.data[darfur24._failing_since_key(URL)] = _long_ago()
+    _respond(monkeypatch, text="  ")
+    with caplog.at_level(logging.ERROR):
+        assert darfur24._fetch_feed(URL) is None
+    assert darfur24._failing_since_key(URL) in redis.data
+    assert any("feed is stale" in r.getMessage() for r in caplog.records)
