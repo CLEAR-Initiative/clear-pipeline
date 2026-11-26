@@ -151,6 +151,13 @@ def test_extracted_asset_skips_a_flash_alert_with_a_valid_answer_under_the_prima
     assert _extract_al_fasher_14(s3, "m") == 0
 
 
+def test_extracted_asset_asks_again_for_every_flash_alert_when_the_prompt_changes():
+    s3 = _al_fasher_14_s3()
+    _extract_al_fasher_14(s3, "m")
+    with patch.object(extracted_flow_store, "SYSTEM", "another prompt"):
+        assert _extract_al_fasher_14(s3, "m") == 1
+
+
 def test_extracted_asset_asks_again_for_a_quarantined_flash_alert():
     s3 = _al_fasher_14_s3()
     _extract_al_fasher_14(s3, "m", answer=_flows({"figure": 138195}))
