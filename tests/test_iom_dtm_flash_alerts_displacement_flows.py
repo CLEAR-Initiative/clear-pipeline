@@ -116,16 +116,21 @@ def _flows(*overrides: dict) -> ExtractedFlowList:
     return ExtractedFlowList.model_validate({"flows": flows})
 
 
-def _extract_al_fasher_14(s3: _FakeS3, model: str, answer: ExtractedFlowList | None = None) -> None:
-    """Materialize the extract asset over Al Fasher 14, with an LLM `model` that answers `answer`, else `_flows()`."""
+def _extract_al_fasher_14(
+    s3: _FakeS3, model: str, answer: ExtractedFlowList | None = None, primary: str | None = None
+) -> int:
+    """Materialize the extract asset over Al Fasher 14, with an LLM `model` that answers `answer`, else `_flows()`,
+    and `primary` (default `model`) as the primary model; return how many times the LLM was called."""
     with (
         patch("clear_pipeline.defs.signals.lake.s3_client", return_value=s3),
         patch.object(settings, "s3_bucket", "b"),
         patch.object(_extract, "make_llm_provider") as make_llm,
+        patch.dict(os.environ, {"LLM_EXTRACTION_MODEL": primary or model}),
     ):
         make_llm.return_value.complete_structured.return_value = answer or _flows()
         make_llm.return_value.model = model
         assert dg.materialize([_extract.iom_dtm_flash_alerts_displacement_flows_extracted]).success
+        return make_llm.return_value.complete_structured.call_count
 
 
 def _al_fasher_14_s3() -> _FakeS3:
@@ -138,6 +143,24 @@ def test_extracted_asset_saves_the_answer_of_each_flash_alert():
     _extract_al_fasher_14(s3, "m")
     [(saved, _)] = extracted_flow_store.read_all(s3, "b", "m")
     assert (saved.external_id, saved.model, saved.flows) == (_AL_FASHER_14.external_id, "m", _flows().flows)
+
+
+def test_extracted_asset_skips_a_flash_alert_with_a_valid_answer_under_the_primary_model():
+    s3 = _al_fasher_14_s3()
+    _extract_al_fasher_14(s3, "m")
+    assert _extract_al_fasher_14(s3, "m") == 0
+
+
+def test_extracted_asset_asks_again_for_a_quarantined_flash_alert():
+    s3 = _al_fasher_14_s3()
+    _extract_al_fasher_14(s3, "m", answer=_flows({"figure": 138195}))
+    assert _extract_al_fasher_14(s3, "m") == 1
+
+
+def test_extracted_asset_asks_again_for_a_flash_alert_answered_only_by_a_fallback_model():
+    s3 = _al_fasher_14_s3()
+    _extract_al_fasher_14(s3, "fallback", primary="primary")
+    assert _extract_al_fasher_14(s3, "primary") == 1
 
 
 def test_extracted_asset_keeps_the_answers_of_each_model():

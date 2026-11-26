@@ -12,7 +12,7 @@ from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_fl
     stated_range,
 )
 from clear_pipeline.defs.signals import lake
-from clear_pipeline.providers.llm import make_llm_provider
+from clear_pipeline.providers.llm import get_llm_environment_variable, make_llm_provider
 from clear_pipeline.providers.observability import capture_message
 from clear_pipeline.signals.config import settings
 
@@ -85,9 +85,11 @@ def iom_dtm_flash_alerts_displacement_flows_extracted(context: dg.AssetExecution
     s3 = lake.s3_client()
     llm = make_llm_provider("extraction")
     alerts = load_flash_alerts(s3, settings.s3_bucket)
+    primary = get_llm_environment_variable("extraction", "MODEL", required=True)
+    valid_ids = extracted_flow_store.get_valid_extracted_ids(s3, settings.s3_bucket, primary)
     versions = set()
     quarantined: list[str] = []
-    for alert in alerts:
+    for alert in [a for a in alerts if a.external_id not in valid_ids]:
         extracted = llm.complete_structured(
             system=extracted_flow_store.SYSTEM, user=f"{alert.title}\n\n{alert.text}", schema=ExtractedFlowList,
             max_tokens=4096,

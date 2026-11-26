@@ -92,6 +92,16 @@ def quarantine(s3, bucket: str, saved: SavedExtractedFlowList, reason: str) -> N
     lake.write_json(s3, bucket, key, {**saved.model_dump(), "reason": reason})
 
 
+def get_valid_extracted_ids(s3, bucket: str, primary_model: str) -> set[str]:
+    """Ids of the flash alerts with a valid answer under `primary_model`'s current logic version."""
+    prefix = f"{S3_PREFIX}{_logic_version(primary_model)}/"
+    return {
+        k.removeprefix(prefix).removesuffix(".json")
+        for k in lake.list_keys(s3, bucket, prefix)
+        if k.endswith(".json") and not k.endswith(_MANIFEST)
+    }
+
+
 def read_all(s3, bucket: str, primary_model: str) -> list[tuple[SavedExtractedFlowList, bool]]:
     """Every saved file of every logic version, each with whether it is in `primary_model`'s current one."""
     latest = _logic_version(primary_model)
