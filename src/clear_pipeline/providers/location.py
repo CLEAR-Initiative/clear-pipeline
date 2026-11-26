@@ -1232,22 +1232,6 @@ class PlacedBy(str, Enum):
 
 
 @dataclass(frozen=True)
-class Constraint:
-    """How a geocoded candidate point is validated before it is promoted. One
-    subclass today (`WithinArea`); the coord-anchored check is a later ticket."""
-
-
-@dataclass(frozen=True)
-class WithinArea(Constraint):
-    """The point must fall strictly inside ``area_id`` (the admin area the model
-    matched). Village names repeat across the country, so a hit outside the
-    matched area is the wrong place. Records geocode misses and tries the post's
-    Arabic spelling, as the text locator does."""
-
-    area_id: str
-
-
-@dataclass(frozen=True)
 class PlannedLandmark:
     """An L4 point the locator WOULD create, returned as data when the caller
     asked for a plan instead of a write (replaces the backfill's monkeypatch of
@@ -1312,34 +1296,35 @@ def resolve_and_promote(
     name: str,
     *,
     country_code: str,
-    constraint: Constraint,
+    area_id: str,
     text: str = "",
     arabic_names: dict[str, str | None] | None = None,
     plan: bool = False,
 ) -> PlacedPoint:
-    """Geocode ``name`` under ``constraint`` and promote it to an L4 point.
+    """Geocode ``name`` inside ``area_id`` and promote it to an L4 point (C-1636).
 
-    The text locator's one geocode-and-promote step (C-1636). A
-    place-alias hit is returned as the CLEAR location it already is (no second
-    landmark); a geocoded point is promoted via ``find_or_create_landmark_l4``;
-    a name that is an area's own name, or that no tier can place inside the
-    constraint, yields no point. Best-effort: any failure returns
-    ``PlacedPoint(None, NONE)`` — except an LLM outage, which propagates so the
-    caller can defer rather than save an area it would never retry.
+    ``area_id`` is the admin area the model matched: village names repeat across
+    the country, so a candidate point is kept only when it falls strictly inside
+    that area, and a hit outside it is recorded as a geocode miss. A place-alias
+    hit is returned as the CLEAR location it already is (no second landmark); a
+    geocoded point is promoted via ``find_or_create_landmark_l4``; a name that is
+    an area's own name, or that no tier can place inside the area, yields no
+    point. Best-effort: any failure returns ``PlacedPoint(None, NONE)`` — except
+    an LLM outage, which propagates so the caller can defer rather than save an
+    area it would never retry.
     """
-    within = constraint if isinstance(constraint, WithinArea) else None
     try:
         from shapely.geometry import Point
 
-        area = _area_shape(within.area_id) if within is not None else None
-        if within is not None and area is None:
-            logger.info("[locate] area %s has no geometry — can't confirm %r", within.area_id, name)
+        area = _area_shape(area_id)
+        if area is None:
+            logger.info("[locate] area %s has no geometry — can't confirm %r", area_id, name)
             return PlacedPoint(None, PlacedBy.NONE)
 
         # The post's Arabic spelling costs a model call, so it is asked only
         # once an area is matched to confirm the name against.
         arabic_name: str | None = None
-        if within is not None and arabic_lookup_applies(name):
+        if arabic_lookup_applies(name):
             if arabic_names is not None and name in arabic_names:
                 arabic_name = arabic_names[name]
             else:
@@ -1347,35 +1332,34 @@ def resolve_and_promote(
                 if arabic_names is not None:
                     arabic_names[name] = arabic_name
 
-        accept = (lambda lat, lng: area.contains(Point(lng, lat))) if area is not None else None
         trace = GeocodeTrace()
         geo = geocode_place_name(
             name,
             expected_country_codes={country_code.lower()},
-            accept=accept,
+            accept=lambda lat, lng: area.contains(Point(lng, lat)),
             arabic_name=arabic_name,
-            within_location_id=within.area_id if within is not None else None,
+            within_location_id=area_id,
             trace=trace,
         )
         if geo is None:
-            reason = _coord_miss_reason(name, arabic_name, country_code, trace) if within is not None else None
-            miss = GeocodeMiss(name, arabic_name, country_code.upper(), within.area_id, reason) if reason else None
+            reason = _coord_miss_reason(name, arabic_name, country_code, trace)
+            miss = GeocodeMiss(name, arabic_name, country_code.upper(), area_id, reason) if reason else None
+            logger.info("[locate] %r: no match inside area %s (%s)", name, area_id, reason or "no miss")
             return PlacedPoint(None, PlacedBy.NONE, miss)
 
         if geo.location_id:
             # A place alias: a person already mapped this spelling to a CLEAR
-            # location, and its point passed the constraint. Use it as it is;
+            # location, and its point passed the area check. Use it as it is;
             # promoting the point would create a second landmark beside it.
-            return PlacedPoint(
-                geo.location_id, PlacedBy.ALIAS,
-                area_id=within.area_id if within is not None else None,
-            )
+            logger.info("[locate] %r → alias location %s inside area %s", name, geo.location_id, area_id)
+            return PlacedPoint(geo.location_id, PlacedBy.ALIAS, area_id=area_id)
 
-        if within is not None and _may_share_an_areas_name(geo) and gazetteer_names_area(
+        if _may_share_an_areas_name(geo) and gazetteer_names_area(
             name, country_code, arabic_name=arabic_name
         ):
             # The name is an area's own, and the match inside the area only
             # shares that name — not a point, and not a miss.
+            logger.info("[locate] %r names an area, not a point inside area %s", name, area_id)
             return PlacedPoint(None, PlacedBy.NONE)
 
         if plan:
@@ -1383,26 +1367,25 @@ def resolve_and_promote(
             # return WHERE it would land so the caller can decide, and a
             # placeholder id so the resolution flow proceeds as if placed.
             planned = PlannedLandmark(
-                name=name, lat=geo.lat, lng=geo.lng, kind=geo.kind,
-                area_id=within.area_id if within is not None else None,
+                name=name, lat=geo.lat, lng=geo.lng, kind=geo.kind, area_id=area_id,
             )
             return PlacedPoint(
                 f"{PLANNED_POINT_PREFIX}{uuid.uuid4().hex}", PlacedBy.POINT,
-                area_id=planned.area_id, planned_landmark=planned,
+                area_id=area_id, planned_landmark=planned,
             )
 
         promo = find_or_create_landmark_l4(name=name, lat=geo.lat, lng=geo.lng, kind=geo.kind)
         if promo.get("abortedReason") or not promo.get("locationId"):
             # A point was found inside the area, but it gave no location.
-            miss = (
-                GeocodeMiss(name, arabic_name, country_code.upper(), within.area_id, "NO_MATCH")
-                if within is not None else None
+            return PlacedPoint(
+                None, PlacedBy.NONE,
+                GeocodeMiss(name, arabic_name, country_code.upper(), area_id, "NO_MATCH"),
             )
-            return PlacedPoint(None, PlacedBy.NONE, miss)
-        return PlacedPoint(
-            promo["locationId"], PlacedBy.POINT,
-            area_id=within.area_id if within is not None else None,
+        logger.info(
+            "[locate] %r → L4 point %s inside area %s (reused=%s)",
+            name, promo["locationId"], area_id, bool(promo.get("reused")),
         )
+        return PlacedPoint(promo["locationId"], PlacedBy.POINT, area_id=area_id)
     except LLMUnavailableError:
         raise
     except Exception as exc:  # noqa: BLE001 — geocoding is an enrichment, never a failure
@@ -1426,6 +1409,6 @@ def _geocode_within(
     the :class:`Placement` it returns. See ``resolve_and_promote`` for the tiers
     (area-containment, place-alias reuse, the area-name guard, miss reasons)."""
     return resolve_and_promote(
-        place_name, country_code=country_code, constraint=WithinArea(area_id),
+        place_name, country_code=country_code, area_id=area_id,
         text=text, arabic_names=arabic_names, plan=plan,
     )

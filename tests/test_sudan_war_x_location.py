@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from clear_pipeline.backfill import place_names
 from clear_pipeline.defs.signals import stages
 from clear_pipeline.defs.signals.connectors import (
     LocatingSource,
@@ -2081,6 +2082,31 @@ def test_an_exact_match_in_another_state_places_the_signal():
     assert m["promote"].call_args.kwargs["lat"] == 14.4
     # A name placed by the rule is not a miss.
     assert misses == []
+
+
+def test_an_exact_match_elsewhere_carries_its_district_into_the_backfill_move():
+    # End to end through the REAL `_exact_match_elsewhere` (unpatched): the post's
+    # own spelling (Wad Madani) is an exact gazetteer match in Gezira, a state the
+    # model did not pick. The placement must carry THAT match's containing district
+    # — found while matching, not by a second reverse-geocode — so the backfill can
+    # position the move: a move from the country, but `differs` from the model's own
+    # state (White Nile), where the point does not sit. This is the gap behind
+    # C-1636's fix; `decide()` must see a real area_id, not a hand-built one.
+    index = place_names.LocationIndex(ELSEWHERE_LOCATIONS)
+    patcher, _ = _llm_with_places([], location_type="general",
+                                  location_id="sd-wn", place_name="Wad Madani")
+    with _elsewhere(WAD_MADANI, arabic="ود مدني"), patcher:
+        placement = location.locate_in_country(
+            MADANI_POST, MADANI_POST, "Sudan", country_code="sd", plan=True)
+
+    assert placement.placed_by is location.PlacedBy.POINT
+    assert placement.area_id == "sd-gz-medani"  # the match's district, not a reverse-geocode
+
+    def at(loc):
+        return {"id": loc["id"], "name": loc["name"], "level": loc["level"], "ancestorIds": []}
+
+    assert place_names.decide(at(SUDAN), placement, index)[0] == "move"
+    assert place_names.decide(at(WN_STATE), placement, index)[0] == "differs"
 
 
 def test_two_exact_matches_in_two_states_are_refused():
