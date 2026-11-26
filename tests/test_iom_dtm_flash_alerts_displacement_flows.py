@@ -8,11 +8,15 @@ import dagster as dg
 import pytest
 from botocore.exceptions import ClientError
 
-from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import _extract, extracted_flow_store
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import (
+    _extract,
+    extracted_flow_store,
+    silver,
+)
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver._extract import FlashAlert, ExtractedFlowError, check_extracted_flows
-from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.extracted_flow_store import ExtractedFlowList
-from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.silver import (
-    iom_dtm_flash_alerts_displacement_flows_silver,
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.extracted_flow_store import (
+    ExtractedFlowList,
+    SavedExtractedFlowList,
 )
 from clear_pipeline.defs.iceberg_catalog import catalog
 from clear_pipeline.signals.config import settings
@@ -131,7 +135,7 @@ def _al_fasher_14_s3() -> _FakeS3:
 def test_extracted_asset_saves_the_answer_of_each_flash_alert():
     s3 = _al_fasher_14_s3()
     _extract_al_fasher_14(s3, "m")
-    [saved] = extracted_flow_store.read_all(s3, "b")
+    [(saved, _)] = extracted_flow_store.read_all(s3, "b", "m")
     assert (saved.external_id, saved.model, saved.flows) == (_AL_FASHER_14.external_id, "m", _flows().flows)
 
 
@@ -139,7 +143,15 @@ def test_extracted_asset_keeps_the_answers_of_each_model():
     s3 = _al_fasher_14_s3()
     _extract_al_fasher_14(s3, "model-a")
     _extract_al_fasher_14(s3, "model-b")
-    assert sorted(s.model for s in extracted_flow_store.read_all(s3, "b")) == ["model-a", "model-b"]
+    assert sorted(s.model for s, _ in extracted_flow_store.read_all(s3, "b", "model-a")) == ["model-a", "model-b"]
+
+
+def test_extracted_answer_is_latest_only_under_the_primary_model():
+    s3 = _al_fasher_14_s3()
+    _extract_al_fasher_14(s3, "fallback")
+    _extract_al_fasher_14(s3, "primary")
+    got = sorted((s.model, latest) for s, latest in extracted_flow_store.read_all(s3, "b", "primary"))
+    assert got == [("fallback", False), ("primary", True)]
 
 
 def test_extracted_asset_names_its_folder_after_the_hash_of_the_manifest():
@@ -190,19 +202,27 @@ def test_check_extracted_flows_rejects_percentage_flow(override, reason):
         check_extracted_flows(_AL_FASHER_14, _flows({}, {}, override))
 
 
-def _silver_rows(tmp_path, external_id: str, extracted: ExtractedFlowList) -> list[dict]:
-    """Materialize the silver asset over one saved file and return the table's rows."""
-    saved = {"external_id": external_id, "signal_id": "sig", "published_at": "2026-04-30T00:00:00Z",
-             "model": "m", **extracted.model_dump()}
-    s3 = _FakeS3({f"extracted/iom_dtm_flash_alerts_displacement_flows/1/{external_id}.json": saved})
+def _silver_rows(tmp_path, external_id: str, extracted: ExtractedFlowList, primary: str = "m") -> list[dict]:
+    """Materialize the silver asset over one answer saved by model "m" and return the table's rows."""
+    s3 = _FakeS3({})
+    extracted_flow_store.save(s3, "b", SavedExtractedFlowList(
+        external_id=external_id, signal_id="sig", published_at="2026-04-30T00:00:00Z", model="m", flows=extracted.flows,
+    ))
     with (
         patch("clear_pipeline.defs.signals.lake.s3_client", return_value=s3),
         patch.object(settings, "s3_bucket", "b"),
         patch.object(settings, "iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
         patch.object(settings, "iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+        patch.object(silver, "make_llm_provider") as make_llm,
     ):
-        assert dg.materialize([iom_dtm_flash_alerts_displacement_flows_silver]).success
+        make_llm.return_value.model = primary
+        assert dg.materialize([silver.iom_dtm_flash_alerts_displacement_flows_silver]).success
         return catalog().load_table("silver.iom_dtm_flash_alerts_displacement_flows").scan().to_arrow().to_pylist()
+
+
+def test_silver_rows_are_latest_only_under_the_primary_model(tmp_path):
+    assert {r["is_latest"] for r in _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows())} == {True}
+    assert {r["is_latest"] for r in _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows(), "other")} == {False}
 
 
 def test_silver_table_holds_the_golden_rows_of_a_saved_answer(tmp_path):

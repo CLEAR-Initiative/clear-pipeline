@@ -78,11 +78,6 @@ def check_extracted_flows(alert: FlashAlert, extracted: ExtractedFlowList) -> No
             raise ExtractedFlowError(f"flow {pos}: start {f.start} is after end {f.end}")
 
 
-_SYSTEM = (
-    "You read one IOM DTM flash alert and list every displacement flow it states, in the order stated,"
-    " following the field descriptions. Return an empty list when it states none."
-)
-
 @dg.asset(group_name="displacement_flows")
 def iom_dtm_flash_alerts_displacement_flows_extracted() -> dg.MaterializeResult:
     """The LLM's checked answer for every IOM DTM flash alert, saved under the current logic version."""
@@ -92,16 +87,14 @@ def iom_dtm_flash_alerts_displacement_flows_extracted() -> dg.MaterializeResult:
     versions = set()
     for alert in alerts:
         extracted = llm.complete_structured(
-            system=_SYSTEM, user=f"{alert.title}\n\n{alert.text}", schema=ExtractedFlowList, max_tokens=4096,
+            system=extracted_flow_store.SYSTEM, user=f"{alert.title}\n\n{alert.text}", schema=ExtractedFlowList,
+            max_tokens=4096,
         )
         check_extracted_flows(alert, extracted)
+        # The model is read after the call: a fallback provider may have answered with another one.
         saved = SavedExtractedFlowList(
             external_id=alert.external_id, signal_id=alert.signal_id, published_at=alert.published_at,
             model=llm.model, flows=extracted.flows,
         )
-        # The model is read after the call: a fallback provider may have answered with another one.
-        logic = {"model": llm.model, "system_prompt": _SYSTEM, "answer_schema": ExtractedFlowList.model_json_schema()}
-        version = extracted_flow_store.write_metadata(s3, settings.s3_bucket, logic)
-        extracted_flow_store.save(s3, settings.s3_bucket, version, saved)
-        versions.add(version)
+        versions.add(extracted_flow_store.save(s3, settings.s3_bucket, saved))
     return dg.MaterializeResult(metadata={"flash_alerts": len(alerts), "logic_versions": ", ".join(sorted(versions))})

@@ -60,21 +60,36 @@ class SavedExtractedFlowList(ExtractedFlowList):
     model: str
 
 
-def write_metadata(s3, bucket: str, logic: dict) -> str:
-    """Write the manifest of the folder named by the hash of `logic` (model, prompt, schema),
-    with when it was first used, unless it exists; return the folder name."""
-    version = hashlib.sha256(json.dumps(logic, sort_keys=True).encode()).hexdigest()[:12]
-    key = f"{S3_PREFIX}{version}/{_MANIFEST}"
-    if lake.read_json(s3, bucket, key) is None:
-        lake.write_json(s3, bucket, key, {**logic, "created_at": datetime.now(UTC).isoformat()})
+SYSTEM = (
+    "You read one IOM DTM flash alert and list every displacement flow it states, in the order stated,"
+    " following the field descriptions. Return an empty list when it states none."
+)
+
+
+def _logic(model: str) -> dict:
+    return {"model": model, "system_prompt": SYSTEM, "answer_schema": ExtractedFlowList.model_json_schema()}
+
+
+def _logic_version(model: str) -> str:
+    return hashlib.sha256(json.dumps(_logic(model), sort_keys=True).encode()).hexdigest()[:12]
+
+
+def save(s3, bucket: str, saved: SavedExtractedFlowList) -> str:
+    """Write `saved` in the folder of its model's logic version, with that folder's manifest
+    if missing; return the folder name."""
+    version = _logic_version(saved.model)
+    manifest = f"{S3_PREFIX}{version}/{_MANIFEST}"
+    if lake.read_json(s3, bucket, manifest) is None:
+        lake.write_json(s3, bucket, manifest, {**_logic(saved.model), "created_at": datetime.now(UTC).isoformat()})
+    lake.write_json(s3, bucket, f"{S3_PREFIX}{version}/{saved.external_id}.json", saved.model_dump())
     return version
 
 
-def save(s3, bucket: str, logic_version: str, saved: SavedExtractedFlowList) -> None:
-    lake.write_json(s3, bucket, f"{S3_PREFIX}{logic_version}/{saved.external_id}.json", saved.model_dump())
-
-
-def read_all(s3, bucket: str) -> list[SavedExtractedFlowList]:
-    """Every saved file, of every logic version."""
+def read_all(s3, bucket: str, primary_model: str) -> list[tuple[SavedExtractedFlowList, bool]]:
+    """Every saved file of every logic version, each with whether it is in `primary_model`'s current one."""
+    latest = _logic_version(primary_model)
     keys = [k for k in lake.list_keys(s3, bucket, S3_PREFIX) if k.endswith(".json") and not k.endswith(_MANIFEST)]
-    return [SavedExtractedFlowList.model_validate(lake.read_json(s3, bucket, k)) for k in keys]
+    return [
+        (SavedExtractedFlowList.model_validate(lake.read_json(s3, bucket, k)), k.split("/")[-2] == latest)
+        for k in keys
+    ]
