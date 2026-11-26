@@ -1,11 +1,12 @@
 """Location resolution: extract and resolve locations from signal text using Claude."""
 
+from __future__ import annotations
+
 import logging
 import re
-from collections.abc import Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
+import uuid
 from dataclasses import dataclass
+from enum import Enum
 
 from pydantic import BaseModel
 
@@ -30,6 +31,7 @@ from clear_pipeline.providers.geoparser import (
     gazetteer_names_town,
     geocode_place_name,
     latin_name_key,
+    location_ids_from_coords,
 )
 
 logger = logging.getLogger(__name__)
@@ -48,30 +50,6 @@ class GeocodeMiss:
     #: "NO_MATCH": no candidate. "OUTSIDE_AREA": a candidate exists, but it
     #: lies outside the area.
     reason: str
-
-
-# The open collector of the current call, or None. The locator knows nothing
-# about signals: a caller that owns a signal id (the drain) opens a collector
-# around `locate` and records what it finds. With no collector (a dry run, an
-# evaluation, a test) a miss is only logged, as before.
-_geocode_misses: ContextVar[list[GeocodeMiss] | None] = ContextVar("geocode_misses", default=None)
-
-
-@contextmanager
-def collect_geocode_misses() -> Iterator[list[GeocodeMiss]]:
-    """Collect the geocode misses of the locate calls made inside the block."""
-    misses: list[GeocodeMiss] = []
-    token = _geocode_misses.set(misses)
-    try:
-        yield misses
-    finally:
-        _geocode_misses.reset(token)
-
-
-def _note_miss(name: str, name_ar: str | None, country_code: str, area_id: str, reason: str) -> None:
-    misses = _geocode_misses.get()
-    if misses is not None:
-        misses.append(GeocodeMiss(name, name_ar, country_code.upper(), area_id, reason))
 
 
 class _LocationResolution(BaseModel):
@@ -371,11 +349,13 @@ def locate_in_country(
     country: str,
     *,
     country_code: str | None = None,
-) -> str | None:
-    """Best location id for a signal from a single-country source: the most
-    specific admin area (state/district) Claude can match in ``country`` from
-    the text, else the country's own level-0 row. None only when ``country``
-    isn't a known level-0 location.
+    plan: bool = False,
+) -> Placement:
+    """Resolve a signal from a single-country source to a :class:`Placement`:
+    the most specific admin area (state/district) Claude can match in
+    ``country`` from the text, else the country's own level-0 row. The
+    placement's ``location_id`` is None only when ``country`` isn't a known
+    level-0 location.
 
     Works on non-English text (the Arabic X posts of ``sudan-war-x``), which
     the regex geoparser can't read. A displacement signal is pinned to its
@@ -393,10 +373,14 @@ def locate_in_country(
     tried, not only the one the answer is based on: that one first, then the
     others (`named_places`, a separate model call, made only when the first
     gives no point). The first name that geocodes inside the state places the
-    signal. Each name that does not is a geocode miss (see
-    `collect_geocode_misses`). Elsewhere only the answer's own name is tried:
-    with no area matched there is no area to check a name against (see
+    signal. Each name that does not is a geocode miss, carried on the returned
+    ``Placement.misses``. Elsewhere only the answer's own name is tried: with
+    no area matched there is no area to check a name against (see
     `_tries_other_names`).
+
+    ``plan=True`` (the place-name backfill) resolves WITHOUT writing: a point
+    it would promote comes back as ``Placement.planned_landmark`` under a
+    placeholder id, so the caller decides whether to persist it.
     """
     try:
         resolved = resolve_signal_location(title, description, None, country=country)
@@ -411,6 +395,17 @@ def locate_in_country(
     place_name = resolved.get("place_name")
     text = description or title or ""
     arabic_names: dict[str, str | None] = {}
+    misses: list[GeocodeMiss] = []
+    names_tried: list[str] = []
+
+    def result(location_id, placed_by, *, area=None, resolved_name=None, planned=None) -> Placement:
+        return Placement(
+            location_id=location_id, placed_by=placed_by, area_id=area,
+            names_in_text=tuple(names_tried) or ((place_name,) if place_name else ()),
+            selected_name=place_name, resolved_name=resolved_name,
+            misses=tuple(misses), planned_landmark=planned,
+        )
+
     district = _scoped_location(matched_id, country, level=2)
     unconfirmed_district: dict | None = None
     if district is not None:
@@ -418,13 +413,18 @@ def locate_in_country(
         # Grouping keys on the district, so a guessed one splits an incident.
         # Keep it only when code confirms it.
         confirmed = _confirm_district(
-            district, place_name, country, country_code, text=text, arabic_names=arabic_names
+            district, place_name, country, country_code,
+            text=text, arabic_names=arabic_names, misses=misses, plan=plan,
         )
-        if confirmed:
-            return confirmed
+        if confirmed is not None:
+            return result(
+                confirmed.location_id, confirmed.placed_by,
+                area=confirmed.area_id or district["id"], resolved_name=place_name,
+                planned=confirmed.planned_landmark,
+            )
         state_id = (district.get("parent") or {}).get("id")
         if not state_id:
-            return matched_id
+            return result(matched_id, PlacedBy.AREA_CHOSEN, area=matched_id)
         logger.info(
             "[locate] district %r is not confirmed by place %r: falling back to its state",
             district.get("name"), place_name,
@@ -455,11 +455,17 @@ def locate_in_country(
             place_name, title, description, country, others=other_names, country_code=country_code
         ):
             own_name_tried = own_name_tried or name == place_name
-            point_id = _geocode_within(
-                name, area_id, country_code, text=text, arabic_names=arabic_names
+            names_tried.append(name)
+            placed = _geocode_within(
+                name, area_id, country_code, text=text, arabic_names=arabic_names, plan=plan,
             )
-            if point_id:
-                return point_id
+            if placed.miss is not None:
+                misses.append(placed.miss)
+            if placed.location_id:
+                return result(
+                    placed.location_id, placed.placed_by, area=placed.area_id,
+                    resolved_name=name, planned=placed.planned_landmark,
+                )
         # No place of the post gave a point inside the state. A district the
         # model chose is still kept when the post itself names it: "محلية
         # الخوي" with a village the gazetteer does not hold is a post about
@@ -471,7 +477,9 @@ def locate_in_country(
             unconfirmed_district, whole_post, country, country_code, arabic_names
         ):
             logger.info("[locate] the post names district %r: keeping it", unconfirmed_district.get("name"))
-            return unconfirmed_district["id"]
+            return result(
+                unconfirmed_district["id"], PlacedBy.DISTRICT_KEPT, area=unconfirmed_district["id"],
+            )
         # No name of the post is inside the area. An exact match outside it is
         # accepted only for a state the model chose (never for the country),
         # and only for the place the answer is based on: the other names of a
@@ -483,12 +491,21 @@ def locate_in_country(
             # With no outline nothing was looked up inside the area either.
             and _area_has_geometry(area_id)
         ):
-            point_id = _place_elsewhere(
-                place_name, area_id, country, country_code, text=text, arabic_names=arabic_names
+            placed = _place_elsewhere(
+                place_name, area_id, country, country_code,
+                text=text, arabic_names=arabic_names, misses=misses, plan=plan,
             )
-            if point_id:
-                return point_id
-    return area_id
+            if placed is not None and placed.location_id:
+                return result(
+                    placed.location_id, placed.placed_by, area=placed.area_id,
+                    resolved_name=place_name, planned=placed.planned_landmark,
+                )
+    placed_by = (
+        PlacedBy.COUNTRY if area_id and area_id == country_id
+        else PlacedBy.AREA_CHOSEN if area_id
+        else PlacedBy.NONE
+    )
+    return result(area_id, placed_by, area=area_id)
 
 
 def _scoped_location(location_id: str | None, country: str, *, level: int) -> dict | None:
@@ -510,7 +527,9 @@ def _confirm_district(
     *,
     text: str,
     arabic_names: dict[str, str | None],
-) -> str | None:
+    misses: list[GeocodeMiss],
+    plan: bool = False,
+) -> PlacedPoint | None:
     """The location to store for a district the model chose, or None when
     nothing in code confirms the district.
 
@@ -533,23 +552,18 @@ def _confirm_district(
         return None
     own_name = latin_name_key(place_name) == latin_name_key(district.get("name") or "")
     if country_code and _names_a_place(place_name, country, country_code):
-        outer = _geocode_misses.get()
-        if outer is None:
-            point_id = _geocode_within(
-                place_name, district["id"], country_code, text=text, arabic_names=arabic_names
-            )
-        else:
-            # A miss inside a district that is then dropped is not a miss:
-            # the name is tried again inside the state, which records its own.
-            with collect_geocode_misses() as held:
-                point_id = _geocode_within(
-                    place_name, district["id"], country_code, text=text, arabic_names=arabic_names
-                )
-            if own_name and not point_id:
-                outer.extend(held)
-        if point_id:
-            return point_id
-    return district["id"] if own_name else None
+        placed = _geocode_within(
+            place_name, district["id"], country_code,
+            text=text, arabic_names=arabic_names, plan=plan,
+        )
+        if placed.location_id:
+            return placed
+        # A miss inside a district that is then dropped is not a miss: the name
+        # is tried again inside the state, which records its own. Keep this
+        # attempt's miss only when the district is kept (own_name, no point).
+        if own_name and placed.miss is not None:
+            misses.append(placed.miss)
+    return PlacedPoint(district["id"], PlacedBy.DISTRICT_KEPT) if own_name else None
 
 
 # Words in a district's name that say what kind of area it is, or which state
@@ -1000,6 +1014,21 @@ def _text_names_state(text: str, state: dict, region: tuple[str, list[dict]] | N
     return arabic_spelling(text, name) is not None
 
 
+def _point_admin2(lat: float, lng: float) -> str | None:
+    """The admin-2 (district) CLEAR location id that contains a point — the
+    admin-1 state as a fallback — via the shared reverse-geocode path. Gives a
+    point placed *outside* the matched area (``_place_elsewhere``) an area the
+    backfill's ``decide`` can test against the signal's current location.
+    Best-effort: None when the point resolves to nothing or the geocoder is
+    unavailable (the drain never reads it, so a null costs it nothing)."""
+    try:
+        ids = location_ids_from_coords(lat, lng)  # finest-first: admin-2, else admin-1
+    except Exception as exc:  # noqa: BLE001 — reverse geocode is best-effort
+        logger.warning("[locate] admin-2 of %s,%s unresolved: %s", lat, lng, exc)
+        return None
+    return ids[0] if ids else None
+
+
 def _place_elsewhere(
     place_name: str,
     area_id: str,
@@ -1008,12 +1037,15 @@ def _place_elsewhere(
     *,
     text: str = "",
     arabic_names: dict[str, str | None] | None = None,
-) -> str | None:
-    """The location for a place that no lookup found inside ``area_id``, when
+    misses: list[GeocodeMiss],
+    plan: bool = False,
+) -> PlacedPoint | None:
+    """The placement for a place that no lookup found inside ``area_id``, when
     the gazetteer holds a safe exact match for it elsewhere in the country
     (see `_exact_match_elsewhere`). None otherwise, and on any failure but an
-    LLM outage. The miss the area lookup recorded for the name is withdrawn:
-    a name placed by this rule is not a miss."""
+    LLM outage. The miss the area lookup recorded for the name is withdrawn
+    from ``misses``: a name placed by this rule is not a miss. The point's own
+    admin-2 is resolved into the placement so the backfill can position it."""
     try:
         if arabic_names is not None and place_name in arabic_names:
             arabic_name = arabic_names[place_name]
@@ -1025,19 +1057,30 @@ def _place_elsewhere(
         geo = _exact_match_elsewhere(place_name, arabic_name, area_id, country, country_code, text=text)
         if geo is None:
             return None
+        # The point's own admin-2 (not the originally-matched area) — so the
+        # backfill can test it against the signal's current location. Only the
+        # backfill (plan) reads `area_id`, so the drain skips the extra lookup.
+        point_area = _point_admin2(geo.lat, geo.lng) if plan else None
         if geo.location_id:
-            location_id = geo.location_id
+            placed = PlacedPoint(geo.location_id, PlacedBy.ALIAS, area_id=point_area)
+        elif plan:
+            planned = PlannedLandmark(
+                name=place_name, lat=geo.lat, lng=geo.lng, kind=geo.kind, area_id=point_area,
+            )
+            placed = PlacedPoint(
+                f"{PLANNED_POINT_PREFIX}{uuid.uuid4().hex}", PlacedBy.POINT,
+                area_id=point_area, planned_landmark=planned,
+            )
         else:
             promo = find_or_create_landmark_l4(name=place_name, lat=geo.lat, lng=geo.lng, kind=geo.kind)
             if promo.get("abortedReason") or not promo.get("locationId"):
                 return None
-            location_id = promo["locationId"]
+            placed = PlacedPoint(promo["locationId"], PlacedBy.POINT, area_id=point_area)
         logger.info("[locate] %r has no match inside area %s: placed at %s by an exact match "
-                    "elsewhere in %s (%r)", place_name, area_id, location_id, country, geo.display_name)
-        misses = _geocode_misses.get()
-        if misses is not None:
-            misses[:] = [m for m in misses if not (m.name == place_name and m.area_id == area_id)]
-        return location_id
+                    "elsewhere in %s (%r)", place_name, area_id, placed.location_id, country, geo.display_name)
+        # A name placed by this rule is not a miss: withdraw it.
+        misses[:] = [m for m in misses if not (m.name == place_name and m.area_id == area_id)]
+        return placed
     except LLMUnavailableError:
         raise
     except Exception as exc:  # noqa: BLE001 — an enrichment: the area stands
@@ -1170,6 +1213,213 @@ def _may_share_an_areas_name(geo: GeoparseResult) -> bool:
     return (geo.osm_class or "").lower() != "place"
 
 
+# ── Placement: the locator's answer (C-1636) ─────────────────────────────────
+# `locate_in_country` geocodes the place a post names and promotes it to an L4
+# point inside the admin area the model chose. `resolve_and_promote` is that one
+# geocode-and-promote step — place-alias reuse, the area-name guard, the L4
+# promote, the geocode miss — read into a `Placement`. (Folding the
+# coord-anchored `enrich_with_geoparser` into the same primitive is the natural
+# next ticket; it is left alone here so this stays scoped to the text locator
+# and clear of the parallel find_or_create_landmark_l4 work.)
+
+
+# A placeholder location id for a point the locator WOULD create but did not,
+# because the caller asked for a plan (``plan=True``) rather than a write. The
+# real point lives in the ``Placement.planned_landmark``; the id lets the
+# resolution flow carry on as if the point were placed.
+PLANNED_POINT_PREFIX = "planned-point:"
+
+
+class PlacedBy(str, Enum):
+    """How the locator arrived at a location."""
+
+    ALIAS = "alias"                  # a place-alias row (already a CLEAR location)
+    POINT = "point"                  # an L4 point promoted from a geocoded candidate
+    DISTRICT_KEPT = "district_kept"  # a model-named district confirmed from the text
+    AREA_CHOSEN = "area_chosen"      # the admin area the model matched; no point inside it
+    COUNTRY = "country"              # fell back to the country's L0 row
+    NONE = "none"                    # no location
+
+
+@dataclass(frozen=True)
+class Constraint:
+    """How a geocoded candidate point is validated before it is promoted. One
+    subclass today (`WithinArea`); the coord-anchored check is a later ticket."""
+
+
+@dataclass(frozen=True)
+class WithinArea(Constraint):
+    """The point must fall strictly inside ``area_id`` (the admin area the model
+    matched). Village names repeat across the country, so a hit outside the
+    matched area is the wrong place. Records geocode misses and tries the post's
+    Arabic spelling, as the text locator does."""
+
+    area_id: str
+
+
+@dataclass(frozen=True)
+class PlannedLandmark:
+    """An L4 point the locator WOULD create, returned as data when the caller
+    asked for a plan instead of a write (replaces the backfill's monkeypatch of
+    ``find_or_create_landmark_l4`` + the ``PLANNED_POINT_PREFIX`` sentinel)."""
+
+    name: str
+    lat: float
+    lng: float
+    kind: str
+    area_id: str | None = None
+
+
+@dataclass(frozen=True)
+class PlacedPoint:
+    """One name's resolution from ``resolve_and_promote``: the location (or
+    none), how it was placed, and the geocode miss to record (text path only).
+    The entry points assemble these into a :class:`Placement`."""
+
+    location_id: str | None
+    placed_by: PlacedBy
+    miss: GeocodeMiss | None = None
+    area_id: str | None = None       # the admin area the point sits in (for decide())
+    planned_landmark: PlannedLandmark | None = None
+
+
+@dataclass(frozen=True)
+class Placement:
+    """One answer from the locator: where a signal was placed, how, which names
+    the text offered vs. which one landed, and what the geocoder met. Replaces
+    the bare ``location_id`` return plus the ``_geocode_misses`` ContextVar and
+    the ``GeocodeTrace`` side channel (C-1636)."""
+
+    location_id: str | None
+    placed_by: PlacedBy
+    area_id: str | None = None
+    names_in_text: tuple[str, ...] = ()
+    selected_name: str | None = None
+    resolved_name: str | None = None
+    misses: tuple[GeocodeMiss, ...] = ()
+    planned_landmark: PlannedLandmark | None = None
+
+    @property
+    def located(self) -> bool:
+        return self.location_id is not None
+
+
+def _coord_miss_reason(name, arabic_name, country_code, trace) -> str | None:
+    """Why a name no tier placed inside its area is (or is not) a reviewable
+    miss. None when a lookup failed (an outage proves nothing), or the gazetteer
+    knows the name only as an area (a reviewer has nowhere to put it). Otherwise
+    ``OUTSIDE_AREA`` when the name exists elsewhere in the country, else
+    ``NO_MATCH``."""
+    if trace.failed or trace.area:
+        return None
+    if gazetteer_names_area(name, country_code, arabic_name=arabic_name):
+        return None
+    outside = trace.outside or gazetteer_knows(name, country_code, arabic_name=arabic_name)
+    return "OUTSIDE_AREA" if outside else "NO_MATCH"
+
+
+def resolve_and_promote(
+    name: str,
+    *,
+    country_code: str,
+    constraint: Constraint,
+    text: str = "",
+    arabic_names: dict[str, str | None] | None = None,
+    plan: bool = False,
+) -> PlacedPoint:
+    """Geocode ``name`` under ``constraint`` and promote it to an L4 point.
+
+    The text locator's one geocode-and-promote step (C-1636). A
+    place-alias hit is returned as the CLEAR location it already is (no second
+    landmark); a geocoded point is promoted via ``find_or_create_landmark_l4``;
+    a name that is an area's own name, or that no tier can place inside the
+    constraint, yields no point. Best-effort: any failure returns
+    ``PlacedPoint(None, NONE)`` — except an LLM outage, which propagates so the
+    caller can defer rather than save an area it would never retry.
+    """
+    within = constraint if isinstance(constraint, WithinArea) else None
+    try:
+        from shapely.geometry import Point
+
+        area = _area_shape(within.area_id) if within is not None else None
+        if within is not None and area is None:
+            logger.info("[locate] area %s has no geometry — can't confirm %r", within.area_id, name)
+            return PlacedPoint(None, PlacedBy.NONE)
+
+        # The post's Arabic spelling costs a model call, so it is asked only
+        # once an area is matched to confirm the name against.
+        arabic_name: str | None = None
+        if within is not None and arabic_lookup_applies(name):
+            if arabic_names is not None and name in arabic_names:
+                arabic_name = arabic_names[name]
+            else:
+                arabic_name = arabic_spelling(text, name)
+                if arabic_names is not None:
+                    arabic_names[name] = arabic_name
+
+        accept = (lambda lat, lng: area.contains(Point(lng, lat))) if area is not None else None
+        trace = GeocodeTrace()
+        geo = geocode_place_name(
+            name,
+            expected_country_codes={country_code.lower()},
+            accept=accept,
+            arabic_name=arabic_name,
+            within_location_id=within.area_id if within is not None else None,
+            trace=trace,
+        )
+        if geo is None:
+            reason = _coord_miss_reason(name, arabic_name, country_code, trace) if within is not None else None
+            miss = GeocodeMiss(name, arabic_name, country_code.upper(), within.area_id, reason) if reason else None
+            return PlacedPoint(None, PlacedBy.NONE, miss)
+
+        if geo.location_id:
+            # A place alias: a person already mapped this spelling to a CLEAR
+            # location, and its point passed the constraint. Use it as it is;
+            # promoting the point would create a second landmark beside it.
+            return PlacedPoint(
+                geo.location_id, PlacedBy.ALIAS,
+                area_id=within.area_id if within is not None else None,
+            )
+
+        if within is not None and _may_share_an_areas_name(geo) and gazetteer_names_area(
+            name, country_code, arabic_name=arabic_name
+        ):
+            # The name is an area's own, and the match inside the area only
+            # shares that name — not a point, and not a miss.
+            return PlacedPoint(None, PlacedBy.NONE)
+
+        if plan:
+            # Dry run (the place-name backfill): don't create the landmark —
+            # return WHERE it would land so the caller can decide, and a
+            # placeholder id so the resolution flow proceeds as if placed.
+            planned = PlannedLandmark(
+                name=name, lat=geo.lat, lng=geo.lng, kind=geo.kind,
+                area_id=within.area_id if within is not None else None,
+            )
+            return PlacedPoint(
+                f"{PLANNED_POINT_PREFIX}{uuid.uuid4().hex}", PlacedBy.POINT,
+                area_id=planned.area_id, planned_landmark=planned,
+            )
+
+        promo = find_or_create_landmark_l4(name=name, lat=geo.lat, lng=geo.lng, kind=geo.kind)
+        if promo.get("abortedReason") or not promo.get("locationId"):
+            # A point was found inside the area, but it gave no location.
+            miss = (
+                GeocodeMiss(name, arabic_name, country_code.upper(), within.area_id, "NO_MATCH")
+                if within is not None else None
+            )
+            return PlacedPoint(None, PlacedBy.NONE, miss)
+        return PlacedPoint(
+            promo["locationId"], PlacedBy.POINT,
+            area_id=within.area_id if within is not None else None,
+        )
+    except LLMUnavailableError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — geocoding is an enrichment, never a failure
+        logger.warning("[locate] geocoding %r failed: %s", name, exc)
+        return PlacedPoint(None, PlacedBy.NONE)
+
+
 def _geocode_within(
     place_name: str,
     area_id: str,
@@ -1177,118 +1427,15 @@ def _geocode_within(
     *,
     text: str = "",
     arabic_names: dict[str, str | None] | None = None,
-) -> str | None:
-    """Geocode ``place_name`` inside ``country_code`` and promote it to an L4
-    point, but only when the point lies inside ``area_id`` — the admin area
-    Claude matched. Village names repeat across Sudan; a hit outside the
-    area Claude read from the text is the wrong village, so each lookup tier
-    is asked for a point inside it, and with none the area wins.
-    Best-effort: any failure returns None and the caller keeps the area,
-    except an LLM outage, which the caller defers on.
-
-    A place-alias hit (clear-api ADR-0019) already is a CLEAR location: it is
-    returned as it is, after the same area check, with no L4 promote.
-
-    A miss goes to the open collector (`collect_geocode_misses`): every tier
-    found nothing inside the area, or the L4 promote gave no location. Not a
-    miss: an area with no geometry, a lookup that failed (an outage proves
-    nothing about the name), and a name that is an area's own (a state, a
-    region, a mountain range: `GeocodeTrace.area`).
-
-    A match that is not a town is checked once more: when the name's exact
-    match in the whole country is an area, the match here only shares the
-    name (`_may_share_an_areas_name`), and the name gets no point."""
-    try:
-        area = _area_shape(area_id)
-        if area is None:
-            logger.info("[locate] area %s has no geometry — can't confirm %r", area_id, place_name)
-            return None
-
-        from shapely.geometry import Point
-
-        # The post's Arabic spelling costs a model call, so ask only once the
-        # area is usable and the Arabic lookup would actually run.
-        # `arabic_names` keeps the answer for a name that is tried in a second
-        # area (a district, then its state).
-        if not arabic_lookup_applies(place_name):
-            arabic_name = None
-        elif arabic_names is not None and place_name in arabic_names:
-            arabic_name = arabic_names[place_name]
-        else:
-            arabic_name = arabic_spelling(text, place_name)
-            if arabic_names is not None:
-                arabic_names[place_name] = arabic_name
-        # Strictly inside (`contains`, not `covers`): a point on or over the
-        # line can be parented to the neighbouring area's district. Passed
-        # into the lookups, so a same-named place elsewhere is a miss and the
-        # next tier is tried.
-        trace = GeocodeTrace()
-        geo = geocode_place_name(
-            place_name,
-            expected_country_codes={country_code.lower()},
-            accept=lambda lat, lng: area.contains(Point(lng, lat)),
-            arabic_name=arabic_name,
-            within_location_id=area_id,
-            trace=trace,
-        )
-        if geo is None:
-            logger.info("[locate] %r has no match inside area %s — keeping the area",
-                        place_name, area_id)
-            # Only for an open collector: a dry run or an evaluation records
-            # nothing, so it must not pay for the extra lookup below.
-            # A name the gazetteer knows as a state or a region is not a
-            # miss either: a reviewer has no place to give it.
-            if (
-                not trace.failed
-                and not trace.area
-                and _geocode_misses.get() is not None
-                # The area lookup can miss a state's own name: its centre
-                # point lies outside a district that was searched.
-                and not gazetteer_names_area(place_name, country_code, arabic_name=arabic_name)
-            ):
-                # The gazetteer filters by area on the server, so ask it once
-                # more whether the name exists elsewhere in the country.
-                outside = trace.outside or gazetteer_knows(
-                    place_name, country_code, arabic_name=arabic_name
-                )
-                _note_miss(place_name, arabic_name, country_code, area_id,
-                           "OUTSIDE_AREA" if outside else "NO_MATCH")
-            return None
-
-        if geo.location_id:
-            # A place alias: a person already mapped this spelling to a CLEAR
-            # location, and its point passed the area check. Use it as it is;
-            # promoting the point would create a second landmark beside it.
-            logger.info("[locate] %r → alias location %s inside area %s",
-                        place_name, geo.location_id, area_id)
-            return geo.location_id
-
-        if _may_share_an_areas_name(geo) and gazetteer_names_area(
-            place_name, country_code, arabic_name=arabic_name
-        ):
-            # The name is an area's own, and the match is another feature of
-            # that name inside the area that was searched. Not a miss either.
-            logger.info(
-                "[locate] %r names an area; the match inside area %s (%r) only shares its name — no point",
-                place_name, area_id, geo.display_name,
-            )
-            return None
-
-        promo = find_or_create_landmark_l4(
-            name=place_name, lat=geo.lat, lng=geo.lng, kind=geo.kind,
-        )
-        if promo.get("abortedReason") or not promo.get("locationId"):
-            # A point was found inside the area, but it gave no location.
-            _note_miss(place_name, arabic_name, country_code, area_id, "NO_MATCH")
-            return None
-        logger.info(
-            "[locate] %r → L4 %s (reused=%s) inside area %s",
-            place_name, promo["locationId"], promo.get("reused"), area_id,
-        )
-        return promo["locationId"]
-    except LLMUnavailableError:
-        # An outage isn't a miss: keeping the area would be saved and never retried.
-        raise
-    except Exception as exc:  # noqa: BLE001 — geocoding is an enrichment, never a failure
-        logger.warning("[locate] geocoding %r failed: %s", place_name, exc)
-        return None
+    plan: bool = False,
+) -> PlacedPoint:
+    """Geocode ``place_name`` and promote it to an L4 point inside ``area_id``
+    (the admin area the model matched) — a named wrapper over
+    :func:`resolve_and_promote` for the text locator's call sites. The caller
+    reads ``.location_id`` and collects ``.miss`` / ``.planned_landmark`` into
+    the :class:`Placement` it returns. See ``resolve_and_promote`` for the tiers
+    (area-containment, place-alias reuse, the area-name guard, miss reasons)."""
+    return resolve_and_promote(
+        place_name, country_code=country_code, constraint=WithinArea(area_id),
+        text=text, arabic_names=arabic_names, plan=plan,
+    )

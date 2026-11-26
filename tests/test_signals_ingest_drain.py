@@ -224,10 +224,10 @@ def _fake_s3(payload: bytes):
     return s3
 
 
-def test_project_idmc_reads_its_s3_file():
+def testproject_signal_idmc_reads_its_s3_file():
     s3 = _fake_s3(json.dumps(IDMC_RECORD).encode())
     with patch.object(lake, "s3_client", return_value=s3):
-        connector, view = stages._project(_idmc_row())
+        connector, view = stages.project_signal(_idmc_row())
     s3.get_object.assert_called_once()
     assert s3.get_object.call_args.kwargs["Key"] == "raw/idmc/2026-01-06/174447.json"
     assert isinstance(connector, IDMCConnector)
@@ -246,30 +246,30 @@ def test_idmc_location_falls_back_to_the_row():
     assert view.location_name == "North Darfur"
 
 
-def test_project_idmc_without_s3_key_fails_loudly():
+def testproject_signal_idmc_without_s3_key_fails_loudly():
     # gx always records rawS3Key; a row without one goes through the normal
     # failure path (retried, then FAILED).
     with patch.object(lake, "s3_client") as s3, pytest.raises(ValueError, match="no rawS3Key"):
-        stages._project(_idmc_row(rawS3Key=None))
+        stages.project_signal(_idmc_row(rawS3Key=None))
     s3.assert_not_called()
 
 
-def test_project_polled_with_s3_key_still_reads_s3():
+def testproject_signal_polled_with_s3_key_still_reads_s3():
     s3 = _fake_s3(b"{}")
     created = {"id": "a1", "source": {"name": "acled"}, "rawS3Key": "raw/acled/2026-01-01/a1.json"}
     with patch.object(lake, "s3_client", return_value=s3), \
          patch.object(ACLEDConnector, "project", return_value="VIEW") as project:
-        connector, view = stages._project(created)
+        connector, view = stages.project_signal(created)
     s3.get_object.assert_called_once()
     assert isinstance(connector, ACLEDConnector)
     assert view == "VIEW"
     assert project.call_args.args[0] == {}
 
 
-def test_project_manual_and_sudan_war_x_never_touch_s3():
+def testproject_signal_manual_and_sudan_war_x_never_touch_s3():
     for name in ("field_officer", "sudan-war-x"):
         with patch.object(lake, "s3_client") as s3:
-            _connector, view = stages._project({"id": "m", "source": {"name": name}, "title": "t"})
+            _connector, view = stages.project_signal({"id": "m", "source": {"name": name}, "title": "t"})
         s3.assert_not_called()
         assert view.title == "t"
 
@@ -335,9 +335,9 @@ def test_raw_key_with_revision_is_one_immutable_blob_per_revision():
     assert lake.raw_key("idmc", "2026-01-06", "174447", revision=None) == "raw/idmc/2026-01-06/174447.json"
 
 
-# ── per-source projection dispatch (stages._project) ─────────────────────────
+# ── per-source projection dispatch (stages.project_signal) ─────────────────────────
 
-def test_project_manual_from_signal_row():
+def testproject_signal_manual_from_signal_row():
     # The originLocation fallback, which the generalLocation case below doesn't
     # cover. `field_officer` rather than `manual`: the latter is no longer a
     # registered source (clear #1567).
@@ -350,7 +350,7 @@ def test_project_manual_from_signal_row():
         "originLocation": {"name": "Khartoum"},
         # no rawS3Key — manual has no lake blob
     }
-    result = stages._project(created)
+    result = stages.project_signal(created)
     assert result is not None
     connector, view = result
     assert isinstance(connector, ManualConnector)
@@ -360,10 +360,10 @@ def test_project_manual_from_signal_row():
 
 
 @pytest.mark.parametrize("source_name", TRUSTED_SOURCES)
-def test_project_trusted_manual_source_from_signal_row(source_name):
+def testproject_signal_trusted_manual_source_from_signal_row(source_name):
     # Regression for expo-740: createManualSignal only accepts these DataSource
     # names, and they used to hit "unknown_source" and be marked FAILED.
-    result = stages._project(_manual_signal_row(source_name))
+    result = stages.project_signal(_manual_signal_row(source_name))
     assert result != "unknown_source"
     connector, view = result
     assert isinstance(connector, ManualConnector)
@@ -375,7 +375,7 @@ def test_project_trusted_manual_source_from_signal_row(source_name):
     assert view.location_name == "Kassala"
 
 
-def test_project_sudan_war_x_from_signal_row():
+def testproject_signal_sudan_war_x_from_signal_row():
     # Regression for expo-533: X posts pushed via clear-api's POST /api/x/ingest
     # land as NEW `sudan-war-x` rows with no rawS3Key. They used to hit the
     # "unknown_source" branch and be marked FAILED; now they project from the
@@ -392,7 +392,7 @@ def test_project_sudan_war_x_from_signal_row():
         "rawData": {"author": {"username": "someone"}, "metrics": {"likes": 3}},
         # no rawS3Key — pushed rows have no lake blob
     }
-    result = stages._project(created)
+    result = stages.project_signal(created)
     assert result != "unknown_source"
     connector, view = result
     assert isinstance(connector, SudanWarXConnector)
@@ -403,13 +403,13 @@ def test_project_sudan_war_x_from_signal_row():
     assert view.location_name == "Omdurman"
 
 
-def test_project_polled_without_blob_returns_no_blob():
+def testproject_signal_polled_without_blob_returns_no_blob():
     # Dataminr signal with no rawS3Key → permanent skip reason (legacy Celery row).
-    assert stages._project({"id": "s1", "source": {"name": "dataminr"}}) == "no_blob"
+    assert stages.project_signal({"id": "s1", "source": {"name": "dataminr"}}) == "no_blob"
 
 
-def test_project_unknown_source_returns_reason():
-    assert stages._project({"id": "x", "source": {"name": "mystery"}}) == "unknown_source"
+def testproject_signal_unknown_source_returns_reason():
+    assert stages.project_signal({"id": "x", "source": {"name": "mystery"}}) == "unknown_source"
 
 
 @pytest.mark.parametrize("source_name", TRUSTED_SOURCES)
