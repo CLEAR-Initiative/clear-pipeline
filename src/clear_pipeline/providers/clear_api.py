@@ -1446,6 +1446,7 @@ mutation UpdateSignalSeverity($id: String!, $severity: Int!) {
   updateSignalSeverity(id: $id, severity: $severity) {
     id
     severity
+    severityCorrectedAt
   }
 }
 """
@@ -2161,9 +2162,55 @@ def get_signal(signal_id: str) -> dict | None:
     return result.get("signal")
 
 
+# ─── Decided fields (clear-api ADR-0024) ─────────────────────────────────────
+#
+# A person can decide a Signal's severity or location. clear-api then refuses a
+# pipeline write over it: the call succeeds and returns the kept value with
+# ``severityCorrectedAt`` / ``locationCorrectedAt`` set. A refusal is not an
+# error and is never retried; it is counted, so each run shows what a replay
+# tried to change.
+
+_DECIDED_MARKERS = ("severityCorrectedAt", "locationCorrectedAt")
+
+# Flipped off for the process when clear-api does not have the marker fields
+# yet (a clear-api without #585), so a pipeline deployed first keeps draining.
+_decided_markers_supported = True
+
+
+def _without_markers(query: str) -> str:
+    return "\n".join(line for line in query.splitlines() if line.strip() not in _DECIDED_MARKERS)
+
+
+def _rejects_markers(exc: Exception) -> bool:
+    text = str(exc)
+    return "Cannot query field" in text and any(m in text for m in _DECIDED_MARKERS)
+
+
+def _execute_marked(query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+    """``_execute`` for a write that selects a decided-field marker. If clear-api
+    does not know the marker yet, send the query without it, now and for the
+    rest of the process. clear-api validates the selection before it writes, so
+    the second send never writes twice."""
+    global _decided_markers_supported
+    if _decided_markers_supported:
+        try:
+            return _execute(query, variables)
+        except (ClearApiError, GraphQLErrors) as exc:
+            if not _rejects_markers(exc):
+                raise
+            _decided_markers_supported = False
+            logger.warning(
+                "clear-api does not expose the decided-field markers yet; "
+                "sending severity and location writes without them until restart"
+            )
+    return _execute(_without_markers(query), variables)
+
+
 def update_signal_severity(signal_id: str, severity: int) -> dict:
-    """Update a signal's severity score (1-5)."""
-    result = _execute(UPDATE_SIGNAL_SEVERITY, {"id": signal_id, "severity": severity})
+    """Update a signal's severity score (1-5). Returns ``{id, severity,
+    severityCorrectedAt}``. When a person decided the severity, clear-api keeps
+    it: ``severity`` is the kept value and ``severityCorrectedAt`` is set."""
+    result = _execute_marked(UPDATE_SIGNAL_SEVERITY, {"id": signal_id, "severity": severity})
     return result["updateSignalSeverity"]
 
 

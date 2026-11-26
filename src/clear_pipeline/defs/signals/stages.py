@@ -296,9 +296,18 @@ def _apply_llm_severity_at_drain(view: SignalView, created: dict) -> dict:
     for attempt in range(_DRAIN_SEVERITY_WRITE_ATTEMPTS):
         try:
             updated = update_signal_severity(created["id"], extracted.severity)
-            return {**created, "severity": updated.get("severity", extracted.severity)}
         except Exception as err:  # noqa: BLE001 — grouping can still proceed
             last_err = err
+            continue
+        if updated.get("severityCorrectedAt"):
+            # A person decided this severity (clear-api ADR-0024): clear-api kept
+            # it and the call succeeded. Group with the kept value; no retry.
+            logger.info(
+                "[classify_group] signal %s: severity %s kept (a person decided it); model said %s",
+                created.get("id"), updated.get("severity"), extracted.severity,
+            )
+            return {**created, "severity": updated.get("severity")}
+        return {**created, "severity": updated.get("severity", extracted.severity)}
     logger.warning(
         "[classify_group] signal %s: updateSignalSeverity failed after %d attempts — "
         "severity %s kept in-memory for classification only (not persisted)",
