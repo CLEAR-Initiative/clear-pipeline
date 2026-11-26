@@ -2054,6 +2054,22 @@ def _locate_elsewhere(post, **answer):
     return placement.location_id, list(placement.misses)
 
 
+def test_place_elsewhere_carries_the_match_district_not_a_reverse_geocode():
+    # The point's admin-2 comes from _exact_match_elsewhere, which already found
+    # the one containing district, so the backfill can position the move without
+    # a second geocoder (which, if down, would have made decide() say "differs").
+    geo = _hit(11.5, 28.5)  # a GeoNames point (no location_id) → promoted
+    with (
+        patch.object(location, "gazetteer_knows", return_value=True),
+        patch.object(location, "arabic_lookup_applies", return_value=False),
+        patch.object(location, "_exact_match_elsewhere", return_value=(geo, "sd-wk-dibab")),
+    ):
+        placed = location._place_elsewhere("Al Dibab", "sd-kh", "Sudan", "sd", misses=[], plan=True)
+    assert placed.placed_by is location.PlacedBy.POINT
+    assert placed.area_id == "sd-wk-dibab"
+    assert placed.planned_landmark.area_id == "sd-wk-dibab"
+
+
 WAD_MADANI = {"ود مدني": [_place("sd-gz-medani", code="PPLA", population=332714)]}
 
 
