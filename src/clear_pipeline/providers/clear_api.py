@@ -1446,6 +1446,7 @@ mutation UpdateSignalSeverity($id: String!, $severity: Int!) {
   updateSignalSeverity(id: $id, severity: $severity) {
     id
     severity
+    severityCorrectedAt
   }
 }
 """
@@ -1472,6 +1473,7 @@ mutation UpdateSignalLocation($id: String!, $locationId: String!) {
   updateSignalLocation(id: $id, locationId: $locationId) {
     id
     generalLocation { id name level ancestorIds }
+    locationCorrectedAt
   }
 }
 """
@@ -1490,6 +1492,7 @@ mutation UpdateSignalLocation(
   ) {
     id
     generalLocation { id name level ancestorIds }
+    locationCorrectedAt
   }
 }
 """
@@ -2040,14 +2043,18 @@ def _rejects_run_inputs(exc: Exception) -> bool:
     return any(m in text for m in unknown) and any(name in text for name in _RUN_INPUT_NAMES)
 
 
-def _execute_with_run(query: str, variables: dict, legacy_query: str, legacy_variables: dict) -> dict[str, Any]:
+def _execute_with_run(
+    query: str, variables: dict, legacy_query: str, legacy_variables: dict, *, marked: bool = False,
+) -> dict[str, Any]:
     """Send ``query`` with the run inputs. If clear-api does not know them yet,
     send ``legacy_query`` instead, now and for the rest of the process, so a
-    pipeline deployed before clear-api keeps draining."""
+    pipeline deployed before clear-api keeps draining. ``marked``: the query
+    selects a decided-field marker, which has its own fallback."""
     global _run_inputs_supported
+    execute = _execute_marked if marked else _execute
     if _run_inputs_supported:
         try:
-            return _execute(query, variables)
+            return execute(query, variables)
         except (ClearApiError, GraphQLErrors) as exc:
             if not _rejects_run_inputs(exc):
                 raise
@@ -2056,7 +2063,7 @@ def _execute_with_run(query: str, variables: dict, legacy_query: str, legacy_var
                 "clear-api does not accept the location Outcome run inputs yet; "
                 "sending signal writes without them until restart"
             )
-    return _execute(legacy_query, legacy_variables)
+    return execute(legacy_query, legacy_variables)
 
 
 def _create_signal(query: str, input_data: dict) -> dict:
@@ -2161,10 +2168,78 @@ def get_signal(signal_id: str) -> dict | None:
     return result.get("signal")
 
 
+# ─── Decided fields (clear-api ADR-0024) ─────────────────────────────────────
+#
+# A person can decide a Signal's severity or location. clear-api then refuses a
+# pipeline write over it: the call succeeds and returns the kept value with
+# ``severityCorrectedAt`` / ``locationCorrectedAt`` set. A refusal is not an
+# error and is never retried; it is counted, so each run shows what a replay
+# tried to change.
+
+_DECIDED_MARKERS = ("severityCorrectedAt", "locationCorrectedAt")
+
+# Refused writes since the last reset, by field. The drain resets it at the
+# start of each run and reports it in the run metadata.
+_REFUSED: dict[str, int] = {"severity": 0, "location": 0}
+
+
+def _count_refused(field: str) -> None:
+    _REFUSED[field] += 1
+
+
+def refused_writes_snapshot() -> dict[str, int]:
+    """Pipeline writes clear-api refused because a person decided the field."""
+    return dict(_REFUSED)
+
+
+def reset_refused_writes() -> None:
+    for field in _REFUSED:
+        _REFUSED[field] = 0
+
+
+# Flipped off for the process when clear-api does not have the marker fields
+# yet (a clear-api without #585), so a pipeline deployed first keeps draining.
+_decided_markers_supported = True
+
+
+def _without_markers(query: str) -> str:
+    return "\n".join(line for line in query.splitlines() if line.strip() not in _DECIDED_MARKERS)
+
+
+def _rejects_markers(exc: Exception) -> bool:
+    text = str(exc)
+    return "Cannot query field" in text and any(m in text for m in _DECIDED_MARKERS)
+
+
+def _execute_marked(query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+    """``_execute`` for a write that selects a decided-field marker. If clear-api
+    does not know the marker yet, send the query without it, now and for the
+    rest of the process. clear-api validates the selection before it writes, so
+    the second send never writes twice."""
+    global _decided_markers_supported
+    if _decided_markers_supported:
+        try:
+            return _execute(query, variables)
+        except (ClearApiError, GraphQLErrors) as exc:
+            if not _rejects_markers(exc):
+                raise
+            _decided_markers_supported = False
+            logger.warning(
+                "clear-api does not expose the decided-field markers yet; "
+                "sending severity and location writes without them until restart"
+            )
+    return _execute(_without_markers(query), variables)
+
+
 def update_signal_severity(signal_id: str, severity: int) -> dict:
-    """Update a signal's severity score (1-5)."""
-    result = _execute(UPDATE_SIGNAL_SEVERITY, {"id": signal_id, "severity": severity})
-    return result["updateSignalSeverity"]
+    """Update a signal's severity score (1-5). Returns ``{id, severity,
+    severityCorrectedAt}``. When a person decided the severity, clear-api keeps
+    it: ``severity`` is the kept value and ``severityCorrectedAt`` is set."""
+    result = _execute_marked(UPDATE_SIGNAL_SEVERITY, {"id": signal_id, "severity": severity})
+    written = result["updateSignalSeverity"]
+    if written.get("severityCorrectedAt"):
+        _count_refused("severity")
+    return written
 
 
 def set_signal_glide_code(signal_id: str, glide_code: str) -> dict:
@@ -2191,14 +2266,23 @@ def update_signal_location(signal_id: str, location_id: str) -> dict:
     Used by the drain for push feeds that arrive without a location
     (``LocatingSource``), and by replay jobs that move a signal without the
     drain. Inside ``pipeline_run(RUN_KIND_REPLAY)`` the move tells clear-api
-    that it is a replay, so clear-api logs it."""
+    that it is a replay, so clear-api logs it.
+
+    When a person decided the location, clear-api keeps it: the result holds
+    the kept ``generalLocation`` and ``locationCorrectedAt`` is set. That is
+    counted as a refused write (``refused_writes_snapshot``)."""
     legacy = {"id": signal_id, "locationId": location_id}
     if _run_kind.get() == RUN_KIND_REPLAY:
         variables = {**legacy, "runKind": RUN_KIND_REPLAY, **_run_fields()}
-        result = _execute_with_run(UPDATE_SIGNAL_LOCATION_REPLAY, variables, UPDATE_SIGNAL_LOCATION, legacy)
+        result = _execute_with_run(
+            UPDATE_SIGNAL_LOCATION_REPLAY, variables, UPDATE_SIGNAL_LOCATION, legacy, marked=True,
+        )
     else:
-        result = _execute(UPDATE_SIGNAL_LOCATION, legacy)
-    return result["updateSignalLocation"]
+        result = _execute_marked(UPDATE_SIGNAL_LOCATION, legacy)
+    moved = result["updateSignalLocation"]
+    if moved.get("locationCorrectedAt"):
+        _count_refused("location")
+    return moved
 
 
 RECORD_UNRESOLVED_PLACE_NAME = """

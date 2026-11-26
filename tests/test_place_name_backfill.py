@@ -295,7 +295,7 @@ def clear_api(row=None, *, promo=None, recorded_status="OPEN"):
         patch.object(backfill, "get_signal_for_relocate", return_value=row) as read,
         patch.object(backfill, "find_or_create_landmark_l4",
                      return_value=promo or {"locationId": "l4-real", "abortedReason": None}) as promote,
-        patch.object(backfill, "update_signal_location") as update,
+        patch.object(backfill, "update_signal_location", return_value={"id": "s", "locationCorrectedAt": None}) as update,
         patch.object(backfill, "record_unresolved_place_name",
                      return_value={"id": "row-1", "status": recorded_status, "signalCount": 2}) as record,
     ):
@@ -426,7 +426,7 @@ def test_a_signal_that_fails_is_tried_again_on_the_next_run(tmp_path, monkeypatc
     write_plan(plan, [AREA_MOVE])
     monkeypatch.setenv("CLEAR_API_URL", "https://dev-api.example/graphql")
     with clear_api(signal()) as api:
-        api["update"].side_effect = [RuntimeError("clear-api 502"), None]
+        api["update"].side_effect = [RuntimeError("clear-api 502"), {"id": "s"}]
         assert backfill.main(["apply", "--plan", str(plan)]) == 1
         assert backfill.main(["apply", "--plan", str(plan)]) == 0
     assert api["update"].call_count == 2
@@ -487,7 +487,7 @@ def test_apply_moves_signals_inside_one_replay_run(tmp_path, monkeypatch):
     monkeypatch.setenv("CLEAR_API_URL", "https://dev-api.example/graphql")
     seen: list[tuple[str, str | None]] = []
     with clear_api(signal()) as api:
-        api["update"].side_effect = lambda *_a: seen.append((client._run_kind.get(), client._run_id.get()))
+        api["update"].side_effect = lambda *_a: (seen.append((client._run_kind.get(), client._run_id.get())), {"id": "s"})[1]
         assert backfill.main(["apply", "--plan", str(plan)]) == 0
     assert seen == [("REPLAY", "place-names-backfill:plan.jsonl")]
     assert client._run_kind.get() == "LIVE"  # the block ends with the run
