@@ -31,7 +31,6 @@ from clear_pipeline.providers.geoparser import (
     gazetteer_names_town,
     geocode_place_name,
     latin_name_key,
-    location_ids_from_coords,
 )
 
 logger = logging.getLogger(__name__)
@@ -1014,21 +1013,6 @@ def _text_names_state(text: str, state: dict, region: tuple[str, list[dict]] | N
     return arabic_spelling(text, name) is not None
 
 
-def _point_admin2(lat: float, lng: float) -> str | None:
-    """The admin-2 (district) CLEAR location id that contains a point — the
-    admin-1 state as a fallback — via the shared reverse-geocode path. Gives a
-    point placed *outside* the matched area (``_place_elsewhere``) an area the
-    backfill's ``decide`` can test against the signal's current location.
-    Best-effort: None when the point resolves to nothing or the geocoder is
-    unavailable (the drain never reads it, so a null costs it nothing)."""
-    try:
-        ids = location_ids_from_coords(lat, lng)  # finest-first: admin-2, else admin-1
-    except Exception as exc:  # noqa: BLE001 — reverse geocode is best-effort
-        logger.warning("[locate] admin-2 of %s,%s unresolved: %s", lat, lng, exc)
-        return None
-    return ids[0] if ids else None
-
-
 def _place_elsewhere(
     place_name: str,
     area_id: str,
@@ -1044,8 +1028,9 @@ def _place_elsewhere(
     the gazetteer holds a safe exact match for it elsewhere in the country
     (see `_exact_match_elsewhere`). None otherwise, and on any failure but an
     LLM outage. The miss the area lookup recorded for the name is withdrawn
-    from ``misses``: a name placed by this rule is not a miss. The point's own
-    admin-2 is resolved into the placement so the backfill can position it."""
+    from ``misses``: a name placed by this rule is not a miss. The admin-2
+    `_exact_match_elsewhere` found the point inside is carried into the
+    placement, so the backfill can position it (no second geocoder)."""
     try:
         if arabic_names is not None and place_name in arabic_names:
             arabic_name = arabic_names[place_name]
@@ -1054,13 +1039,13 @@ def _place_elsewhere(
         # One lookup tells whether the name exists anywhere: most misses end here.
         if not gazetteer_knows(place_name, country_code, arabic_name=arabic_name):
             return None
-        geo = _exact_match_elsewhere(place_name, arabic_name, area_id, country, country_code, text=text)
+        geo, point_area = _exact_match_elsewhere(
+            place_name, arabic_name, area_id, country, country_code, text=text)
         if geo is None:
             return None
-        # The point's own admin-2 (not the originally-matched area) — so the
-        # backfill can test it against the signal's current location. Only the
-        # backfill (plan) reads `area_id`, so the drain skips the extra lookup.
-        point_area = _point_admin2(geo.lat, geo.lng) if plan else None
+        # `point_area` is the admin-2 the match was found inside — not the
+        # originally-matched area — so the backfill tests the point against the
+        # signal's current location without a second geocoder.
         if geo.location_id:
             placed = PlacedPoint(geo.location_id, PlacedBy.ALIAS, area_id=point_area)
         elif plan:
@@ -1098,7 +1083,8 @@ def _exact_match_elsewhere(
     text: str = "",
 ):
     """An exact gazetteer match for the place outside ``area_id`` (a state the
-    model chose), when that match is safe to use. None otherwise.
+    model chose), when that match is safe to use, as ``(hit, district_id)`` —
+    the match and the admin-2 it sits in. ``(None, None)`` otherwise.
 
     The area check exists because village names repeat across a country. It
     also refuses the right place when the model chose the wrong state: Wad
@@ -1127,13 +1113,13 @@ def _exact_match_elsewhere(
     states = [loc for loc in scoped if (loc.get("level") or 0) == 1]
     area = next((s for s in states if s["id"] == area_id), None)
     if area is None:
-        return None
+        return None, None
     region = _region_of_state(area, states)
     # A name the model copied in Arabic script has no second reading to agree
     # with, so it always needs the size.
     unchecked = not latin_name_key(place_name)
     if not arabic_name and not unchecked and _ARABIC_LETTER.search(text or ""):
-        return None
+        return None, None
 
     def match_in(location_id: str, arabic: str | None, *, any_size: bool):
         return exact_gazetteer_match(
@@ -1148,36 +1134,40 @@ def _exact_match_elsewhere(
         return [c for c in candidates if match_in(c["id"], arabic, any_size=True) is not None]
 
     def unique_match(candidates: list[dict], arabic: str | None, *, any_size: bool):
-        """(match, ambiguous). The match, when one state of ``candidates``
-        holds the name, and one district of that state. ``ambiguous``: more
-        than one state, or more than one district, holds it."""
+        """(match, ambiguous, district_id). The match, when one state of
+        ``candidates`` holds the name, and one district of that state — and that
+        district's id, the admin-2 the point sits in (the caller carries it into
+        the placement, so the backfill never asks a second geocoder for it).
+        ``ambiguous``: more than one state, or more than one district, holds it."""
         in_states = holders(candidates, arabic)
         if len(in_states) != 1:
-            return None, len(in_states) > 1
+            return None, len(in_states) > 1, None
         districts = [
             loc for loc in scoped
             if (loc.get("level") or 0) == 2 and (loc.get("parent") or {}).get("id") == in_states[0]["id"]
         ]
         in_districts = holders(districts, arabic)
         if len(in_districts) != 1:
-            return None, len(in_districts) > 1
-        return match_in(in_districts[0]["id"], arabic, any_size=any_size), False
+            return None, len(in_districts) > 1, None
+        district_id = in_districts[0]["id"]
+        return match_in(district_id, arabic, any_size=any_size), False, district_id
 
     hit = None
+    district_id = None
     if region and _names_bare_region(text, region[0]):
         for arabic in ([arabic_name, None] if arabic_name and not unchecked else [arabic_name or None]):
-            hit, ambiguous = unique_match(region[1], arabic, any_size=not unchecked)
+            hit, ambiguous, district_id = unique_match(region[1], arabic, any_size=not unchecked)
             # The Latin spelling is for an Arabic one that matches nothing.
             # One that matches several places is ambiguous, and stays so.
             if hit is not None or ambiguous:
                 break
     if hit is None:
         others = [s for s in states if s["id"] != area_id]
-        hit, _ = unique_match(others, arabic_name or None, any_size=False)
+        hit, _, district_id = unique_match(others, arabic_name or None, any_size=False)
     # Asked last: for a state outside a region it costs a model call.
     if hit is None or _text_names_state(text, area, region):
-        return None
-    return hit
+        return None, None
+    return hit, district_id
 
 
 # locations.id → shapely geometry (None when the area has none). Cached.
