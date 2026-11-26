@@ -181,11 +181,14 @@ def test_an_area_answer(current, located, outcome):
 
 def test_an_alias_location_inside_the_present_state_is_a_move():
     # A landmark a reviewer mapped the spelling to; made after the index was read,
-    # so not in it. The placement carries the area it was found in.
-    placement = location.Placement("landmark-9", location.PlacedBy.ALIAS, area_id="sd-wk")
+    # so not in it. The placement carries the area it was found in, and the name
+    # the spelling resolved to — so the plan names the move even for a landmark
+    # the index cannot name.
+    placement = location.Placement(
+        "landmark-9", location.PlacedBy.ALIAS, area_id="sd-wk", resolved_name="Al-Laeit")
     outcome, proposed = backfill.decide(at(WEST_KORDOFAN), placement, INDEX)
     assert outcome == "move"
-    assert proposed == {"kind": "alias", "locationId": "landmark-9", "name": None, "level": None,
+    assert proposed == {"kind": "alias", "locationId": "landmark-9", "name": "Al-Laeit", "level": None,
                         "areaId": "sd-wk", "areaName": "West Kordofan"}
 
 

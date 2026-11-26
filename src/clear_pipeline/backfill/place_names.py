@@ -87,8 +87,6 @@ from clear_pipeline.signals.config import settings
 
 logger = logging.getLogger(__name__)
 
-#: The id of a point that ``plan`` found and did not create.
-PLANNED_POINT_PREFIX = "planned-point:"
 #: A signal at this level or coarser is located again (0 country, 1 state).
 MAX_LEVEL = 1
 DEFAULT_MIN_SIGNALS = 2
@@ -218,7 +216,8 @@ def decide(current: dict, placement: location.Placement, index: LocationIndex):
     elif placement.placed_by is location.PlacedBy.ALIAS:
         level = index.level(located)
         proposed = {
-            "kind": "alias", "locationId": located, "name": index.name(located),
+            "kind": "alias", "locationId": located,
+            "name": index.name(located) or placement.resolved_name,
             "level": level, "areaId": placement.area_id, "areaName": index.name(placement.area_id),
         }
         inside = index.inside(placement.area_id or located, current["id"])
