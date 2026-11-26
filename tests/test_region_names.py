@@ -187,10 +187,11 @@ def test_the_locator_geocodes_a_town_whose_name_reads_as_a_region_phrase():
         patch.object(location, "get_locations", return_value=locations),
         _answer(location_id="sd-kh", place_name="Khartoum North"),
         patch.object(location, "gazetteer_names_town", return_value=True),
-        patch.object(location, "_geocode_within", return_value="l4-bahri") as geocode,
+        patch.object(location, "_geocode_within",
+                     return_value=location.PlacedPoint("l4-bahri", location.PlacedBy.POINT, area_id="sd-kh")) as geocode,
         patch.object(location, "_area_has_geometry", return_value=True),
     ):
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "l4-bahri"
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "l4-bahri"
     assert geocode.call_args.args[0] == "Khartoum North"
 
 
@@ -213,13 +214,13 @@ def test_a_state_answer_with_a_region_as_its_place_stays_at_the_state():
         patch.object(location, "geocode_place_name") as geocode,
         patch.object(location, "named_places", return_value=[]),
         patch.object(location, "_area_has_geometry", return_value=True),
-        location.collect_geocode_misses() as misses,
     ):
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "sd-nd"
+        placement = location.locate_in_country(POST, POST, "Sudan", country_code="sd")
 
+    assert placement.location_id == "sd-nd"
     geocode.assert_not_called()
     # Not a miss: a reviewer has no place to give "Darfur".
-    assert misses == []
+    assert list(placement.misses) == []
 
 
 def test_a_district_answer_with_a_region_as_its_place_falls_back_to_the_state():
@@ -231,7 +232,7 @@ def test_a_district_answer_with_a_region_as_its_place_falls_back_to_the_state():
         patch.object(location, "named_places", return_value=[]),
         patch.object(location, "_area_has_geometry", return_value=True),
     ):
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "sd-nd"
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "sd-nd"
     geocode.assert_not_called()
 
 
@@ -247,12 +248,11 @@ def test_a_name_the_gazetteer_knows_as_an_area_is_not_a_miss():
         patch.object(location, "arabic_lookup_applies", return_value=False),
         patch.object(location, "gazetteer_knows") as knows,
         patch.object(location, "get_location_with_geometry", return_value={"id": "sd-nd", "geometry": geometry}),
-        location.collect_geocode_misses() as misses,
     ):
-        assert location._geocode_within("الخرطوم", "sd-nd", "sd", text=POST) is None
+        placed = location._geocode_within("الخرطوم", "sd-nd", "sd", text=POST)
     location._area_shapes_cache.clear()
 
-    assert misses == []
+    assert placed.location_id is None and placed.miss is None
     knows.assert_not_called()
 
 
@@ -268,27 +268,12 @@ def test_a_state_name_that_the_area_lookup_missed_is_not_a_miss(is_area, recorde
         patch.object(location, "gazetteer_knows", return_value=False),
         patch.object(location, "gazetteer_names_area", return_value=is_area) as asked,
         patch.object(location, "get_location_with_geometry", return_value={"id": "sd-nd", "geometry": geometry}),
-        location.collect_geocode_misses() as misses,
     ):
-        assert location._geocode_within("الخرطوم", "sd-nd", "sd", text=POST) is None
+        placed = location._geocode_within("الخرطوم", "sd-nd", "sd", text=POST)
     location._area_shapes_cache.clear()
 
     asked.assert_called_once_with("الخرطوم", "sd", arabic_name=None)
-    assert len(misses) == recorded
-
-
-def test_the_area_check_is_not_paid_for_when_no_miss_is_recorded():
-    geometry = {"type": "Polygon", "coordinates": [list(ND_SHAPE.exterior.coords)]}
-    location._area_shapes_cache.clear()
-    with (
-        patch.object(location, "geocode_place_name", return_value=None),
-        patch.object(location, "arabic_lookup_applies", return_value=False),
-        patch.object(location, "gazetteer_names_area") as asked,
-        patch.object(location, "get_location_with_geometry", return_value={"id": "sd-nd", "geometry": geometry}),
-    ):
-        assert location._geocode_within("الخرطوم", "sd-nd", "sd", text=POST) is None
-    location._area_shapes_cache.clear()
-    asked.assert_not_called()
+    assert (1 if placed.miss else 0) == recorded
 
 
 # ── a match inside the area that only shares an area's name (#1475) ──────────
@@ -317,11 +302,10 @@ def _within(answer, *, names_area):
         patch.object(location, "gazetteer_names_area", return_value=names_area) as asked,
         patch.object(location, "find_or_create_landmark_l4", promote),
         patch.object(location, "get_location_with_geometry", return_value={"id": "sd-nd", "geometry": geometry}),
-        location.collect_geocode_misses() as misses,
     ):
-        located = location._geocode_within("Jabal Marrah", "sd-nd", "sd", text=POST)
+        placed = location._geocode_within("Jabal Marrah", "sd-nd", "sd", text=POST)
     location._area_shapes_cache.clear()
-    return located, asked, promote, misses
+    return placed.location_id, asked, promote, ([placed.miss] if placed.miss else [])
 
 
 @pytest.mark.parametrize("answer", [

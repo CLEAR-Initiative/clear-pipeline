@@ -63,19 +63,15 @@ import re
 import sys
 import threading
 import unicodedata
-import uuid
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager
-from contextvars import ContextVar
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 from clear_pipeline.defs.signals.connectors import LocatingSource
-from clear_pipeline.defs.signals.stages import _project
+from clear_pipeline.defs.signals.stages import project_signal
 from clear_pipeline.providers import location
 from clear_pipeline.providers.clear_api import (
     RUN_KIND_REPLAY,
@@ -87,13 +83,10 @@ from clear_pipeline.providers.clear_api import (
     signals_in_location,
     update_signal_location,
 )
-from clear_pipeline.providers.location import collect_geocode_misses
 from clear_pipeline.signals.config import settings
 
 logger = logging.getLogger(__name__)
 
-#: The id of a point that ``plan`` found and did not create.
-PLANNED_POINT_PREFIX = "planned-point:"
 #: A signal at this level or coarser is located again (0 country, 1 state).
 MAX_LEVEL = 1
 DEFAULT_MIN_SIGNALS = 2
@@ -198,83 +191,44 @@ def choose_candidates(
 
 # ── plan: locate, and write nothing ──────────────────────────────────────────
 
-@dataclass(frozen=True)
-class _Hit:
-    """One name that geocoded inside an area."""
-
-    location_id: str
-    area_id: str
-    name: str
-
-
-_geocode_hits: ContextVar[list[_Hit] | None] = ContextVar("backfill_geocode_hits", default=None)
-
-
-@contextmanager
-def planning():
-    """Inside the block the locator creates no location: a point it would
-    promote to a landmark is kept in the returned dict instead, under an id
-    that starts with ``PLANNED_POINT_PREFIX``. The block also notes the area
-    each geocoded name was found in. For the whole process, not one thread."""
-    real_geocode = location._geocode_within
-    real_promote = location.find_or_create_landmark_l4
-    points: dict[str, dict] = {}
-
-    def planned_point(*, name: str, lat: float, lng: float, kind: str, **_: Any) -> dict:
-        point_id = f"{PLANNED_POINT_PREFIX}{uuid.uuid4().hex}"
-        points[point_id] = {"name": name, "lat": lat, "lng": lng, "kind": kind}
-        return {"locationId": point_id, "reused": False}
-
-    def traced_geocode(place_name: str, area_id: str, country_code: str, **kwargs: Any):
-        # The locator's own keyword arguments pass through as they are.
-        found = real_geocode(place_name, area_id, country_code, **kwargs)
-        hits = _geocode_hits.get()
-        if found and hits is not None:
-            hits.append(_Hit(found, area_id, place_name))
-        return found
-
-    location._geocode_within = traced_geocode
-    location.find_or_create_landmark_l4 = planned_point
-    try:
-        yield points
-    finally:
-        location._geocode_within = real_geocode
-        location.find_or_create_landmark_l4 = real_promote
-
-
-def decide(current: dict, located: str | None, hits: list[_Hit], points: dict, index: LocationIndex):
-    """The outcome for one signal, and the location proposed for it.
+def decide(current: dict, placement: location.Placement, index: LocationIndex):
+    """The outcome for one signal and the location proposed for it, read from
+    the locator's :class:`~clear_pipeline.providers.location.Placement`.
 
     ``move``: the proposed location is finer than the present one and inside
-    it. ``same``: the locator gives the present location again. ``differs``:
-    it gives a place that is not inside the present location, or not finer.
-    ``no_location``: it gives nothing."""
+    it. ``same``: the locator gives the present location again. ``differs``: a
+    place not inside the present location, or not finer. ``no_location``:
+    nothing. A promoted point carries its own admin-2 on the placement
+    (``area_id``), so a point placed by the "exact match elsewhere" rule is
+    positioned too — the gap the old hit-reconstruction missed (C-1636)."""
+    located = placement.location_id
     if not located:
         return "no_location", None
-    hit = next((h for h in hits if h.location_id == located), None)
-    if hit is None:
-        # The area the model chose, and no name geocoded inside it.
+    if placement.placed_by is location.PlacedBy.POINT:
+        lm = placement.planned_landmark
+        proposed = {
+            "kind": "point",
+            "point": {"name": lm.name, "lat": lm.lat, "lng": lm.lng, "kind": lm.kind} if lm else None,
+            "name": lm.name if lm else index.name(located),
+            "level": 4, "areaId": placement.area_id, "areaName": index.name(placement.area_id),
+        }
+        inside, level = index.inside(placement.area_id, current["id"]), 4
+    elif placement.placed_by is location.PlacedBy.ALIAS:
+        level = index.level(located)
+        proposed = {
+            "kind": "alias", "locationId": located,
+            "name": index.name(located) or placement.resolved_name,
+            "level": level, "areaId": placement.area_id, "areaName": index.name(placement.area_id),
+        }
+        inside = index.inside(placement.area_id or located, current["id"])
+        level = 4 if level is None else level  # a landmark made after the index was read
+    else:
+        # A plain area the model chose: a district it kept, or a state/country fallback.
         proposed = {
             "kind": "area", "locationId": located,
             "name": index.name(located), "level": index.level(located),
         }
         inside, level = index.inside(located, current["id"]), index.level(located)
-    elif located in points:
-        proposed = {
-            "kind": "point", "point": points[located], "name": hit.name, "level": 4,
-            "areaId": hit.area_id, "areaName": index.name(hit.area_id),
-        }
-        # The point lies inside the area the model chose.
-        inside, level = index.inside(hit.area_id, current["id"]), 4
-    else:
-        # A place alias: a CLEAR location a person mapped the spelling to.
-        level = index.level(located)
-        proposed = {
-            "kind": "alias", "locationId": located, "name": index.name(located) or hit.name,
-            "level": level, "areaId": hit.area_id, "areaName": index.name(hit.area_id),
-        }
-        inside = index.inside(hit.area_id, current["id"])
-        level = 4 if level is None else level  # a landmark made after the index was read
     if located == current["id"]:
         return "same", proposed
     if inside and level is not None and level > (current.get("level") or 0):
@@ -282,8 +236,10 @@ def decide(current: dict, located: str | None, hits: list[_Hit], points: dict, i
     return "differs", proposed
 
 
-def plan_signal(signal_id: str, points: dict, index: LocationIndex) -> dict:
-    """Locate one signal again and say what would change. Writes nothing."""
+def plan_signal(signal_id: str, index: LocationIndex) -> dict:
+    """Locate one signal again and say what would change. Writes nothing: the
+    locator runs with ``plan=True``, so a point it would create comes back as
+    the placement's ``planned_landmark`` instead."""
     row = get_signal_for_relocate(signal_id)
     if row is None:
         return {"type": "signal", "signalId": signal_id, "outcome": "skipped", "reason": "not_found"}
@@ -296,7 +252,7 @@ def plan_signal(signal_id: str, points: dict, index: LocationIndex) -> dict:
     }
     reason = skip_reason(row)
     if reason is None:
-        projected = _project(row)
+        projected = project_signal(row)
         if isinstance(projected, str):
             reason = projected
         elif not isinstance(projected[0], LocatingSource):
@@ -305,15 +261,8 @@ def plan_signal(signal_id: str, points: dict, index: LocationIndex) -> dict:
         return {**entry, "outcome": "skipped", "reason": reason}
     connector, view = projected
 
-    hits: list[_Hit] = []
-    token = _geocode_hits.set(hits)
-    try:
-        with collect_geocode_misses() as misses:
-            located = connector.locate(view)
-    finally:
-        _geocode_hits.reset(token)
-
-    outcome, proposed = decide(entry["current"], located, hits, points, index)
+    placement = connector.locate(view, plan=True)
+    outcome, proposed = decide(entry["current"], placement, index)
     return {
         **entry,
         "outcome": outcome,
@@ -324,7 +273,7 @@ def plan_signal(signal_id: str, points: dict, index: LocationIndex) -> dict:
                 "areaId": m.area_id, "areaName": index.name(m.area_id),
                 "stateId": index.state_of(m.area_id), "reason": m.reason,
             }
-            for m in misses
+            for m in placement.misses
         ],
     }
 
@@ -440,8 +389,8 @@ def run_plan(args: argparse.Namespace) -> int:
 
     index = LocationIndex(get_locations())
     failed = 0
-    with planning() as points, ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futures = {pool.submit(plan_signal, row["id"], points, index): row["id"] for row in todo}
+    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+        futures = {pool.submit(plan_signal, row["id"], index): row["id"] for row in todo}
         for number, future in enumerate(as_completed(futures), 1):
             signal_id = futures[future]
             try:
