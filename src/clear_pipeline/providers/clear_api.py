@@ -2360,6 +2360,59 @@ def record_unresolved_place_name(
     return data["recordUnresolvedPlaceName"]
 
 
+def _missing_operation(exc: ClearApiError, operation: str) -> bool:
+    """True when clear-api refused a request because it has no ``operation``
+    yet (an older clear-api): the pipeline may deploy before clear-api."""
+    text = str(exc)
+    return operation[1:] in text and any(
+        m in text for m in ("Cannot query field", "Unknown type", "Unknown argument")
+    )
+
+
+FILE_LOCATION_CHALLENGE_FROM_PIPELINE = """
+mutation FileSignalLocationChallengeFromPipeline($input: FileSignalLocationChallengeFromPipelineInput!) {
+  fileSignalLocationChallengeFromPipeline(input: $input) { id status teamId }
+}
+"""
+
+# Flipped off for the process when clear-api does not have the mutation yet.
+_file_challenge_supported = True
+
+
+def file_signal_location_challenge_from_pipeline(
+    *, signal_id: str, proposed_lat: float, proposed_lng: float,
+    proposed_name: str | None = None, note: str | None = None,
+) -> dict | None:
+    """File a Location challenge from the pipeline (origin PIPELINE): the
+    signal stays where it is and the proposed point is the place its text
+    names in another state (D-0283). clear-api assigns the team of the
+    proposed place, and returns the open challenge instead of filing a
+    second one, so a re-drain is harmless.
+
+    Returns ``{id, status, teamId}``, or None once clear-api is known not to
+    have the mutation. One attempt with a short timeout; any other failure
+    raises, and the caller decides (the drain logs and carries on)."""
+    global _file_challenge_supported
+    if not _file_challenge_supported:
+        return None
+    payload: dict = {"signalId": signal_id, "proposedLat": proposed_lat, "proposedLng": proposed_lng}
+    if proposed_name:
+        payload["proposedName"] = proposed_name
+    if note:
+        payload["note"] = note
+    try:
+        data = _execute(FILE_LOCATION_CHALLENGE_FROM_PIPELINE, {"input": payload},
+                        retries=1, timeout=_RECORD_UNRESOLVED_TIMEOUT)
+    except ClearApiError as exc:
+        if not _missing_operation(exc, "fileSignalLocationChallengeFromPipeline"):
+            raise
+        _file_challenge_supported = False
+        logger.warning("clear-api has no fileSignalLocationChallengeFromPipeline — deploy clear-api #1653; "
+                       "Location challenges are not filed for this process")
+        return None
+    return data["fileSignalLocationChallengeFromPipeline"]
+
+
 # The place-name backfill (clear_pipeline.backfill.place_names). clear-api has
 # no signal query with a date or a source filter, so the backfill lists every
 # signal inside a country with few fields, filters them itself, and reads each

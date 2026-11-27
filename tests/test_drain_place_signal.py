@@ -15,7 +15,8 @@ from unittest.mock import MagicMock, patch
 from clear_pipeline.defs.signals import placement, stages
 from clear_pipeline.defs.signals.connectors import SignalView
 from clear_pipeline.providers import location, signal
-from clear_pipeline.providers.location import GeocodeMiss, Placement, PlacedBy
+from clear_pipeline.providers import clear_api
+from clear_pipeline.providers.location import ChallengeProposal, GeocodeMiss, Placement, PlacedBy
 from clear_pipeline.signals.config import settings
 
 SUDAN = {"id": "sd", "name": "Sudan", "level": 0, "parent": None}
@@ -50,6 +51,7 @@ def drain(placed: Placement | None, *, countries: str = "sd"):
         patch.object(stages, "update_signal_location", api.update_signal_location),
         patch.object(stages, "record_unresolved_place_name", api.record_unresolved_place_name),
         patch.object(stages, "get_signal_location", api.get_signal_location),
+        patch.object(stages, "file_signal_location_challenge_from_pipeline", api.file_challenge),
     ):
         location.invalidate_locations_cache()
         yield api, stub
@@ -145,3 +147,38 @@ def test_a_failed_queue_write_does_not_fail_the_drain():
         api.record_unresolved_place_name.side_effect = RuntimeError("clear-api 500")
         row = stages._place_in_flow(VIEW, _row())
     assert row["generalLocation"]["id"] == "l4-airport"
+
+
+# ── 3. A place in a different state files a Location challenge ─────────────
+
+
+def test_a_place_in_another_state_files_a_challenge_and_keeps_the_point():
+    placed = Placement(location_id="pt-src", placed_by=PlacedBy.SOURCE_KEPT,
+                       challenge=ChallengeProposal(lat=14.2, lng=24.66, name="Kutum"))
+    with drain(placed) as (api, _):
+        row = stages._place_in_flow(VIEW, _row())
+    api.update_signal_location.assert_not_called()
+    kwargs = api.file_challenge.call_args.kwargs
+    assert (kwargs["signal_id"], kwargs["proposed_lat"], kwargs["proposed_lng"], kwargs["proposed_name"]) == (
+        "sig-1", 14.2, 24.66, "Kutum")
+    assert row["generalLocation"] == POINT
+
+
+def test_a_failed_challenge_does_not_fail_the_drain():
+    placed = Placement(location_id="pt-src", placed_by=PlacedBy.SOURCE_KEPT,
+                       challenge=ChallengeProposal(lat=14.2, lng=24.66, name="Kutum"))
+    with drain(placed) as (api, _):
+        api.file_challenge.side_effect = RuntimeError("clear-api 500")
+        row = stages._place_in_flow(VIEW, _row())
+    assert row["generalLocation"] == POINT
+
+
+def test_a_clear_api_without_the_challenge_mutation_is_asked_once():
+    error = clear_api.ClearApiError('Cannot query field "fileSignalLocationChallengeFromPipeline" on type "Mutation".')
+    with (
+        patch.object(clear_api, "_file_challenge_supported", True),
+        patch.object(clear_api, "_execute", side_effect=error) as execute,
+    ):
+        first = clear_api.file_signal_location_challenge_from_pipeline(signal_id="s", proposed_lat=1, proposed_lng=2)
+        second = clear_api.file_signal_location_challenge_from_pipeline(signal_id="s", proposed_lat=1, proposed_lng=2)
+    assert first is None and second is None and execute.call_count == 1

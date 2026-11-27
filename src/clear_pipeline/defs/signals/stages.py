@@ -70,6 +70,7 @@ from clear_pipeline.providers.clear_api import (
     pending_recomputes,
     pending_signals,
     pending_translations,
+    file_signal_location_challenge_from_pipeline,
     get_signal_location,
     record_unresolved_place_name,
     sync_event_cards,
@@ -221,6 +222,17 @@ def _place_in_flow(view: SignalView, created: dict) -> dict:
             general_location = get_signal_location(created["id"]) or general_location
         except Exception as exc:  # noqa: BLE001 — keep the saved location; grouping still works
             logger.warning("[classify_group] signal %s: could not re-read its location: %s", created["id"], exc)
+    # Last: the text names a place in another state, so the signal stayed at
+    # its source point and a person decides (D-0283). Best-effort.
+    if placement.challenge is not None:
+        try:
+            file_signal_location_challenge_from_pipeline(
+                signal_id=created["id"], proposed_lat=placement.challenge.lat,
+                proposed_lng=placement.challenge.lng, proposed_name=placement.challenge.name,
+                note=f"The text names {placement.challenge.name}, in another state than the source's point.",
+            )
+        except Exception as exc:  # noqa: BLE001 — a side note; the drain carries on
+            logger.warning("[classify_group] signal %s: could not file a Location challenge: %s", created["id"], exc)
     return {**created, "generalLocation": general_location}
 
 
