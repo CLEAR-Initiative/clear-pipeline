@@ -188,3 +188,23 @@ def test_with_plan_nothing_is_written():
     with world(names=["Hai al-Matar"]) as promoted:
         _place("Shelling hit Hai al-Matar in Nyala.")
     assert promoted == []
+
+
+# ── 2. A place in a different state ─────────────────────────────────────────
+
+
+def test_a_place_in_another_state_keeps_the_source_point_and_proposes_the_place():
+    # The source is in Nyala (South Darfur); Kutum is in North Darfur.
+    with world(names=["Kutum"]) as promoted:
+        placed = _place("Drone strike on the market in Kutum.", plan=False)
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT
+    assert placed.location_id == "sd-source-point"
+    assert placed.challenge is not None
+    assert (placed.challenge.lat, placed.challenge.lng, placed.challenge.name) == (14.2, 24.66, "Kutum")
+    assert promoted == []  # nothing is created for a proposed place
+
+
+def test_a_place_in_the_same_state_wins_over_one_in_another_state():
+    with world(names=["Kutum", "Kass"]):
+        placed = _place("Fighters moved from Kutum to Kass.")
+    assert placed.resolved_name == "Kass" and placed.challenge is None

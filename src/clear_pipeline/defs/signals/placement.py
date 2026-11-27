@@ -28,6 +28,7 @@ from dataclasses import dataclass, field, replace
 
 from clear_pipeline.providers import clear_api, geoparser, location
 from clear_pipeline.providers.location import (
+    ChallengeProposal,
     GeocodeMiss,
     PlacedBy,
     Placement,
@@ -125,7 +126,7 @@ def _place_at_source(
     names = names[:MAX_NAMED_PLACES]
     found = _Lookups(names=names)
     for name in names:
-        candidate = _exact_in_state(name, area, country_code)
+        candidate = _exact_in_state(name, area, country_code) or _exact_elsewhere(name, area, country_code)
         if candidate is not None:
             candidate.km = _km((lat, lng), (candidate.lat, candidate.lng))
             found.candidates.append(candidate)
@@ -135,9 +136,18 @@ def _place_at_source(
         area_id=area.district_id or area.state_id, names_in_text=tuple(names),
         misses=tuple(found.misses),
     )
-    if not found.candidates:
-        return kept
-    primary = min(found.candidates, key=lambda c: c.km if c.km is not None else math.inf)
+    in_state = [c for c in found.candidates if c.state_id == area.state_id]
+    elsewhere = [c for c in found.candidates if c.state_id != area.state_id]
+    if not in_state:
+        if not elsewhere:
+            return kept
+        # A different state is a different district, and grouping keys on the
+        # district: the signal stays at the source's coordinates and a person
+        # decides whether the text place is right (D-0283).
+        first = elsewhere[0]
+        return replace(kept, selected_name=first.name,
+                       challenge=ChallengeProposal(lat=first.lat, lng=first.lng, name=first.name))
+    primary = min(in_state, key=lambda c: c.km if c.km is not None else math.inf)
     return replace(kept, **_as_location(primary), area_id=area.state_id, resolved_name=primary.name,
                    selected_name=primary.name)
 
@@ -169,6 +179,21 @@ def _exact_in_state(name: str, area: SourceArea, country_code: str) -> Candidate
     return Candidate(
         name=name, lat=hit.lat, lng=hit.lng, kind=hit.kind, location_id=hit.location_id,
         state_id=area.state_id, exact=True,
+    )
+
+
+def _exact_elsewhere(name: str, area: SourceArea, country_code: str) -> Candidate | None:
+    """The gazetteer's exact match for the name anywhere in the country, with
+    the state that holds it. Asked when the source's state has no match: a hit
+    here is in another state."""
+    if not area.country_id:
+        return None
+    hit = geoparser.exact_gazetteer_match(name, country_code, within_location_id=area.country_id)
+    if hit is None:
+        return None
+    return Candidate(
+        name=name, lat=hit.lat, lng=hit.lng, kind=hit.kind, location_id=hit.location_id,
+        state_id=_source_area(hit.lat, hit.lng).state_id, exact=True,
     )
 
 
