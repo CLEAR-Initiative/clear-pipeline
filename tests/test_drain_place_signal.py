@@ -262,3 +262,60 @@ def test_when_clear_api_cannot_list_locations_the_source_point_stays():
 def test_a_signal_with_a_source_point_is_not_held_while_the_locator_is_down():
     with patch.object(settings, "placement_flow_country_codes", "sd"):
         assert stages._needs_locating(_row()) is False
+
+
+# ── 6. Text-only connectors use the same path ───────────────────────────────
+
+
+def test_a_text_only_connector_uses_place_signal_for_an_enabled_country():
+    placed = Placement(location_id="sd-ndr", placed_by=PlacedBy.AREA_CHOSEN)
+    with (
+        patch.object(settings, "placement_flow_country_codes", "sd"),
+        patch.object(placement, "place_signal", return_value=placed) as flow,
+        patch.object(location, "locate_in_country") as today,
+    ):
+        got = placement.locate_from_text("t", "text", "Sudan", country_code="SD")
+    assert got is placed and flow.call_args.kwargs == {"country_code": "sd", "plan": False}
+    today.assert_not_called()
+
+
+def test_a_text_only_connector_keeps_the_locator_of_today_when_the_setting_is_empty():
+    with (
+        patch.object(settings, "placement_flow_country_codes", ""),
+        patch.object(placement, "place_signal") as flow,
+        patch.object(location, "locate_in_country", return_value="today") as today,
+    ):
+        assert placement.locate_from_text("t", "text", "Sudan", country_code="sd") == "today"
+    flow.assert_not_called()
+    today.assert_called_once()
+
+
+def test_a_text_only_signal_writes_its_other_sites():
+    connector = stages.CONNECTORS_BY_SOURCE[settings.sudan_war_x_source_name]
+    placed = Placement(location_id="l4-kutum", placed_by=PlacedBy.POINT,
+                       other_sites=(OtherSite(name="Tawila", location_id="l4-tawila"),))
+    row = _row(source={"name": settings.sudan_war_x_source_name}, generalLocation=None)
+    with (
+        patch.object(type(connector), "locate", return_value=placed),
+        patch.object(stages, "update_signal_location", return_value={"generalLocation": {"id": "l4-kutum"}}),
+        patch.object(stages, "set_signal_other_sites") as sites,
+        patch.object(stages, "record_unresolved_place_name"),
+    ):
+        stages._locate_if_unplaced(connector, VIEW, row)
+    sites.assert_called_once_with(signal_id="sig-1", sites=[{"locationId": "l4-tawila", "name": "Tawila"}])
+
+
+def test_a_country_only_alert_takes_the_text_only_path_and_waits_out_an_outage():
+    from shapely.geometry import box
+
+    country_row = _row(generalLocation={"id": "sd", "name": "Sudan", "level": 0, "ancestorIds": []})
+    placed = Placement(location_id="sd-ndr", placed_by=PlacedBy.AREA_CHOSEN)
+    with (
+        patch.object(settings, "placement_flow_country_codes", "sd"),
+        patch.object(location, "_area_shape", return_value=box(22.0, 8.0, 38.0, 22.0)),
+        patch.object(placement, "place_signal", return_value=placed) as flow,
+    ):
+        got = placement.place_drained_signal(country_row, "t", "text")
+        held = stages._needs_locating(country_row)
+    assert got is placed and "source_point" not in flow.call_args.kwargs
+    assert held is True

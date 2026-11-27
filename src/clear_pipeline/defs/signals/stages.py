@@ -37,7 +37,7 @@ from clear_pipeline.defs.signals.connectors import (
     LocatingSource,
     SignalView,
 )
-from clear_pipeline.defs.signals.placement import PlacedBy, place_drained_signal
+from clear_pipeline.defs.signals.placement import PlacedBy, country_only, place_drained_signal
 from clear_pipeline.defs.signals.poll_sensor import build_poll_sensor
 from clear_pipeline.providers.alert import escalate_to_alert
 from clear_pipeline.providers.jev import JevError
@@ -91,7 +91,7 @@ from clear_pipeline.providers.translate import (
     configured_target_locales,
     translate_and_upsert,
 )
-from clear_pipeline.signals.config import settings
+from clear_pipeline.signals.config import placement_flow_countries, settings
 
 _redis = redis.from_url(settings.redis_url)
 logger = logging.getLogger(__name__)
@@ -151,9 +151,20 @@ def _event_location_id(created: dict) -> str | None:
 
 
 def _needs_locating(created: dict) -> bool:
-    """True iff the drain would call the LLM to place this signal (``_locate_if_unplaced``)."""
+    """True iff the drain would call the LLM to place this signal and must hold
+    it while the LLM is down: a locating connector's signal with no location
+    (``_locate_if_unplaced``), or, in the one flow, a country-only alert
+    (``place_drained_signal``'s text-only path). A signal with source
+    coordinates drains at them instead (D-0263)."""
     connector = CONNECTORS_BY_SOURCE.get((created.get("source") or {}).get("name") or "")
-    return isinstance(connector, LocatingSource) and not _event_location_id(created)
+    if isinstance(connector, LocatingSource) and not _event_location_id(created):
+        return True
+    if not placement_flow_countries() or (created.get("generalLocation") or {}).get("level") != 0:
+        return False
+    try:
+        return country_only(created) is not None
+    except Exception:  # noqa: BLE001 — cannot tell while clear-api is down: hold it
+        return True
 
 
 # Drained sources whose signals never need the locator, so they drain while it's down.
@@ -264,6 +275,14 @@ def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
         logger.info("[classify_group] signal %s: no location resolved", created["id"])
         return created
     updated = update_signal_location(created["id"], placement.location_id)
+    if placement.other_sites:
+        # The one flow (place_signal) found other places in the text.
+        try:
+            set_signal_other_sites(signal_id=created["id"], sites=[
+                {"locationId": site.location_id, "name": site.name}
+                for site in placement.other_sites if site.location_id])
+        except Exception as exc:  # noqa: BLE001 — a side note; the drain carries on
+            logger.warning("[classify_group] signal %s: could not store its other sites: %s", created["id"], exc)
     if updated.get("locationCorrectedAt"):
         # A person decided this Signal's location (clear-api ADR-0024): clear-api
         # kept it, and the drain groups on the kept location below.

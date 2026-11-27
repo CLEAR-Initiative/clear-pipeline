@@ -163,7 +163,15 @@ def place_drained_signal(created: dict, title: str | None, text: str | None) -> 
         return None
     point = source_point(created)
     if point is None:
-        return None
+        if not placement_flow_countries():
+            return None
+        alert = country_only(created)
+        if alert is None:
+            return None
+        country, code = alert
+        # No coordinates, only the country: the text-only path, which an
+        # outage holds, as it holds every text-only signal.
+        return place_signal(title, text, country, country_code=code)
     lat, lng, location_id = point
     country_code = geoparser.country_from_coords(lat, lng)
     if not country_code or country_code not in placement_flow_countries():
@@ -178,6 +186,35 @@ def place_drained_signal(created: dict, title: str | None, text: str | None) -> 
         return None
     return place_signal(title, text, country, country_code=country_code,
                         source_point=(lat, lng), source_location_id=location_id)
+
+
+def locate_from_text(
+    title: str | None, text: str | None, country: str, *, country_code: str | None = None, plan: bool = False,
+) -> Placement:
+    """The location of a signal that arrives with no coordinates, for a
+    locating connector (sudan-war-x, darfur24, INSO, IOM DTM): ``place_signal``
+    for a country of ``placement_flow_country_codes``, else the locator of
+    today. One entry point, so a connector holds no rule."""
+    if country_code and country_code.lower() in placement_flow_countries():
+        return place_signal(title, text, country, country_code=country_code.lower(), plan=plan)
+    return location.locate_in_country(title, text, country, country_code=country_code, plan=plan)
+
+
+def country_only(created: dict) -> tuple[str, str] | None:
+    """``(country name, ISO2)`` of a drained signal placed at a country of the
+    setting only (a country-only alert from a source with coordinates), which
+    takes the text-only path. None otherwise."""
+    loc = created.get("generalLocation") or {}
+    if created.get("locationCorrectedAt") or loc.get("level") != 0 or not loc.get("id"):
+        return None
+    shape = location._area_shape(loc["id"])
+    if shape is None:
+        return None
+    point = shape.representative_point()
+    code = geoparser.country_from_coords(point.y, point.x)
+    if not code or code not in placement_flow_countries():
+        return None
+    return loc.get("name") or "", code
 
 
 def _country_name(loc: dict) -> str | None:

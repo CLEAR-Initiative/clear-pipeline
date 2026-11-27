@@ -287,7 +287,7 @@ def test_connector_is_located_by_the_drain():
 def test_connector_locates_within_the_bulletins_country():
     view = SignalView(external_id="e", title="t", timestamp="", description="d",
                       location_name="Sudan")
-    with patch(f"{_CONNECTORS}.locate_in_country",
+    with patch(f"{_CONNECTORS}.locate_from_text",
                return_value=Placement("l4", PlacedBy.POINT)) as locate:
         assert IOMDTMFlashAlertsConnector().locate(view).location_id == "l4"
     locate.assert_called_once_with("t", "d", "Sudan", country_code="sd", plan=False)
@@ -296,7 +296,7 @@ def test_connector_locates_within_the_bulletins_country():
 def test_connector_without_a_country_code_is_not_geocoded():
     view = SignalView(external_id="e", title="t", timestamp="", description="d",
                       location_name="Nigeria")
-    with patch(f"{_CONNECTORS}.locate_in_country",
+    with patch(f"{_CONNECTORS}.locate_from_text",
                return_value=Placement("ng-borno", PlacedBy.AREA_CHOSEN)) as locate:
         assert IOMDTMFlashAlertsConnector().locate(view).location_id == "ng-borno"
     locate.assert_called_once_with("t", "d", "Nigeria", country_code=None, plan=False)
@@ -304,7 +304,7 @@ def test_connector_without_a_country_code_is_not_geocoded():
 
 def test_connector_without_a_country_is_not_located():
     view = SignalView(external_id="e", title="t", timestamp="")
-    with patch(f"{_CONNECTORS}.locate_in_country") as locate:
+    with patch(f"{_CONNECTORS}.locate_from_text") as locate:
         assert IOMDTMFlashAlertsConnector().locate(view).location_id is None
     locate.assert_not_called()
 
@@ -314,7 +314,7 @@ def test_connector_lets_a_locations_outage_through():
     # drain defers the bulletin instead.
     view = SignalView(external_id="e", title="t", timestamp="", description="d",
                       location_name="Sudan")
-    with patch(f"{_CONNECTORS}.locate_in_country", side_effect=LocationsUnavailableError("down")), \
+    with patch(f"{_CONNECTORS}.locate_from_text", side_effect=LocationsUnavailableError("down")), \
          pytest.raises(LocationsUnavailableError):
         IOMDTMFlashAlertsConnector().locate(view)
 
@@ -322,6 +322,6 @@ def test_connector_lets_a_locations_outage_through():
 def test_connector_fails_when_no_llm_is_usable():
     view = SignalView(external_id="e", title="t", timestamp="", description="d",
                       location_name="Sudan")
-    with patch(f"{_CONNECTORS}.locate_in_country", side_effect=LLMUnavailableError("billing")), \
+    with patch(f"{_CONNECTORS}.locate_from_text", side_effect=LLMUnavailableError("billing")), \
          pytest.raises(LLMUnavailableError):
         IOMDTMFlashAlertsConnector().locate(view)

@@ -46,7 +46,7 @@ def _locate(view, l0=L0, located="sd-nd-tawila"):
     connector = InsoConnector()
     with (
         patch.object(connectors, "get_locations_by_level", return_value=l0) as levels,
-        patch.object(connectors, "locate_in_country",
+        patch.object(connectors, "locate_from_text",
                      return_value=Placement(located, PlacedBy.AREA_CHOSEN)) as locate,
     ):
         result = connector.locate(view)
@@ -109,7 +109,7 @@ def test_countries_are_fetched_once_per_connector():
     connector = InsoConnector()
     with (
         patch.object(connectors, "get_locations_by_level", return_value=L0) as levels,
-        patch.object(connectors, "locate_in_country", return_value="sd"),
+        patch.object(connectors, "locate_from_text", return_value="sd"),
     ):
         connector.locate(_view())
         connector.locate(_view())
@@ -127,7 +127,7 @@ def test_locate_lets_an_outage_through(error):
     # Pinning to the country would lose the district for good; the drain defers the incident instead.
     with (
         patch.object(connectors, "get_locations_by_level", return_value=L0),
-        patch.object(connectors, "locate_in_country", side_effect=error),
+        patch.object(connectors, "locate_from_text", side_effect=error),
         pytest.raises(type(error)),
     ):
         InsoConnector().locate(_view())
