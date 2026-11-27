@@ -154,7 +154,20 @@ def source_point(created: dict) -> tuple[float, float, str] | None:
     return lat, lng, loc["id"]
 
 
-def place_drained_signal(created: dict, title: str | None, text: str | None) -> Placement | None:
+def flow_source_point(created: dict) -> tuple[float, float, str] | None:
+    """The source point of a signal that the one flow places with it (its
+    country is in the setting, and no person decided its location), else
+    None."""
+    point = source_point(created)
+    if point is None or created.get("locationCorrectedAt"):
+        return None
+    code = geoparser.country_from_coords(point[0], point[1])
+    return point if code and code in placement_flow_countries() else None
+
+
+def place_drained_signal(
+    created: dict, title: str | None, text: str | None, *, plan: bool = False,
+) -> Placement | None:
     """The Placement of a drained signal with source coordinates in a country
     of ``placement_flow_country_codes``, or None when the one flow does not
     apply to it: the setting does not name its country, it has no source
@@ -171,7 +184,7 @@ def place_drained_signal(created: dict, title: str | None, text: str | None) -> 
         country, code = alert
         # No coordinates, only the country: the text-only path, which an
         # outage holds, as it holds every text-only signal.
-        return place_signal(title, text, country, country_code=code)
+        return place_signal(title, text, country, country_code=code, plan=plan)
     lat, lng, location_id = point
     country_code = geoparser.country_from_coords(lat, lng)
     if not country_code or country_code not in placement_flow_countries():
@@ -185,7 +198,7 @@ def place_drained_signal(created: dict, title: str | None, text: str | None) -> 
     if not country:
         return None
     return place_signal(title, text, country, country_code=country_code,
-                        source_point=(lat, lng), source_location_id=location_id)
+                        source_point=(lat, lng), source_location_id=location_id, plan=plan)
 
 
 def locate_from_text(

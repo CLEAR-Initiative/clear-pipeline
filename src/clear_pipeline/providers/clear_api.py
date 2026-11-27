@@ -2481,7 +2481,7 @@ query BackfillSignal($id: String!) {
     source { id name }
     originLocation { id name level ancestorIds }
     destinationLocation { id name level ancestorIds }
-    generalLocation { id name level ancestorIds }
+    generalLocation { id name level ancestorIds geometry pointType }
   }
 }
 """
