@@ -37,7 +37,7 @@ from clear_pipeline.defs.signals.connectors import (
     LocatingSource,
     SignalView,
 )
-from clear_pipeline.defs.signals.placement import PlacedBy, country_only, place_drained_signal
+from clear_pipeline.defs.signals.placement import PlacedBy, place_drained_signal
 from clear_pipeline.defs.signals.poll_sensor import build_poll_sensor
 from clear_pipeline.providers.alert import escalate_to_alert
 from clear_pipeline.providers.jev import JevError
@@ -91,7 +91,7 @@ from clear_pipeline.providers.translate import (
     configured_target_locales,
     translate_and_upsert,
 )
-from clear_pipeline.signals.config import placement_flow_countries, settings
+from clear_pipeline.signals.config import settings
 
 _redis = redis.from_url(settings.redis_url)
 logger = logging.getLogger(__name__)
@@ -152,19 +152,11 @@ def _event_location_id(created: dict) -> str | None:
 
 def _needs_locating(created: dict) -> bool:
     """True iff the drain would call the LLM to place this signal and must hold
-    it while the LLM is down: a locating connector's signal with no location
-    (``_locate_if_unplaced``), or, in the one flow, a country-only alert
-    (``place_drained_signal``'s text-only path). A signal with source
-    coordinates drains at them instead (D-0263)."""
+    it while the LLM is down (``_locate_if_unplaced``). A signal of the one
+    flow with source coordinates drains at them, and a country-only alert at
+    its country, instead (D-0263)."""
     connector = CONNECTORS_BY_SOURCE.get((created.get("source") or {}).get("name") or "")
-    if isinstance(connector, LocatingSource) and not _event_location_id(created):
-        return True
-    if not placement_flow_countries() or (created.get("generalLocation") or {}).get("level") != 0:
-        return False
-    try:
-        return country_only(created) is not None
-    except Exception:  # noqa: BLE001 — cannot tell while clear-api is down: hold it
-        return True
+    return isinstance(connector, LocatingSource) and not _event_location_id(created)
 
 
 # Drained sources whose signals never need the locator, so they drain while it's down.

@@ -305,7 +305,7 @@ def test_a_text_only_signal_writes_its_other_sites():
     sites.assert_called_once_with(signal_id="sig-1", sites=[{"locationId": "l4-tawila", "name": "Tawila"}])
 
 
-def test_a_country_only_alert_takes_the_text_only_path_and_waits_out_an_outage():
+def test_a_country_only_alert_takes_the_text_only_path():
     from shapely.geometry import box
 
     country_row = _row(generalLocation={"id": "sd", "name": "Sudan", "level": 0, "ancestorIds": []})
@@ -316,6 +316,21 @@ def test_a_country_only_alert_takes_the_text_only_path_and_waits_out_an_outage()
         patch.object(placement, "place_signal", return_value=placed) as flow,
     ):
         got = placement.place_drained_signal(country_row, "t", "text")
-        held = stages._needs_locating(country_row)
     assert got is placed and "source_point" not in flow.call_args.kwargs
-    assert held is True
+    # Never held: a held head of a source queue would stop signals with coordinates.
+    assert stages._needs_locating(country_row) is False
+
+
+def test_in_an_outage_a_country_only_alert_drains_at_its_country():
+    country_row = _row(generalLocation={"id": "sd", "name": "Sudan", "level": 0, "ancestorIds": []})
+    with (
+        patch.object(settings, "placement_flow_country_codes", "sd"),
+        patch.object(location, "_area_shape", side_effect=clear_api.ClearApiError("502")),
+        patch.object(stages, "update_signal_location") as update,
+        patch.object(stages, "set_signal_other_sites"),
+    ):
+        placed = placement.place_drained_signal(country_row, "t", "text")
+        row = stages._place_in_flow(VIEW, country_row)
+    assert placed.placed_by is PlacedBy.COUNTRY and placed.location_id == "sd"
+    update.assert_not_called()
+    assert row["generalLocation"]["id"] == "sd"

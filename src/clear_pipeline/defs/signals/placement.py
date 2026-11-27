@@ -178,13 +178,20 @@ def place_drained_signal(
     if point is None:
         if not placement_flow_countries():
             return None
-        alert = country_only(created)
-        if alert is None:
-            return None
-        country, code = alert
-        # No coordinates, only the country: the text-only path, which an
-        # outage holds, as it holds every text-only signal.
-        return place_signal(title, text, country, country_code=code, plan=plan)
+        current = (created.get("generalLocation") or {}).get("id")
+        try:
+            alert = country_only(created)
+            if alert is None:
+                return None
+            country, code = alert
+            # No coordinates, only the country: the text-only path.
+            return place_signal(title, text, country, country_code=code, plan=plan)
+        except _OUTAGES as exc:
+            # Not held, unlike a push feed's post: it drains at its country,
+            # as before the flow, so it never blocks the queue that signals
+            # with coordinates drain through while the model is down.
+            logger.warning("[place] country-only alert %s stays at its country (%s)", created.get("id"), exc)
+            return Placement(location_id=current, placed_by=PlacedBy.COUNTRY, area_id=current)
     lat, lng, location_id = point
     country_code = geoparser.country_from_coords(lat, lng)
     if not country_code or country_code not in placement_flow_countries():
