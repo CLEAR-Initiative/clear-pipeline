@@ -122,6 +122,7 @@ SCHEMA = Schema(
     NestedField(27, "gender", StringType(), required=False),
     NestedField(28, "age_group", StringType(), required=False),
     NestedField(29, "aggregation_level", StringType(), required=False),
+    NestedField(32, "displacement_scope", StringType(), required=False),
 )
 
 
@@ -140,6 +141,7 @@ def iom_dtm_flash_alerts_displacement_flows_silver() -> dg.MaterializeResult:
             "measure_kind": "flow",
             "movement_type": "displacement",
             "population_type": "IDP",
+            "displacement_scope": "internal",
             "report_id": None,
             "household_size": None,
         }
