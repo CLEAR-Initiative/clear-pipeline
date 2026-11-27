@@ -274,7 +274,11 @@ def plan_signal(signal_id: str, index: LocationIndex) -> dict:
         "publishedAt": row.get("publishedAt"),
         "current": {k: (row.get("generalLocation") or {}).get(k) for k in ("id", "name", "level")},
     }
-    flow = placement.flow_source_point(row) is not None
+    # The one flow's signals, as the drain picks them: a source point in a
+    # country of the setting, or a country-only alert of such a country.
+    flow = placement.flow_source_point(row) is not None or (
+        bool(placement.placement_flow_countries()) and placement.country_only(row) is not None
+    )
     reason = skip_reason(row)
     if reason is None:
         projected = project_signal(row)
@@ -296,6 +300,9 @@ def plan_signal(signal_id: str, index: LocationIndex) -> dict:
         **entry,
         "outcome": outcome,
         "proposed": proposed,
+        # A plan of the one flow stores its other sites, an empty set too: it
+        # replaces what an earlier run stored.
+        "flow": flow,
         "otherSites": [
             {"name": site.name, "locationId": site.location_id,
              "point": ({"name": site.planned_landmark.name, "lat": site.planned_landmark.lat,
@@ -560,15 +567,51 @@ def apply_sites(entry: dict) -> int:
     return len(sites)
 
 
-def apply_entry(entry: dict, *, move: bool, misses: list[dict], sites: bool = False) -> dict:
+def sites_may_be_written(entry: dict, *, moved_before: bool) -> str | None:
+    """Why the other sites of a plan line must not be written now, or None.
+    Read from the signal as it is now, like a move: not after a person
+    corrected it, not with an open challenge, and only at the location the
+    plan saw (or anywhere once an earlier run moved it)."""
+    row = get_signal_for_relocate(entry["signalId"])
+    if row is None:
+        return "not_found"
+    if row.get("retracted"):
+        return "retracted"
+    if row.get("locationCorrectedAt"):
+        return "corrected_by_a_person"
+    if row.get("locationChallenge"):
+        return "open_location_challenge"
+    if not moved_before and (row.get("generalLocation") or {}).get("id") != entry["current"]["id"]:
+        return "location_changed_since_the_plan"
+    return None
+
+
+def apply_entry(
+    entry: dict, *, move: bool, misses: list[dict], sites: bool = False, moved_before: bool = False,
+) -> dict:
     """Write one signal: its move when ``move``, its other sites when
     ``sites``, then each of ``misses``. The result is the line for the log:
-    what was done, so that the next run does not do it again."""
+    what was done, so that the next run does not do it again. A failed sites
+    write after a move is noted (``sitesError``), so the move is logged and
+    the next run writes only the sites."""
     result: dict = {"type": "applied", "signalId": entry["signalId"]}
     if move:
         result["move"] = apply_move(entry)
-    if sites and result.get("move", "moved") == "moved":
-        result["sites"] = apply_sites(entry)
+        moved_before = result["move"] == "moved"
+    if sites:
+        if move and not moved_before:
+            pass  # the move did not happen: the sites wait with it
+        else:
+            blocked = None if move else sites_may_be_written(entry, moved_before=moved_before)
+            if blocked:
+                result["sites"] = blocked
+            else:
+                try:
+                    result["sites"] = apply_sites(entry)
+                except SystemExit:
+                    raise
+                except Exception as exc:  # noqa: BLE001 — the move above stays logged
+                    result["sitesError"] = str(exc)[:300]
     recorded = []
     for miss in misses:
         row = record_unresolved_place_name(
@@ -589,18 +632,25 @@ def apply_entry(entry: dict, *, move: bool, misses: list[dict], sites: bool = Fa
     return result
 
 
-def read_applied(log_path: Path) -> tuple[set[str], set[tuple[str, tuple]]]:
-    """What earlier runs did: the signals whose move was tried, and the names
-    recorded for each signal."""
+def read_applied(log_path: Path) -> tuple[set[str], set[tuple[str, tuple]], set[str], set[str]]:
+    """What earlier runs did: the signals whose move was tried, the names
+    recorded for each signal, the signals whose sites are done, and the
+    signals an earlier run moved."""
     moved: set[str] = set()
     recorded: set[tuple[str, tuple]] = set()
+    sites_done: set[str] = set()
+    moved_ok: set[str] = set()
     if log_path.exists():
         for line in read_lines(log_path, repair=True):
-            if "move" in line or "sites" in line:
+            if "move" in line:
                 moved.add(line["signalId"])
+                if line["move"] == "moved":
+                    moved_ok.add(line["signalId"])
+            if "sites" in line:
+                sites_done.add(line["signalId"])
             for item in line.get("recorded") or []:
                 recorded.add((line["signalId"], tuple(item["key"])))
-    return moved, recorded
+    return moved, recorded, sites_done, moved_ok
 
 
 def run_apply(args: argparse.Namespace) -> int:
@@ -612,7 +662,7 @@ def run_apply(args: argparse.Namespace) -> int:
             "Location ids differ between hosts: make a plan against this host."
         )
     log_path = plan.with_suffix(plan.suffix + ".applied")
-    moved, recorded = read_applied(log_path)
+    moved, recorded, sites_done, moved_ok = read_applied(log_path)
     log = _Lines(log_path)
 
     # What is left for each signal: its move, and the names that pass the
@@ -621,8 +671,8 @@ def run_apply(args: argparse.Namespace) -> int:
     work: list[tuple[dict, bool, list[dict], bool]] = []
     for entry in entries.values():
         move = entry.get("outcome") == "move" and entry["signalId"] not in moved
-        sites = (bool(entry.get("otherSites")) and entry.get("outcome") in ("move", "same")
-                 and entry["signalId"] not in moved)
+        sites = (bool(entry.get("flow")) and "otherSites" in entry
+                 and entry.get("outcome") in ("move", "same") and entry["signalId"] not in sites_done)
         misses = list({
             queue_key(m): m
             for m in entry.get("misses") or []
@@ -648,12 +698,16 @@ def run_apply(args: argparse.Namespace) -> int:
     for number, (entry, move, misses, sites) in enumerate(work, 1):
         try:
             with pipeline_run(RUN_KIND_REPLAY, run_id=run_id):
-                result = apply_entry(entry, move=move, misses=misses, sites=sites)
+                result = apply_entry(entry, move=move, misses=misses, sites=sites,
+                                     moved_before=entry["signalId"] in moved_ok)
         except Exception as exc:  # noqa: BLE001 — one signal; run again to try it again
             failed += 1
             logger.warning("signal %s failed: %s", entry["signalId"], exc)
             continue
         log.write(result)
+        if "sitesError" in result:
+            failed += 1
+            logger.warning("signal %s: its other sites failed: %s", entry["signalId"], result["sitesError"])
         if "move" in result:
             moves[result["move"]] += 1
         statuses.update(r["status"] for r in result.get("recorded") or [])

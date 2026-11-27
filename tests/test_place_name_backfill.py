@@ -589,12 +589,17 @@ def test_without_the_setting_a_level_4_signal_is_not_located_again():
     place.assert_not_called()
 
 
+def _sites_entry(sites):
+    return {"signalId": "s1", "outcome": "same", "flow": True, "current": {"id": "pt-src"}, "otherSites": sites}
+
+
 def test_apply_stores_the_other_sites_and_creates_their_points():
-    entry = {"signalId": "s1", "outcome": "same", "otherSites": [
+    entry = _sites_entry([
         {"name": "Camp", "locationId": "loc-camp", "point": None},
         {"name": "Kass", "locationId": None, "point": {"name": "Kass", "lat": 12.5, "lng": 24.3, "kind": "admin"}},
-    ]}
+    ])
     with (
+        patch.object(backfill, "get_signal_for_relocate", return_value=dataminr_signal()),
         patch.object(backfill, "find_or_create_landmark_l4",
                      return_value={"locationId": "l4-kass", "abortedReason": None}) as promote,
         patch.object(backfill, "set_signal_other_sites", return_value=True) as sites,
@@ -604,6 +609,57 @@ def test_apply_stores_the_other_sites_and_creates_their_points():
     sites.assert_called_once_with(signal_id="s1", sites=[
         {"locationId": "loc-camp", "name": "Camp"}, {"locationId": "l4-kass", "name": "Kass"}])
     assert result["sites"] == 2
+
+
+def test_apply_sends_an_empty_set_to_clear_old_sites():
+    with (
+        patch.object(backfill, "get_signal_for_relocate", return_value=dataminr_signal()),
+        patch.object(backfill, "set_signal_other_sites", return_value=True) as sites,
+    ):
+        backfill.apply_entry(_sites_entry([]), move=False, misses=[], sites=True)
+    sites.assert_called_once_with(signal_id="s1", sites=[])
+
+
+def test_apply_writes_no_sites_for_a_signal_a_person_corrected_since_the_plan():
+    corrected = {**dataminr_signal(), "locationCorrectedAt": "2026-11-27T10:00:00Z"}
+    with (
+        patch.object(backfill, "get_signal_for_relocate", return_value=corrected),
+        patch.object(backfill, "set_signal_other_sites") as sites,
+    ):
+        result = backfill.apply_entry(_sites_entry([{"name": "Camp", "locationId": "c", "point": None}]),
+                                      move=False, misses=[], sites=True)
+    sites.assert_not_called()
+    assert result["sites"] == "corrected_by_a_person"
+
+
+def test_a_failed_sites_write_after_a_move_is_retried_alone(tmp_path):
+    plan = tmp_path / "one.jsonl"
+    entry = {**_sites_entry([{"name": "Camp", "locationId": "loc-camp", "point": None}]), "type": "signal",
+             "outcome": "move", "misses": [], "proposed": {"kind": "area", "locationId": "loc-x"}}
+    plan.write_text(json.dumps({"type": "header", "host": backfill.api_host()}) + "\n" + json.dumps(entry) + "\n")
+    args = backfill.build_parser().parse_args(["apply", "--plan", str(plan)])
+    moved_signal = {**dataminr_signal(), "generalLocation": {"id": "loc-x", "level": 2}}
+    with (
+        patch.object(backfill, "apply_move", return_value="moved") as move,
+        patch.object(backfill, "pipeline_run"),
+        patch.object(backfill, "get_signal_for_relocate", return_value=moved_signal),
+        patch.object(backfill, "set_signal_other_sites", side_effect=[RuntimeError("502"), True]) as sites,
+    ):
+        assert backfill.run_apply(args) == 1  # the sites failed
+        assert backfill.run_apply(args) == 0  # the next run writes only the sites
+    assert move.call_count == 1 and sites.call_count == 2
+
+
+def test_plan_takes_a_country_only_alert_of_an_enabled_country_on_the_flow():
+    from shapely.geometry import box as _box
+
+    row = {**dataminr_signal(), "generalLocation": {"id": "sd", "name": "Sudan", "level": 0, "ancestorIds": []}}
+    placed = Placement(location_id="sd-wk", placed_by=location.PlacedBy.AREA_CHOSEN, area_id="sd-wk")
+    with flow(placed) as place, patch.object(backfill, "get_signal_for_relocate", return_value=row), \
+            patch.object(location, "_area_shape", return_value=_box(22.0, 8.0, 38.0, 22.0)):
+        entry = backfill.plan_signal("s1", INDEX)
+    assert entry["flow"] is True and entry["outcome"] == "move"
+    assert "source_point" not in place.call_args.kwargs
 
 
 def test_plan_with_signal_id_locates_only_that_signal(tmp_path):
