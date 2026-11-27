@@ -677,3 +677,18 @@ def test_plan_with_signal_id_locates_only_that_signal(tmp_path):
     assert [c.args[0] for c in plan.call_args_list] == ["s1"]
     header = json.loads(out.read_text().splitlines()[0])
     assert header["signalIds"] == ["s1"]
+
+
+def test_apply_writes_the_sites_a_push_feed_line_got_from_place_signal(tmp_path):
+    plan = tmp_path / "x.jsonl"
+    entry = {"type": "signal", "signalId": "s1", "outcome": "same", "flow": False, "current": {"id": "sd-wk"},
+             "misses": [], "otherSites": [{"name": "Camp", "locationId": "loc-camp", "point": None}]}
+    plan.write_text(json.dumps({"type": "header", "host": backfill.api_host()}) + "\n" + json.dumps(entry) + "\n")
+    args = backfill.build_parser().parse_args(["apply", "--plan", str(plan)])
+    with (
+        patch.object(backfill, "pipeline_run"),
+        patch.object(backfill, "get_signal_for_relocate", return_value=signal()),
+        patch.object(backfill, "set_signal_other_sites", return_value=True) as sites,
+    ):
+        assert backfill.run_apply(args) == 0
+    sites.assert_called_once_with(signal_id="s1", sites=[{"locationId": "loc-camp", "name": "Camp"}])

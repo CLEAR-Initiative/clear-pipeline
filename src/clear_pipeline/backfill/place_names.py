@@ -671,7 +671,10 @@ def run_apply(args: argparse.Namespace) -> int:
     work: list[tuple[dict, bool, list[dict], bool]] = []
     for entry in entries.values():
         move = entry.get("outcome") == "move" and entry["signalId"] not in moved
-        sites = (bool(entry.get("flow")) and "otherSites" in entry
+        # A line of the one flow writes its set even when empty (it clears an
+        # earlier run's); a push feed's line that place_signal gave sites to
+        # (its connector took the flow) writes them too.
+        sites = ("otherSites" in entry and (bool(entry.get("flow")) or bool(entry["otherSites"]))
                  and entry.get("outcome") in ("move", "same") and entry["signalId"] not in sites_done)
         misses = list({
             queue_key(m): m
