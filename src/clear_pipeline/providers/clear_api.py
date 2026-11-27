@@ -2610,6 +2610,27 @@ def get_dataminr_source_id() -> str:
 # ─── Population / Geometry helpers ────────────────────────────────────────────
 
 
+LOCATION_PLACEMENT = """
+query LocationPlacement($lat: Float!, $lng: Float!) {
+  locationPlacement(lat: $lat, lng: $lng) {
+    id
+    name
+    level
+    ancestorIds
+  }
+}
+"""
+
+
+def location_placement(lat: float, lng: float) -> dict | None:
+    """The existing admin area a point falls in (district, else state, else
+    country), as clear-api's PostGIS lookup places it: ``{id, name, level,
+    ancestorIds}`` with ancestors nearest first. None outside every area CLEAR
+    covers. Read-only."""
+    result = _execute(LOCATION_PLACEMENT, {"lat": lat, "lng": lng})
+    return result.get("locationPlacement")
+
+
 def get_location_with_geometry(location_id: str) -> dict | None:
     result = _execute(GET_LOCATION_WITH_GEOMETRY, {"id": location_id})
     return result.get("location")
