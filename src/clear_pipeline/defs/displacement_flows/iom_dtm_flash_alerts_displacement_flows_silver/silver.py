@@ -29,6 +29,8 @@ def assign_flow_ids(external_id: str, rows: list[dict]) -> None:
             f"|u={row['unit_type']}|g={row['gender'] or ''}|a={row['age_group'] or ''}"
         )
         quotes_by_id.setdefault(row["flow_id"], []).append(row["relevant_text"])
+    # Deliberately fails the run instead of quarantining at extraction: these assets run only by hand,
+    # so a person sees the quotes and fixes the saved answer or the prompt.
     for flow_id, quotes in quotes_by_id.items():
         if len(quotes) > 1:
             listed = "\n".join(f'  - "{q}"' for q in quotes)
