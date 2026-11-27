@@ -30,6 +30,10 @@ class ExtractedFlow(BaseModel):
     start: str | None = Field(None, description="Start of the period as written, as YYYY-MM-DD, YYYY-MM or YYYY; null when not stated.")
     end: str | None = Field(None, description="End of the period as written, same format as start; null when not stated.")
     parent: int | None = Field(None, description="Position (1-based) of an earlier flow in this list that this figure is a part of; else null.")
+    gender: Literal["M", "F", "Both"] | None = Field(
+        None, description="Who figure counts by sex as written: M (men/boys), F (women/girls), Both (stated as both); null when not stated.")
+    age_group: Literal["<5", "5-17", "18-59", "60+"] | None = Field(
+        None, description="The age band figure counts, when written as one of these bands; null when not stated.")
 
 
 def stated_range(value: str) -> tuple[date, date, Literal["Day", "Month", "Year"]]:
@@ -102,11 +106,13 @@ def get_valid_extracted_ids(s3, bucket: str, primary_model: str) -> set[str]:
     }
 
 
-def read_all(s3, bucket: str, primary_model: str) -> list[tuple[SavedExtractedFlowList, bool]]:
-    """Every saved file of every logic version, each with whether it is in `primary_model`'s current one."""
+def read_all(s3, bucket: str, primary_model: str) -> list[tuple[SavedExtractedFlowList, str, bool]]:
+    """Every saved file of every logic version, each with that version and whether it is
+    `primary_model`'s current one."""
     latest = _logic_version(primary_model)
     keys = [k for k in lake.list_keys(s3, bucket, S3_PREFIX) if k.endswith(".json") and not k.endswith(_MANIFEST)]
     return [
-        (SavedExtractedFlowList.model_validate(lake.read_json(s3, bucket, k)), k.split("/")[-2] == latest)
+        (SavedExtractedFlowList.model_validate(lake.read_json(s3, bucket, k)), version, version == latest)
         for k in keys
+        for version in [k.split("/")[-2]]
     ]

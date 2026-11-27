@@ -3,7 +3,7 @@ from datetime import date
 
 import dagster as dg
 from pyiceberg.schema import Schema
-from pyiceberg.types import BooleanType, DateType, ListType, LongType, NestedField, StringType, StructType
+from pyiceberg.types import BooleanType, DateType, DoubleType, ListType, LongType, NestedField, StringType, StructType
 
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import extracted_flow_store
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.extracted_flow_store import (
@@ -16,15 +16,26 @@ from clear_pipeline.providers.llm import get_llm_environment_variable
 from clear_pipeline.signals.config import settings
 
 
-def normalize_name(name: str) -> str:
-    return " ".join(name.replace("’", "'").lower().split())
+def assign_flow_ids(external_id: str, rows: list[dict]) -> None:
+    """Set each row's `flow_id` from its identity columns and turn its `parent` row into `parent_flow_id`;
+    raise ValueError when two rows share a `flow_id`."""
+    def names(places: list[dict]) -> str:
+        return json.dumps(sorted({p["location_name_raw"] for p in places}), ensure_ascii=False)
 
-
-def flow_key(external_id: str, origins: list[str], destinations: list[str], unit: str) -> str:
-    def names(places: list[str]) -> str:
-        return json.dumps(sorted({normalize_name(p) for p in places}), ensure_ascii=False)
-
-    return f"{external_id}|o={names(origins)}|d={names(destinations)}|u={unit}"
+    quotes_by_id: dict[str, list[str]] = {}
+    for row in rows:
+        row["flow_id"] = (
+            f"{external_id}|o={names(row['origin_locations'])}|d={names(row['destination_locations'])}"
+            f"|u={row['unit_type']}|g={row['gender'] or ''}|a={row['age_group'] or ''}"
+        )
+        quotes_by_id.setdefault(row["flow_id"], []).append(row["relevant_text"])
+    for flow_id, quotes in quotes_by_id.items():
+        if len(quotes) > 1:
+            listed = "\n".join(f'  - "{q}"' for q in quotes)
+            raise ValueError(f'{external_id}: {len(quotes)} rows share flow_id "{flow_id}"\n{listed}')
+    for row in rows:
+        parent = row.pop("parent")
+        row["parent_flow_id"] = parent["flow_id"] if parent else None
 
 
 def _places(names: list[str]) -> list[dict]:
@@ -42,7 +53,7 @@ def _date(stated: str | None, parent: dict | None, side: str) -> tuple[date | No
     return (last if side == "end" else first), accuracy
 
 
-def to_rows(external_id: str, extracted: ExtractedFlowList) -> list[dict]:
+def convert_extracted_flows_to_silver_rows(external_id: str, extracted: ExtractedFlowList) -> list[dict]:
     """One row per extracted flow; a child takes its parent's origins and any date it doesn't state
     more precisely, and a percentage becomes a figure of its parent."""
     rows: list[dict] = []
@@ -64,9 +75,14 @@ def to_rows(external_id: str, extracted: ExtractedFlowList) -> list[dict]:
             "end_date_accuracy": end_accuracy,
             "origin_locations": _places(origins),
             "destination_locations": _places(f.destinations),
-            "flow_key": flow_key(external_id, origins, f.destinations, f.unit),
-            "parent_flow_key": parent["flow_key"] if parent else None,
+            "parent": parent,
+            "relevant_text": f.quote,
+            "gender": f.gender,
+            "age_group": f.age_group,
+            # Both sexes with no age band is everyone, so it adds up with other totals.
+            "aggregation_level": "disaggregated" if f.gender in ("M", "F") or f.age_group else "total",
         })
+    assign_flow_ids(external_id, rows)
     return rows
 
 
@@ -76,8 +92,8 @@ def _place_list(field_id: int, name: str) -> NestedField:
 
 
 SCHEMA = Schema(
-    NestedField(1, "flow_key", StringType(), required=False),
-    NestedField(2, "parent_flow_key", StringType(), required=False),
+    NestedField(1, "flow_id", StringType(), required=False),
+    NestedField(2, "parent_flow_id", StringType(), required=False),
     NestedField(3, "value", LongType(), required=False),
     NestedField(4, "unit_type", StringType(), required=False),
     NestedField(5, "value_qualifier", StringType(), required=False),
@@ -88,6 +104,19 @@ SCHEMA = Schema(
     _place_list(10, "origin_locations"),
     _place_list(13, "destination_locations"),
     NestedField(16, "is_latest", BooleanType(), required=False),
+    NestedField(17, "signal_id", StringType(), required=False),
+    NestedField(18, "relevant_text", StringType(), required=False),
+    NestedField(19, "source_provider", StringType(), required=False),
+    NestedField(20, "recording_date", DateType(), required=False),
+    NestedField(21, "extractor_version", StringType(), required=False),
+    NestedField(22, "measure_kind", StringType(), required=False),
+    NestedField(23, "movement_type", StringType(), required=False),
+    NestedField(24, "population_type", StringType(), required=False),
+    NestedField(25, "report_id", StringType(), required=False),
+    NestedField(26, "household_size", DoubleType(), required=False),
+    NestedField(27, "gender", StringType(), required=False),
+    NestedField(28, "age_group", StringType(), required=False),
+    NestedField(29, "aggregation_level", StringType(), required=False),
 )
 
 
@@ -96,9 +125,21 @@ def iom_dtm_flash_alerts_displacement_flows_silver() -> dg.MaterializeResult:
     """Displacement flows of every saved IOM DTM flash alert answer, rebuilt in full; no LLM call."""
     primary = get_llm_environment_variable("extraction", "MODEL", required=True)
     rows = [
-        {**row, "is_latest": is_latest}
-        for saved, is_latest in extracted_flow_store.read_all(lake.s3_client(), settings.s3_bucket, primary)
-        for row in to_rows(saved.external_id, saved)
+        {
+            **row,
+            "is_latest": is_latest,
+            "signal_id": saved.signal_id,
+            "source_provider": settings.iom_dtm_flash_alerts_source_name,
+            "recording_date": date.fromisoformat(saved.published_at[:10]),
+            "extractor_version": version,
+            "measure_kind": "flow",
+            "movement_type": None,
+            "population_type": None,
+            "report_id": None,
+            "household_size": None,
+        }
+        for saved, version, is_latest in extracted_flow_store.read_all(lake.s3_client(), settings.s3_bucket, primary)
+        for row in convert_extracted_flows_to_silver_rows(saved.external_id, saved)
     ]
     overwrite(ensure_table("silver", "iom_dtm_flash_alerts_displacement_flows", SCHEMA), rows)
     return dg.MaterializeResult(metadata={"rows": len(rows)})

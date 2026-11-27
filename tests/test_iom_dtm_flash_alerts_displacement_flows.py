@@ -19,6 +19,7 @@ from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_fl
     ExtractedFlowList,
     SavedExtractedFlowList,
 )
+from clear_pipeline.defs.gx_pipeline.signal_ids import signal_id
 from clear_pipeline.defs.iceberg_catalog import catalog
 from clear_pipeline.signals.config import settings
 
@@ -141,7 +142,7 @@ def _al_fasher_14_s3() -> _FakeS3:
 def test_extracted_asset_saves_the_answer_of_each_flash_alert():
     s3 = _al_fasher_14_s3()
     _extract_al_fasher_14(s3, "m")
-    [(saved, _)] = extracted_flow_store.read_all(s3, "b", "m")
+    [(saved, _, _)] = extracted_flow_store.read_all(s3, "b", "m")
     assert (saved.external_id, saved.model, saved.flows) == (_AL_FASHER_14.external_id, "m", _flows().flows)
 
 
@@ -174,7 +175,7 @@ def test_extracted_asset_keeps_the_answers_of_each_model():
     s3 = _al_fasher_14_s3()
     _extract_al_fasher_14(s3, "model-a")
     _extract_al_fasher_14(s3, "model-b")
-    assert sorted(s.model for s, _ in extracted_flow_store.read_all(s3, "b", "model-a")) == ["model-a", "model-b"]
+    assert sorted(s.model for s, _, _ in extracted_flow_store.read_all(s3, "b", "model-a")) == ["model-a", "model-b"]
 
 
 def test_extracted_asset_quarantines_a_rejected_answer_and_keeps_running():
@@ -206,7 +207,7 @@ def test_extracted_answer_is_latest_only_under_the_primary_model():
     s3 = _al_fasher_14_s3()
     _extract_al_fasher_14(s3, "fallback")
     _extract_al_fasher_14(s3, "primary")
-    got = sorted((s.model, latest) for s, latest in extracted_flow_store.read_all(s3, "b", "primary"))
+    got = sorted((s.model, latest) for s, _, latest in extracted_flow_store.read_all(s3, "b", "primary"))
     assert got == [("fallback", False), ("primary", True)]
 
 
@@ -262,7 +263,8 @@ def _silver_rows(tmp_path, external_id: str, extracted: ExtractedFlowList, prima
     """Materialize the silver asset over one answer saved by model "m" and return the table's rows."""
     s3 = _FakeS3({})
     extracted_flow_store.save(s3, "b", SavedExtractedFlowList(
-        external_id=external_id, signal_id="sig", published_at="2026-04-30T00:00:00Z", model="m", flows=extracted.flows,
+        external_id=external_id, signal_id=signal_id(external_id), published_at="2026-04-30T00:00:00Z", model="m",
+        flows=extracted.flows,
     ))
     with (
         patch("clear_pipeline.defs.signals.lake.s3_client", return_value=s3),
@@ -284,13 +286,13 @@ def test_silver_rows_are_latest_only_under_the_primary_model(tmp_path):
 def test_silver_table_holds_the_golden_rows_of_a_saved_answer(tmp_path):
     rows = _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows())
 
-    value_by_key = {r["flow_key"]: r["value"] for r in rows}
+    value_by_key = {r["flow_id"]: r["value"] for r in rows}
     got = [
         (r["value"], r["unit_type"], r["value_qualifier"],
          r["start_date"], r["start_date_accuracy"], r["end_date"], r["end_date_accuracy"],
          [o["location_name_raw"] for o in r["origin_locations"]],
          [d["location_name_raw"] for d in r["destination_locations"]],
-         value_by_key.get(r["parent_flow_key"]))
+         value_by_key.get(r["parent_flow_id"]))
         for r in sorted(rows, key=lambda r: -r["value"])
     ]
     # Al Fasher Update 14 in flows.json: children take the parent's origins and dates (period_source = parent_row).
@@ -303,6 +305,89 @@ def test_silver_table_holds_the_golden_rows_of_a_saved_answer(tmp_path):
         (30159, "households", "estimate", *window, origin, [], None),
         (11491, "people", "approximately", *window, origin, ["Tawila locality"], 91208),
     ]
+
+
+def test_silver_rows_carry_their_signal_quote_source_recording_date_and_logic_version(tmp_path):
+    extracted = _flows()
+
+    rows = _silver_rows(tmp_path, _AL_FASHER_14.external_id, extracted)
+
+    got = sorted(
+        (r["signal_id"], r["relevant_text"], r["source_provider"], r["recording_date"], r["extractor_version"])
+        for r in rows
+    )
+    assert got == sorted(
+        (signal_id(_AL_FASHER_14.external_id), f.quote, "iom_dtm_flash_alerts", date(2026, 4, 30),
+         extracted_flow_store._logic_version("m"))
+        for f in extracted.flows
+    )
+
+
+@pytest.mark.parametrize(("gender", "age_group", "aggregation_level"), [
+    (None, None, "total"),
+    ("Both", None, "total"),
+    ("F", None, "disaggregated"),
+    (None, "<5", "disaggregated"),
+    ("Both", "60+", "disaggregated"),
+])
+def test_silver_row_is_disaggregated_only_when_it_counts_a_demographic_subset(
+    tmp_path, gender, age_group, aggregation_level,
+):
+    rows = _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows({"gender": gender, "age_group": age_group}))
+
+    [row] = [r for r in rows if r["value"] == 138194]
+    assert (row["gender"], row["age_group"], row["aggregation_level"]) == (gender, age_group, aggregation_level)
+
+
+@pytest.mark.parametrize("split", [{"gender": "F"}, {"age_group": "<5"}])
+def test_silver_rows_split_by_gender_or_age_have_their_own_flow_id(tmp_path, split):
+    same_place = {"destinations": ["Al Fasher locality"]}
+    rows = _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows({}, {}, {}, same_place, {**same_place, **split}))
+
+    assert len({r["flow_id"] for r in rows}) == len(rows)
+
+
+def _row(quote: str, origins: list[str], parent: dict | None = None) -> dict:
+    places = [{"location_name_raw": n} for n in origins]
+    return {"relevant_text": quote, "origin_locations": places, "destination_locations": [], "unit_type": "people",
+            "gender": None, "age_group": None, "parent": parent}
+
+
+def test_assign_flow_ids_links_each_row_to_its_direct_parent():
+    total = _row("5,000 fled Al Fasher", ["Al Fasher"])
+    tawila = {**_row("of whom 60% to Tawila", [], total), "destination_locations": [{"location_name_raw": "Tawila"}]}
+    children = {**_row("of those, 25% under 5", [], tawila), "age_group": "<5"}
+    rows = [total, tawila, children]
+
+    silver.assign_flow_ids("a:1", rows)
+
+    assert [r["parent_flow_id"] for r in rows] == [None, total["flow_id"], tawila["flow_id"]]
+    assert all("parent" not in r for r in rows)
+
+
+def test_assign_flow_ids_keeps_place_names_as_written():
+    rows = [_row("5,000 fled Al Fasher", ["Al Fasher"]), _row("5,000 fled al  fasher", ["al  fasher"])]
+
+    silver.assign_flow_ids("a:1", rows)
+
+    assert rows[0]["flow_id"] != rows[1]["flow_id"]
+
+
+def test_assign_flow_ids_raises_with_both_quotes_when_two_rows_share_an_id():
+    rows = [_row("5,000 fled A and B", ["A", "B"]), _row("up from 3,000 who fled B and A", ["B", "A"])]
+
+    with pytest.raises(ValueError, match="a:1: 2 rows share flow_id") as e:
+        silver.assign_flow_ids("a:1", rows)
+    assert '"5,000 fled A and B"' in str(e.value) and '"up from 3,000 who fled B and A"' in str(e.value)
+
+
+def test_silver_rows_are_flows_with_their_undecided_columns_null(tmp_path):
+    rows = _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows())
+
+    got = {
+        (r["measure_kind"], r["movement_type"], r["population_type"], r["report_id"], r["household_size"]) for r in rows
+    }
+    assert got == {("flow", None, None, None, None)}
 
 
 _Q_ZAMZAM = [
@@ -350,3 +435,19 @@ def test_silver_percentage_child_rounds_halves_up(tmp_path):
 
     # flows.csv row cmvz0rnyj000lrsyrof5bi0g4-05: 10% of 436,685 = 43,668.5 → 43,669.
     assert sorted(r["value"] for r in rows) == [43669, 436685]
+
+
+def test_silver_percentage_of_a_percentage_child_counts_from_its_parents_value(tmp_path):
+    quote = "Of 2,000 IDPs displaced from Zamzam Camp, 60% arrived in Tawila; of those, 25% were children under 5."
+    extracted = ExtractedFlowList.model_validate({"flows": [
+        {"quote": quote, "figure": 2000, "unit": "people", "origins": ["Zamzam Camp"]},
+        {"quote": quote, "percentage": 60, "unit": "people", "destinations": ["Tawila locality"], "parent": 1},
+        {"quote": quote, "percentage": 25, "unit": "people", "destinations": ["Tawila locality"], "age_group": "<5",
+         "parent": 2},
+    ]})
+
+    rows = _silver_rows(tmp_path, "iom_dtm_flash_alert:nested-percentages", extracted)
+
+    value_by_key = {r["flow_id"]: r["value"] for r in rows}
+    got = sorted((r["value"], value_by_key.get(r["parent_flow_id"])) for r in rows)
+    assert got == [(300, 1200), (1200, 2000), (2000, None)]
