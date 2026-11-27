@@ -711,7 +711,7 @@ def test_the_gazetteer_client_drops_the_argument_on_an_older_clear_api():
 # ── incident site over impact area (location-v3), country-scoped (location-v4) ─
 
 def test_prompt_prefers_the_incident_site_over_the_impact_area():
-    assert location.LOCATION_PROMPT_VERSION == "location-v5"
+    assert location.LOCATION_PROMPT_VERSION == "location-v6"
     assert "belongs to the site's district, not the country" in location.SYSTEM_PROMPT
     assert "or the places named span several states, use the country-level Sudan entry" in location.SYSTEM_PROMPT
 
@@ -1745,10 +1745,20 @@ def test_region_phrases_and_natural_features_are_told_from_places(name, region):
     assert location._names_region_or_feature(name, "Sudan") is region
 
 
+def test_the_location_prompt_gives_no_real_place_as_an_example():
+    # The model copied the examples for posts that do not name them (#1652),
+    # and with placeholders alone it answered in Arabic script (#1694).
+    prompt = location.system_prompt("Sudan")
+    for name in ("Tendalti", "El Fasher", "Um Sufaifa"):
+        assert name not in prompt
+    assert "written in Latin letters even when the text is in Arabic" in prompt
+
+
 def test_the_location_prompt_is_unchanged_by_the_place_names_call():
     # Its wording is fragile: the new output is a separate call, with its own
-    # version. (location-v5 took the district examples out of rule 3, #1412.)
-    assert location.LOCATION_PROMPT_VERSION == "location-v5"
+    # version. (location-v5 took the district examples out of rule 3, #1412;
+    # location-v6 the place examples out of rule 4, #1694.)
+    assert location.LOCATION_PROMPT_VERSION == "location-v6"
     assert location.PLACE_NAMES_PROMPT_VERSION == "place-names-v1"
     assert "place_names" not in location.system_prompt("Sudan")
 

@@ -161,7 +161,7 @@ def resolve_country_only_location(name: str | None) -> str | None:
 
 
 # Bump whenever SYSTEM_PROMPT below changes (see CLASSIFY_PROMPT_VERSION for rationale).
-LOCATION_PROMPT_VERSION = "location-v5"
+LOCATION_PROMPT_VERSION = "location-v6"
 
 _SYSTEM_PROMPT_TEMPLATE = """You are a geolocation extraction assistant for a humanitarian crisis monitoring system focused on {country}.
 
@@ -186,7 +186,7 @@ IMPORTANT RULES:
    - Use a state only when no place inside it is named
    - If no specific location in {country} is mentioned, or the places named span several states, use the country-level {country} entry
 
-4. Set "place_name" to the most specific named place your answer is based on (for displacement, the origin's): a town, village, neighbourhood or named facility, in its usual English spelling (e.g. "Tendalti", "El Fasher", "Um Sufaifa"). Use null when the text names only a state or the country.
+4. Set "place_name" to the most specific named place your answer is based on (for displacement, the origin's): a town, village, neighbourhood or named facility, in its usual English spelling, written in Latin letters even when the text is in Arabic (e.g. "<town name>", "<village name>", "<facility name>"). Use null when the text names only a state or the country.
 
 5. If the signal is NOT about {country} at all (e.g., only about a neighbouring country, with no {country} connection), return all fields as null.
 
