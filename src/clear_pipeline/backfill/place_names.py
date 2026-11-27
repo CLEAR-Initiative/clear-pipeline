@@ -41,6 +41,18 @@ When the locator now reads another state, the signal stays (outcome
 A moved signal stays in its event. Events are not re-grouped here (ticket
 #1316).
 
+One signal, by id, with the same rules as the drain (V6, #1692):
+
+    python -m clear_pipeline.backfill.place_names plan --signal-id <id> --out one.jsonl
+    python -m clear_pipeline.backfill.place_names apply --plan one.jsonl --min-signals 1
+
+A named signal of any source is checked as the drain would. One with a
+source point in a country of ``placement_flow_country_codes`` is placed by
+``place_signal`` with that point, at any level: it may move inside the
+source's state. The plan line also holds its other sites, which ``apply``
+stores (``setSignalOtherSites``), and the Location challenge place_signal
+proposes, which ``apply`` does not file (the drain files challenges).
+
 A person can hold a move back before ``apply``: change the ``outcome`` of its
 line in the plan file from ``move`` to ``held``. ``apply`` moves only the lines
 that say ``move``; it still records the names of a held line.
@@ -70,6 +82,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from clear_pipeline.defs.signals import placement
 from clear_pipeline.defs.signals.connectors import LocatingSource
 from clear_pipeline.defs.signals.stages import project_signal
 from clear_pipeline.providers import location
@@ -80,6 +93,7 @@ from clear_pipeline.providers.clear_api import (
     get_signal_for_relocate,
     pipeline_run,
     record_unresolved_place_name,
+    set_signal_other_sites,
     signals_in_location,
     update_signal_location,
 )
@@ -148,7 +162,9 @@ def parse_time(value: Any) -> datetime | None:
 def skip_reason(row: dict) -> str | None:
     """Why a signal must not be located again, or None. Read from the signal
     as it is now: ``plan`` asks before it pays for a model call, ``apply``
-    asks again before it writes."""
+    asks again before it writes. A signal that the one flow places with its
+    source point (``placement.flow_source_point``) is located again at any
+    level: place_signal's rules decide, as in the drain."""
     if row.get("retracted"):
         return "retracted"
     if row.get("locationCorrectedAt"):
@@ -162,7 +178,7 @@ def skip_reason(row: dict) -> str | None:
     general = row.get("generalLocation")
     if not general:
         return "no_location"
-    if (general.get("level") or 0) > MAX_LEVEL:
+    if (general.get("level") or 0) > MAX_LEVEL and placement.flow_source_point(row) is None:
         return "district_or_finer"
     return None
 
@@ -191,7 +207,7 @@ def choose_candidates(
 
 # ── plan: locate, and write nothing ──────────────────────────────────────────
 
-def decide(current: dict, placement: location.Placement, index: LocationIndex):
+def decide(current: dict, placement: location.Placement, index: LocationIndex, *, flow: bool = False):
     """The outcome for one signal and the location proposed for it, read from
     the locator's :class:`~clear_pipeline.providers.location.Placement`.
 
@@ -204,6 +220,10 @@ def decide(current: dict, placement: location.Placement, index: LocationIndex):
     located = placement.location_id
     if not located:
         return "no_location", None
+    if flow and placement.placed_by is location.PlacedBy.SOURCE_KEPT:
+        # place_signal kept the source point: nothing moves.
+        return "same", {"kind": "area", "locationId": located, "name": current.get("name"),
+                        "level": current.get("level")}
     if placement.placed_by is location.PlacedBy.POINT:
         lm = placement.planned_landmark
         proposed = {
@@ -231,6 +251,10 @@ def decide(current: dict, placement: location.Placement, index: LocationIndex):
         inside, level = index.inside(located, current["id"]), index.level(located)
     if located == current["id"]:
         return "same", proposed
+    if flow:
+        # place_signal moves a signal only inside the source's state, and
+        # proposes a challenge for another state: its rules decided already.
+        return "move", proposed
     if inside and level is not None and level > (current.get("level") or 0):
         return "move", proposed
     return "differs", proposed
@@ -250,30 +274,51 @@ def plan_signal(signal_id: str, index: LocationIndex) -> dict:
         "publishedAt": row.get("publishedAt"),
         "current": {k: (row.get("generalLocation") or {}).get(k) for k in ("id", "name", "level")},
     }
+    # The one flow's signals, as the drain picks them: a source point in a
+    # country of the setting, or a country-only alert of such a country.
+    flow = placement.flow_source_point(row) is not None or (
+        bool(placement.placement_flow_countries()) and placement.country_only(row) is not None
+    )
     reason = skip_reason(row)
     if reason is None:
         projected = project_signal(row)
         if isinstance(projected, str):
             reason = projected
-        elif not isinstance(projected[0], LocatingSource):
+        elif not flow and not isinstance(projected[0], LocatingSource):
             reason = "source_has_no_locator"
     if reason:
         return {**entry, "outcome": "skipped", "reason": reason}
     connector, view = projected
 
-    placement = connector.locate(view, plan=True)
-    outcome, proposed = decide(entry["current"], placement, index)
+    if flow:
+        # The same rules as the drain: place_signal with the source point.
+        placed = placement.place_drained_signal(row, view.title, view.full_text or view.description, plan=True)
+    else:
+        placed = connector.locate(view, plan=True)
+    outcome, proposed = decide(entry["current"], placed, index, flow=flow)
     return {
         **entry,
         "outcome": outcome,
         "proposed": proposed,
+        # A plan of the one flow stores its other sites, an empty set too: it
+        # replaces what an earlier run stored.
+        "flow": flow,
+        "otherSites": [
+            {"name": site.name, "locationId": site.location_id,
+             "point": ({"name": site.planned_landmark.name, "lat": site.planned_landmark.lat,
+                        "lng": site.planned_landmark.lng, "kind": site.planned_landmark.kind}
+                       if site.planned_landmark else None)}
+            for site in placed.other_sites
+        ],
+        "challenge": ({"lat": placed.challenge.lat, "lng": placed.challenge.lng, "name": placed.challenge.name}
+                      if placed.challenge else None),
         "misses": [
             {
                 "name": m.name, "nameAr": m.name_ar, "countryCode": m.country_code,
                 "areaId": m.area_id, "areaName": index.name(m.area_id),
                 "stateId": index.state_of(m.area_id), "reason": m.reason,
             }
-            for m in placement.misses
+            for m in placed.misses
         ],
     }
 
@@ -344,22 +389,26 @@ class _Lines:
 
 def run_plan(args: argparse.Namespace) -> int:
     out = Path(args.out)
-    since = parse_time(args.since)
+    signal_ids = sorted(set(args.signal_id or []))
+    since = parse_time(args.since) if args.since else None
     until = parse_time(args.until) if args.until else None
-    if since is None or (args.until and until is None):
-        raise SystemExit("--since and --until take a date: YYYY-MM-DD")
+    if not signal_ids and (since is None or (args.until and until is None)):
+        raise SystemExit("--since and --until take a date: YYYY-MM-DD (or name signals with --signal-id)")
     sources = sorted(set(args.source or [settings.sudan_war_x_source_name]))
     header = {
         "type": "header", "host": api_host(), "country": args.country, "sources": sources,
-        "since": since.isoformat(), "until": until.isoformat() if until else None,
+        "since": since.isoformat() if since else None, "until": until.isoformat() if until else None,
     }
+    if signal_ids:
+        header = {"type": "header", "host": api_host(), "signalIds": signal_ids}
 
     done: set[str] = set()
     # An empty file is a run that stopped before its first line.
     continues = out.exists() and out.stat().st_size > 0
     if continues:
         old_header, entries = read_plan(out, repair=True)
-        same = all(old_header.get(k) == header[k] for k in ("host", "country", "sources", "since", "until"))
+        same = all(old_header.get(k) == header.get(k)
+                   for k in ("host", "country", "sources", "since", "until", "signalIds"))
         if not same:
             raise SystemExit(f"{out} is a plan for other signals or another host. Use another --out.")
         # A signal that failed is tried again.
@@ -368,22 +417,28 @@ def run_plan(args: argparse.Namespace) -> int:
     if not continues:
         lines.write({**header, "createdAt": datetime.now(timezone.utc).isoformat()})
 
-    country_id = location.resolve_country_only_location(args.country)
-    if not country_id:
-        raise SystemExit(f"{args.country!r} is not a country in clear-api")
-    print(f"Reading the signals in {args.country} from {header['host']} …", flush=True)
-    rows = signals_in_location(country_id)
-    candidates, left_out = choose_candidates(rows, sources=set(sources), since=since, until=until)
-    todo = [row for row in candidates if row["id"] not in done]
-    in_plan = len(candidates) - len(todo)
-    if args.limit is not None:
-        todo = todo[: args.limit]
-    print(
-        f"{len(rows)} signals read. {len(candidates)} to locate again "
-        f"({in_plan} are in the plan already). This run locates {len(todo)}.",
-    )
-    for reason, count in left_out.most_common():
-        print(f"  left out, {reason}: {count}")
+    if signal_ids:
+        # Named signals, of any source: plan_signal checks each one as the
+        # drain would (and skips one that must not move).
+        todo = [{"id": sid} for sid in signal_ids if sid not in done]
+        print(f"{len(signal_ids)} signals named. This run locates {len(todo)}.", flush=True)
+    else:
+        country_id = location.resolve_country_only_location(args.country)
+        if not country_id:
+            raise SystemExit(f"{args.country!r} is not a country in clear-api")
+        print(f"Reading the signals in {args.country} from {header['host']} …", flush=True)
+        rows = signals_in_location(country_id)
+        candidates, left_out = choose_candidates(rows, sources=set(sources), since=since, until=until)
+        todo = [row for row in candidates if row["id"] not in done]
+        in_plan = len(candidates) - len(todo)
+        if args.limit is not None:
+            todo = todo[: args.limit]
+        print(
+            f"{len(rows)} signals read. {len(candidates)} to locate again "
+            f"({in_plan} are in the plan already). This run locates {len(todo)}.",
+        )
+        for reason, count in left_out.most_common():
+            print(f"  left out, {reason}: {count}")
     if args.count_only or not todo:
         return 0
 
@@ -496,13 +551,67 @@ def apply_move(entry: dict) -> str:
     return "moved"
 
 
-def apply_entry(entry: dict, *, move: bool, misses: list[dict]) -> dict:
-    """Write one signal: its move when ``move``, then each of ``misses``.
-    The result is the line for the log: what was done, so that the next run
-    does not do it again."""
+def apply_sites(entry: dict) -> int:
+    """Store the planned other sites of one signal, creating the points they
+    need. Returns how many were stored."""
+    sites = []
+    for site in entry.get("otherSites") or []:
+        location_id = site.get("locationId")
+        if not location_id and site.get("point"):
+            promo = find_or_create_landmark_l4(**site["point"])
+            location_id = None if promo.get("abortedReason") else promo.get("locationId")
+        if location_id:
+            sites.append({"locationId": location_id, "name": site["name"]})
+    if not set_signal_other_sites(signal_id=entry["signalId"], sites=sites):
+        raise SystemExit("clear-api has no setSignalOtherSites. Deploy clear-api #1690 first.")
+    return len(sites)
+
+
+def sites_may_be_written(entry: dict, *, moved_before: bool) -> str | None:
+    """Why the other sites of a plan line must not be written now, or None.
+    Read from the signal as it is now, like a move: not after a person
+    corrected it, not with an open challenge, and only at the location the
+    plan saw (or anywhere once an earlier run moved it)."""
+    row = get_signal_for_relocate(entry["signalId"])
+    if row is None:
+        return "not_found"
+    if row.get("retracted"):
+        return "retracted"
+    if row.get("locationCorrectedAt"):
+        return "corrected_by_a_person"
+    if row.get("locationChallenge"):
+        return "open_location_challenge"
+    if not moved_before and (row.get("generalLocation") or {}).get("id") != entry["current"]["id"]:
+        return "location_changed_since_the_plan"
+    return None
+
+
+def apply_entry(
+    entry: dict, *, move: bool, misses: list[dict], sites: bool = False, moved_before: bool = False,
+) -> dict:
+    """Write one signal: its move when ``move``, its other sites when
+    ``sites``, then each of ``misses``. The result is the line for the log:
+    what was done, so that the next run does not do it again. A failed sites
+    write after a move is noted (``sitesError``), so the move is logged and
+    the next run writes only the sites."""
     result: dict = {"type": "applied", "signalId": entry["signalId"]}
     if move:
         result["move"] = apply_move(entry)
+        moved_before = result["move"] == "moved"
+    if sites:
+        if move and not moved_before:
+            pass  # the move did not happen: the sites wait with it
+        else:
+            blocked = None if move else sites_may_be_written(entry, moved_before=moved_before)
+            if blocked:
+                result["sites"] = blocked
+            else:
+                try:
+                    result["sites"] = apply_sites(entry)
+                except SystemExit:
+                    raise
+                except Exception as exc:  # noqa: BLE001 — the move above stays logged
+                    result["sitesError"] = str(exc)[:300]
     recorded = []
     for miss in misses:
         row = record_unresolved_place_name(
@@ -523,18 +632,25 @@ def apply_entry(entry: dict, *, move: bool, misses: list[dict]) -> dict:
     return result
 
 
-def read_applied(log_path: Path) -> tuple[set[str], set[tuple[str, tuple]]]:
-    """What earlier runs did: the signals whose move was tried, and the names
-    recorded for each signal."""
+def read_applied(log_path: Path) -> tuple[set[str], set[tuple[str, tuple]], set[str], set[str]]:
+    """What earlier runs did: the signals whose move was tried, the names
+    recorded for each signal, the signals whose sites are done, and the
+    signals an earlier run moved."""
     moved: set[str] = set()
     recorded: set[tuple[str, tuple]] = set()
+    sites_done: set[str] = set()
+    moved_ok: set[str] = set()
     if log_path.exists():
         for line in read_lines(log_path, repair=True):
             if "move" in line:
                 moved.add(line["signalId"])
+                if line["move"] == "moved":
+                    moved_ok.add(line["signalId"])
+            if "sites" in line:
+                sites_done.add(line["signalId"])
             for item in line.get("recorded") or []:
                 recorded.add((line["signalId"], tuple(item["key"])))
-    return moved, recorded
+    return moved, recorded, sites_done, moved_ok
 
 
 def run_apply(args: argparse.Namespace) -> int:
@@ -546,23 +662,28 @@ def run_apply(args: argparse.Namespace) -> int:
             "Location ids differ between hosts: make a plan against this host."
         )
     log_path = plan.with_suffix(plan.suffix + ".applied")
-    moved, recorded = read_applied(log_path)
+    moved, recorded, sites_done, moved_ok = read_applied(log_path)
     log = _Lines(log_path)
 
     # What is left for each signal: its move, and the names that pass the
     # threshold and are not recorded yet. A name counts once per signal.
     named = signals_per_name(entries)
-    work: list[tuple[dict, bool, list[dict]]] = []
+    work: list[tuple[dict, bool, list[dict], bool]] = []
     for entry in entries.values():
         move = entry.get("outcome") == "move" and entry["signalId"] not in moved
+        # A line of the one flow writes its set even when empty (it clears an
+        # earlier run's); a push feed's line that place_signal gave sites to
+        # (its connector took the flow) writes them too.
+        sites = ("otherSites" in entry and (bool(entry.get("flow")) or bool(entry["otherSites"]))
+                 and entry.get("outcome") in ("move", "same") and entry["signalId"] not in sites_done)
         misses = list({
             queue_key(m): m
             for m in entry.get("misses") or []
             if len(named[queue_key(m)]) >= args.min_signals
             and (entry["signalId"], queue_key(m)) not in recorded
         }.values())
-        if move or misses:
-            work.append((entry, move, misses))
+        if move or misses or sites:
+            work.append((entry, move, misses, sites))
     if args.limit is not None:
         work = work[: args.limit]
     print(
@@ -577,15 +698,19 @@ def run_apply(args: argparse.Namespace) -> int:
     # A replay: clear-api logs each move as one (clear-api ADR-0020). The run
     # id is the plan's file name, so a plan applied in several goes is one run.
     run_id = f"place-names-backfill:{plan.name}"
-    for number, (entry, move, misses) in enumerate(work, 1):
+    for number, (entry, move, misses, sites) in enumerate(work, 1):
         try:
             with pipeline_run(RUN_KIND_REPLAY, run_id=run_id):
-                result = apply_entry(entry, move=move, misses=misses)
+                result = apply_entry(entry, move=move, misses=misses, sites=sites,
+                                     moved_before=entry["signalId"] in moved_ok)
         except Exception as exc:  # noqa: BLE001 — one signal; run again to try it again
             failed += 1
             logger.warning("signal %s failed: %s", entry["signalId"], exc)
             continue
         log.write(result)
+        if "sitesError" in result:
+            failed += 1
+            logger.warning("signal %s: its other sites failed: %s", entry["signalId"], result["sitesError"])
         if "move" in result:
             moves[result["move"]] += 1
         statuses.update(r["status"] for r in result.get("recorded") or [])
@@ -621,7 +746,10 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--top", type=int, default=40, help="how many names to print (default 40)")
 
     plan = commands.add_parser("plan", help="locate the signals and write the plan file; changes nothing")
-    plan.add_argument("--since", required=True, help="first day, YYYY-MM-DD (UTC)")
+    plan.add_argument("--since", help="first day, YYYY-MM-DD (UTC); required without --signal-id")
+    plan.add_argument("--signal-id", action="append",
+                      help="locate this signal again, with the same rules as the drain "
+                           "(repeat for several); --since and --source are then not used")
     plan.add_argument("--until", help="the day after the last day, YYYY-MM-DD (UTC)")
     plan.add_argument("--source", action="append",
                       help=f"signal source; repeat for more (default {settings.sudan_war_x_source_name})")

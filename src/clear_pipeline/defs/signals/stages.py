@@ -37,6 +37,7 @@ from clear_pipeline.defs.signals.connectors import (
     LocatingSource,
     SignalView,
 )
+from clear_pipeline.defs.signals.placement import PlacedBy, place_drained_signal
 from clear_pipeline.defs.signals.poll_sensor import build_poll_sensor
 from clear_pipeline.providers.alert import escalate_to_alert
 from clear_pipeline.providers.jev import JevError
@@ -69,8 +70,10 @@ from clear_pipeline.providers.clear_api import (
     pending_recomputes,
     pending_signals,
     pending_translations,
+    file_signal_location_challenge_from_pipeline,
     get_signal_location,
     record_unresolved_place_name,
+    set_signal_other_sites,
     sync_event_cards,
     refused_writes_snapshot,
     reset_refused_writes,
@@ -148,7 +151,10 @@ def _event_location_id(created: dict) -> str | None:
 
 
 def _needs_locating(created: dict) -> bool:
-    """True iff the drain would call the LLM to place this signal (``_locate_if_unplaced``)."""
+    """True iff the drain would call the LLM to place this signal and must hold
+    it while the LLM is down (``_locate_if_unplaced``). A signal of the one
+    flow with source coordinates drains at them, and a country-only alert at
+    its country, instead (D-0263)."""
     connector = CONNECTORS_BY_SOURCE.get((created.get("source") or {}).get("name") or "")
     return isinstance(connector, LocatingSource) and not _event_location_id(created)
 
@@ -194,6 +200,54 @@ def _record_geocode_misses(signal_id: str, misses: list[GeocodeMiss]) -> bool:
     return resolved
 
 
+def _place_in_flow(view: SignalView, created: dict) -> dict:
+    """The one geocoding flow (V6) for a signal with source coordinates in a
+    country of ``placement_flow_country_codes``: ``place_signal`` selects the
+    location, and the drain writes it before grouping. Returns the row with
+    ``generalLocation`` as clear-api saved it. Every other signal passes
+    through untouched (the setting empty: the drain as before)."""
+    placement = place_drained_signal(created, view.title, view.full_text or view.description)
+    if placement is None:
+        return created
+    current = (created.get("generalLocation") or {}).get("id")
+    general_location = created.get("generalLocation")
+    if placement.location_id and placement.placed_by is not PlacedBy.SOURCE_KEPT and placement.location_id != current:
+        # The primary location first: grouping keys on it. A failure here
+        # propagates, and the signal stays NEW for the next drain.
+        updated = update_signal_location(created["id"], placement.location_id)
+        general_location = updated.get("generalLocation") or general_location
+        logger.info("[classify_group] signal %s: placed → %s (%s)", created["id"],
+                    (general_location or {}).get("name") or placement.location_id, placement.placed_by.value)
+    # Then the other sites: the set replaces what an earlier run stored.
+    # Best-effort: the primary location is what grouping needs.
+    sites = [{"locationId": site.location_id, "name": site.name}
+             for site in placement.other_sites if site.location_id]
+    try:
+        set_signal_other_sites(signal_id=created["id"], sites=sites)
+    except Exception as exc:  # noqa: BLE001 — a side note; the drain carries on
+        logger.warning("[classify_group] signal %s: could not store its other sites: %s", created["id"], exc)
+    # Then each name no lookup placed, for Inbox -> Places, from every source.
+    # Best-effort. clear-api applies an alias a person already made as it
+    # records the name, so the signal may have moved: read where it is.
+    if _record_geocode_misses(created["id"], list(placement.misses)):
+        try:
+            general_location = get_signal_location(created["id"]) or general_location
+        except Exception as exc:  # noqa: BLE001 — keep the saved location; grouping still works
+            logger.warning("[classify_group] signal %s: could not re-read its location: %s", created["id"], exc)
+    # Last: the text names a place in another state, so the signal stayed at
+    # its source point and a person decides (D-0283). Best-effort.
+    if placement.challenge is not None:
+        try:
+            file_signal_location_challenge_from_pipeline(
+                signal_id=created["id"], proposed_lat=placement.challenge.lat,
+                proposed_lng=placement.challenge.lng, proposed_name=placement.challenge.name,
+                note=f"The text names {placement.challenge.name}, in another state than the source's point.",
+            )
+        except Exception as exc:  # noqa: BLE001 — a side note; the drain carries on
+            logger.warning("[classify_group] signal %s: could not file a Location challenge: %s", created["id"], exc)
+    return {**created, "generalLocation": general_location}
+
+
 def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
     """For a connector that can locate its own signals (``LocatingSource`` —
     push feeds that arrive with no location), resolve and persist a location
@@ -213,6 +267,14 @@ def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
         logger.info("[classify_group] signal %s: no location resolved", created["id"])
         return created
     updated = update_signal_location(created["id"], placement.location_id)
+    if placement.other_sites:
+        # The one flow (place_signal) found other places in the text.
+        try:
+            set_signal_other_sites(signal_id=created["id"], sites=[
+                {"locationId": site.location_id, "name": site.name}
+                for site in placement.other_sites if site.location_id])
+        except Exception as exc:  # noqa: BLE001 — a side note; the drain carries on
+            logger.warning("[classify_group] signal %s: could not store its other sites: %s", created["id"], exc)
     if updated.get("locationCorrectedAt"):
         # A person decided this Signal's location (clear-api ADR-0024): clear-api
         # kept it, and the drain groups on the kept location below.
@@ -374,6 +436,7 @@ def _process_one_signal(created: dict, touched_events: set[str]) -> str:
     with redis_lock(lock_key, ttl_seconds=_SIGNAL_LOCK_TTL_SECONDS, wait_seconds=0) as acquired:
         if not acquired:
             return _REQUEUE  # a peer holds it (or is processing it) — leave NEW
+        created = _place_in_flow(view, created)
         created = _locate_if_unplaced(connector, view, created)
         try:
             event = _group(view, created)

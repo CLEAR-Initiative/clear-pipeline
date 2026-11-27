@@ -69,11 +69,11 @@ from clear_pipeline.providers.clear_api import (
     get_locations_by_level,
     get_source_id_by_name,
 )
+from clear_pipeline.defs.signals.placement import locate_from_text
 from clear_pipeline.providers.location import (
     LocationsUnavailableError,
     PlacedBy,
     Placement,
-    locate_in_country,
 )
 from clear_pipeline.providers.signal import build_signal_input
 from clear_pipeline.signals.config import settings
@@ -490,7 +490,7 @@ class Darfur24Connector:
         (grouping keys on district)."""
         # Errors propagate: a locations outage defers the article (the drain), where
         # a country pin, or none, would lose its district for good.
-        return locate_in_country(
+        return locate_from_text(
             view.title,
             # The uncut article: a district named only after the first 500
             # characters would otherwise be missed.
@@ -644,7 +644,7 @@ class InsoConnector:
             return Placement(None, PlacedBy.NONE)
         # Errors propagate: a locations outage defers the incident (the drain), where
         # a country pin, or none, would lose its district for good.
-        return locate_in_country(
+        return locate_from_text(
             view.title, view.description, country.name, country_code=country.iso2, plan=plan,
         )
 
@@ -687,7 +687,7 @@ class IOMDTMFlashAlertsConnector:
             return Placement(None, PlacedBy.NONE)
         # Errors propagate: a locations outage defers the bulletin (the drain), where
         # a country pin, or none, would lose its district for good.
-        return locate_in_country(
+        return locate_from_text(
             view.title,
             view.description,
             view.location_name,
@@ -753,7 +753,7 @@ class SudanWarXConnector:
         location: resolve the most specific Sudanese state/district Claude can
         match in the (mostly Arabic) text, geocode the place it names down to
         a point inside that area, else Sudan itself."""
-        return locate_in_country(
+        return locate_from_text(
             view.title,
             view.description,
             settings.sudan_war_x_default_country,
