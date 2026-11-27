@@ -60,7 +60,7 @@ def test_builder_omits_location_when_none_is_given():
 
 
 def test_locate_scopes_the_lookup_to_the_configured_country():
-    with patch.object(connectors, "locate_in_country", return_value=_placed("sd-nd-elfasher")) as locate:
+    with patch.object(connectors, "locate_from_text", return_value=_placed("sd-nd-elfasher")) as locate:
         assert Darfur24Connector().locate(_view()).location_id == "sd-nd-elfasher"
     locate.assert_called_once_with(
         ARTICLE["title"],
@@ -99,7 +99,7 @@ def test_locate_lets_a_locations_outage_through():
     # Pinning to the country would lose the district for good; the drain defers the article instead.
     from clear_pipeline.providers.location import LocationsUnavailableError
 
-    with patch.object(connectors, "locate_in_country", side_effect=LocationsUnavailableError("down")), \
+    with patch.object(connectors, "locate_from_text", side_effect=LocationsUnavailableError("down")), \
          pytest.raises(LocationsUnavailableError):
         Darfur24Connector().locate(_view())
 
@@ -113,7 +113,7 @@ def test_locate_reads_the_uncut_article_text():
     view = Darfur24Connector().project(article, ROW)
     assert len(view.description) == 500 and "Kutum" not in view.description
     assert view.full_text.endswith(tail)
-    with patch.object(connectors, "locate_in_country", return_value=_placed("sd-nd-kutum")) as locate:
+    with patch.object(connectors, "locate_from_text", return_value=_placed("sd-nd-kutum")) as locate:
         assert Darfur24Connector().locate(view).location_id == "sd-nd-kutum"
     assert locate.call_args.args[1].endswith(tail)
 
@@ -129,6 +129,6 @@ def test_locate_fails_when_no_llm_is_usable():
 
     from clear_pipeline.providers.llm import LLMUnavailableError
 
-    with patch.object(connectors, "locate_in_country", side_effect=LLMUnavailableError("billing")), \
+    with patch.object(connectors, "locate_from_text", side_effect=LLMUnavailableError("billing")), \
          pytest.raises(LLMUnavailableError):
         Darfur24Connector().locate(_view())

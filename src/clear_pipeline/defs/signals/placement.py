@@ -29,6 +29,7 @@ from dataclasses import dataclass, field, replace
 import httpx
 
 from clear_pipeline.providers import clear_api, geoparser, location
+from clear_pipeline.signals.config import placement_flow_countries
 from clear_pipeline.providers.location import (
     ChallengeProposal,
     GeocodeMiss,
@@ -133,6 +134,116 @@ def place_signal(
     if plan:
         return placement
     return _materialise(placement, fallback=(source_location_id, PlacedBy.SOURCE_KEPT))
+
+
+# ── The drain ────────────────────────────────────────────────────────────────
+
+
+def source_point(created: dict) -> tuple[float, float, str] | None:
+    """``(lat, lng, location id)`` of a drained signal's source coordinates:
+    its level-4 general location (the point ``createSignal`` made from the
+    source's coordinates). None for a signal without one."""
+    loc = created.get("generalLocation") or {}
+    geometry = loc.get("geometry") or {}
+    if loc.get("level") != 4 or geometry.get("type") != "Point":
+        return None
+    try:
+        lng, lat = (float(v) for v in geometry["coordinates"][:2])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return lat, lng, loc["id"]
+
+
+def flow_source_point(created: dict) -> tuple[float, float, str] | None:
+    """The source point of a signal that the one flow places with it (its
+    country is in the setting, and no person decided its location), else
+    None."""
+    point = source_point(created)
+    if point is None or created.get("locationCorrectedAt"):
+        return None
+    code = geoparser.country_from_coords(point[0], point[1])
+    return point if code and code in placement_flow_countries() else None
+
+
+def place_drained_signal(
+    created: dict, title: str | None, text: str | None, *, plan: bool = False,
+) -> Placement | None:
+    """The Placement of a drained signal with source coordinates in a country
+    of ``placement_flow_country_codes``, or None when the one flow does not
+    apply to it: the setting does not name its country, it has no source
+    point, or a person decided its location (clear-api ADR-0024)."""
+    if created.get("locationCorrectedAt"):
+        return None
+    point = source_point(created)
+    if point is None:
+        if not placement_flow_countries():
+            return None
+        current = (created.get("generalLocation") or {}).get("id")
+        try:
+            alert = country_only(created)
+            if alert is None:
+                return None
+            country, code = alert
+            # No coordinates, only the country: the text-only path.
+            return place_signal(title, text, country, country_code=code, plan=plan)
+        except _OUTAGES as exc:
+            # Not held, unlike a push feed's post: it drains at its country,
+            # as before the flow, so it never blocks the queue that signals
+            # with coordinates drain through while the model is down.
+            logger.warning("[place] country-only alert %s stays at its country (%s)", created.get("id"), exc)
+            return Placement(location_id=current, placed_by=PlacedBy.COUNTRY, area_id=current)
+    lat, lng, location_id = point
+    country_code = geoparser.country_from_coords(lat, lng)
+    if not country_code or country_code not in placement_flow_countries():
+        return None
+    try:
+        country = _country_name(created.get("generalLocation") or {})
+    except _OUTAGES as exc:
+        # clear-api cannot list the countries: drain at the source point (D-0263).
+        logger.warning("[place] locations unavailable (%s): keeping the source's coordinates", exc)
+        return Placement(location_id=location_id, placed_by=PlacedBy.SOURCE_KEPT)
+    if not country:
+        return None
+    return place_signal(title, text, country, country_code=country_code,
+                        source_point=(lat, lng), source_location_id=location_id, plan=plan)
+
+
+def locate_from_text(
+    title: str | None, text: str | None, country: str, *, country_code: str | None = None, plan: bool = False,
+) -> Placement:
+    """The location of a signal that arrives with no coordinates, for a
+    locating connector (sudan-war-x, darfur24, INSO, IOM DTM): ``place_signal``
+    for a country of ``placement_flow_country_codes``, else the locator of
+    today. One entry point, so a connector holds no rule."""
+    if country_code and country_code.lower() in placement_flow_countries():
+        return place_signal(title, text, country, country_code=country_code.lower(), plan=plan)
+    return location.locate_in_country(title, text, country, country_code=country_code, plan=plan)
+
+
+def country_only(created: dict) -> tuple[str, str] | None:
+    """``(country name, ISO2)`` of a drained signal placed at a country of the
+    setting only (a country-only alert from a source with coordinates), which
+    takes the text-only path. None otherwise."""
+    loc = created.get("generalLocation") or {}
+    if created.get("locationCorrectedAt") or loc.get("level") != 0 or not loc.get("id"):
+        return None
+    shape = location._area_shape(loc["id"])
+    if shape is None:
+        return None
+    point = shape.representative_point()
+    code = geoparser.country_from_coords(point.y, point.x)
+    if not code or code not in placement_flow_countries():
+        return None
+    return loc.get("name") or "", code
+
+
+def _country_name(loc: dict) -> str | None:
+    """The name of the country (level 0) that holds a location."""
+    names = {x["id"]: x.get("name") for x in location._get_locations() if x.get("level") == 0}
+    for loc_id in [loc.get("id"), *(loc.get("ancestorIds") or [])]:
+        if loc_id in names:
+            return names[loc_id]
+    return None
 
 
 # ── With source coordinates ──────────────────────────────────────────────────

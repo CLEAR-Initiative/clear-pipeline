@@ -18,6 +18,7 @@ from clear_pipeline.providers.geoparser import (
     extract_top_candidate,
     geoparse_signal,
 )
+from clear_pipeline.signals.config import placement_flow_countries
 from clear_pipeline.providers.location import (
     resolve_country_only_location,
     resolve_signal_location,
@@ -407,6 +408,10 @@ def enrich_with_geoparser(
         input_data.get("lat"), input_data.get("lng")
     )
     expected = {scoped_country} if scoped_country else None
+    if promote and scoped_country and scoped_country.lower() in placement_flow_countries():
+        # The one flow places this signal in the drain (place_signal): the
+        # regex step gives names only and writes no point (D-0289).
+        promote = False
     try:
         geo_result = geoparse_signal(
             title, geoparser_body, expected_country_codes=expected

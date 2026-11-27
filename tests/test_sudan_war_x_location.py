@@ -398,7 +398,7 @@ def test_a_country_fallback_is_still_refined_by_a_geocoded_place():
 
 def test_sudan_war_x_connector_geocodes_within_sudan():
     view = MagicMock(title="t", description="d")
-    with patch("clear_pipeline.defs.signals.connectors.locate_in_country",
+    with patch("clear_pipeline.defs.signals.connectors.locate_from_text",
                return_value=location.Placement("l4", location.PlacedBy.POINT)) as locate:
         assert SudanWarXConnector().locate(view).location_id == "l4"
     locate.assert_called_once_with("t", "d", "Sudan", country_code="sd", plan=False)

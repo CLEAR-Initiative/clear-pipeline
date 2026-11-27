@@ -18,8 +18,11 @@ import pytest
 from shapely.geometry import box
 
 from clear_pipeline.backfill import place_names as backfill
+from clear_pipeline.defs.signals import placement as placement_module
+from clear_pipeline.defs.signals.connectors import SignalView
 from clear_pipeline.providers import location
 from clear_pipeline.providers.geoparser import GeoparseResult
+from clear_pipeline.providers.location import ChallengeProposal, OtherSite, Placement, PlannedLandmark
 
 SUDAN = {"id": "sd", "name": "Sudan", "level": 0, "parent": None}
 WEST_KORDOFAN = {"id": "sd-wk", "name": "West Kordofan", "level": 1, "parent": {"id": "sd"}}
@@ -525,3 +528,167 @@ def test_a_move_that_a_person_held_back_is_not_applied(tmp_path, monkeypatch, ca
     api["update"].assert_not_called()
     assert api["record"].call_count == 2  # its name is still recorded
     assert "held: 1" in capsys.readouterr().out
+
+
+# ── One named signal, with the same rules as the drain (#1692) ──────────────
+
+
+#: A Dataminr signal at its source point in Al Dibab district.
+SOURCE_POINT = {"id": "pt-src", "name": "Point 11.6, 28.4", "level": 4, "ancestorIds": ["sd-wk-dibab", "sd-wk", "sd"],
+                "geometry": {"type": "Point", "coordinates": [28.4, 11.6]}, "pointType": "gps"}
+
+
+def dataminr_signal() -> dict:
+    row = signal(source={"id": "src-dm", "name": "dataminr"}, rawS3Key="lake/dm.json")
+    row["generalLocation"] = SOURCE_POINT
+    return row
+
+
+@contextmanager
+def flow(placed: Placement, countries: str = "sd"):
+    view = SignalView(external_id="dm-1", timestamp="2026-09-10T08:00:00Z", title="Strike", description="text")
+    with (
+        patch.object(backfill.settings, "placement_flow_country_codes", countries),
+        patch.object(backfill, "get_signal_for_relocate", return_value=dataminr_signal()),
+        patch.object(backfill, "project_signal", return_value=(MagicMock(), view)),
+        patch.object(placement_module, "place_signal", return_value=placed) as place,
+        patch.object(location, "get_locations", return_value=LOCATIONS),
+    ):
+        location.invalidate_locations_cache()
+        yield place
+    location.invalidate_locations_cache()
+
+
+def test_plan_places_a_signal_with_a_source_point_by_place_signal():
+    placed = Placement(
+        location_id="planned-point:x", placed_by=location.PlacedBy.POINT, area_id="sd-wk", resolved_name="Al Dibab",
+        planned_landmark=PlannedLandmark(name="Al Dibab", lat=11.5, lng=28.5, kind="admin", area_id="sd-wk"),
+        other_sites=(OtherSite(name="Camp", location_id="loc-camp"),),
+        challenge=ChallengeProposal(lat=15.6, lng=32.5, name="Bahri"),
+    )
+    with flow(placed) as place:
+        entry = backfill.plan_signal("s1", INDEX)
+    assert place.call_args.kwargs["source_point"] == (11.6, 28.4) and place.call_args.kwargs["plan"] is True
+    assert entry["outcome"] == "move"  # a level-4 signal moves: place_signal's rules decided
+    assert entry["proposed"]["point"] == {"name": "Al Dibab", "lat": 11.5, "lng": 28.5, "kind": "admin"}
+    assert entry["otherSites"] == [{"name": "Camp", "locationId": "loc-camp", "point": None}]
+    assert entry["challenge"] == {"lat": 15.6, "lng": 32.5, "name": "Bahri"}
+    json.dumps(entry)
+
+
+def test_plan_keeps_a_signal_whose_source_point_place_signal_kept():
+    with flow(Placement(location_id="pt-src", placed_by=location.PlacedBy.SOURCE_KEPT)):
+        entry = backfill.plan_signal("s1", INDEX)
+    assert entry["outcome"] == "same"
+
+
+def test_without_the_setting_a_level_4_signal_is_not_located_again():
+    with flow(Placement(location_id="x", placed_by=location.PlacedBy.POINT), countries="") as place:
+        entry = backfill.plan_signal("s1", INDEX)
+    assert entry["outcome"] == "skipped" and entry["reason"] == "district_or_finer"
+    place.assert_not_called()
+
+
+def _sites_entry(sites):
+    return {"signalId": "s1", "outcome": "same", "flow": True, "current": {"id": "pt-src"}, "otherSites": sites}
+
+
+def test_apply_stores_the_other_sites_and_creates_their_points():
+    entry = _sites_entry([
+        {"name": "Camp", "locationId": "loc-camp", "point": None},
+        {"name": "Kass", "locationId": None, "point": {"name": "Kass", "lat": 12.5, "lng": 24.3, "kind": "admin"}},
+    ])
+    with (
+        patch.object(backfill, "get_signal_for_relocate", return_value=dataminr_signal()),
+        patch.object(backfill, "find_or_create_landmark_l4",
+                     return_value={"locationId": "l4-kass", "abortedReason": None}) as promote,
+        patch.object(backfill, "set_signal_other_sites", return_value=True) as sites,
+    ):
+        result = backfill.apply_entry(entry, move=False, misses=[], sites=True)
+    promote.assert_called_once_with(name="Kass", lat=12.5, lng=24.3, kind="admin")
+    sites.assert_called_once_with(signal_id="s1", sites=[
+        {"locationId": "loc-camp", "name": "Camp"}, {"locationId": "l4-kass", "name": "Kass"}])
+    assert result["sites"] == 2
+
+
+def test_apply_sends_an_empty_set_to_clear_old_sites():
+    with (
+        patch.object(backfill, "get_signal_for_relocate", return_value=dataminr_signal()),
+        patch.object(backfill, "set_signal_other_sites", return_value=True) as sites,
+    ):
+        backfill.apply_entry(_sites_entry([]), move=False, misses=[], sites=True)
+    sites.assert_called_once_with(signal_id="s1", sites=[])
+
+
+def test_apply_writes_no_sites_for_a_signal_a_person_corrected_since_the_plan():
+    corrected = {**dataminr_signal(), "locationCorrectedAt": "2026-11-27T10:00:00Z"}
+    with (
+        patch.object(backfill, "get_signal_for_relocate", return_value=corrected),
+        patch.object(backfill, "set_signal_other_sites") as sites,
+    ):
+        result = backfill.apply_entry(_sites_entry([{"name": "Camp", "locationId": "c", "point": None}]),
+                                      move=False, misses=[], sites=True)
+    sites.assert_not_called()
+    assert result["sites"] == "corrected_by_a_person"
+
+
+def test_a_failed_sites_write_after_a_move_is_retried_alone(tmp_path):
+    plan = tmp_path / "one.jsonl"
+    entry = {**_sites_entry([{"name": "Camp", "locationId": "loc-camp", "point": None}]), "type": "signal",
+             "outcome": "move", "misses": [], "proposed": {"kind": "area", "locationId": "loc-x"}}
+    plan.write_text(json.dumps({"type": "header", "host": backfill.api_host()}) + "\n" + json.dumps(entry) + "\n")
+    args = backfill.build_parser().parse_args(["apply", "--plan", str(plan)])
+    moved_signal = {**dataminr_signal(), "generalLocation": {"id": "loc-x", "level": 2}}
+    with (
+        patch.object(backfill, "apply_move", return_value="moved") as move,
+        patch.object(backfill, "pipeline_run"),
+        patch.object(backfill, "get_signal_for_relocate", return_value=moved_signal),
+        patch.object(backfill, "set_signal_other_sites", side_effect=[RuntimeError("502"), True]) as sites,
+    ):
+        assert backfill.run_apply(args) == 1  # the sites failed
+        assert backfill.run_apply(args) == 0  # the next run writes only the sites
+    assert move.call_count == 1 and sites.call_count == 2
+
+
+def test_plan_takes_a_country_only_alert_of_an_enabled_country_on_the_flow():
+    from shapely.geometry import box as _box
+
+    row = {**dataminr_signal(), "generalLocation": {"id": "sd", "name": "Sudan", "level": 0, "ancestorIds": []}}
+    placed = Placement(location_id="sd-wk", placed_by=location.PlacedBy.AREA_CHOSEN, area_id="sd-wk")
+    with flow(placed) as place, patch.object(backfill, "get_signal_for_relocate", return_value=row), \
+            patch.object(location, "_area_shape", return_value=_box(22.0, 8.0, 38.0, 22.0)):
+        entry = backfill.plan_signal("s1", INDEX)
+    assert entry["flow"] is True and entry["outcome"] == "move"
+    assert "source_point" not in place.call_args.kwargs
+
+
+def test_plan_with_signal_id_locates_only_that_signal(tmp_path):
+    out = tmp_path / "one.jsonl"
+    args = backfill.build_parser().parse_args(["plan", "--signal-id", "s1", "--out", str(out)])
+    with (
+        patch.object(backfill, "signals_in_location") as read_all,
+        patch.object(backfill, "get_locations", return_value=LOCATIONS),
+        patch.object(backfill, "plan_signal", return_value={"type": "signal", "signalId": "s1",
+                                                            "outcome": "same", "misses": []}) as plan,
+        patch.object(backfill, "print_summary"),
+    ):
+        assert backfill.run_plan(args) == 0
+    read_all.assert_not_called()
+    assert [c.args[0] for c in plan.call_args_list] == ["s1"]
+    header = json.loads(out.read_text().splitlines()[0])
+    assert header["signalIds"] == ["s1"]
+
+
+def test_apply_writes_the_sites_a_push_feed_line_got_from_place_signal(tmp_path):
+    plan = tmp_path / "x.jsonl"
+    entry = {"type": "signal", "signalId": "s1", "outcome": "same", "flow": False, "current": {"id": "sd-wk"},
+             "misses": [], "otherSites": [{"name": "Camp", "locationId": "loc-camp", "point": None}]}
+    plan.write_text(json.dumps({"type": "header", "host": backfill.api_host()}) + "\n" + json.dumps(entry) + "\n")
+    args = backfill.build_parser().parse_args(["apply", "--plan", str(plan)])
+    with (
+        patch.object(backfill, "pipeline_run"),
+        patch.object(backfill, "get_signal_for_relocate", return_value=signal()),
+        patch.object(backfill, "set_signal_other_sites", return_value=True) as sites,
+    ):
+        assert backfill.run_apply(args) == 0
+    sites.assert_called_once_with(signal_id="s1", sites=[{"locationId": "loc-camp", "name": "Camp"}])
