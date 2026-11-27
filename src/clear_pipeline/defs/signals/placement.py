@@ -146,18 +146,19 @@ def _place_at_source(
     lat, lng = source_point
     area = _source_area(lat, lng)
     text = _whole_text(title, description)
-    names = [name for name in location.named_places(title, description, country) if name_in_text(name, text)]
-    names = names[:MAX_NAMED_PLACES]
+    spelled = _names_the_text_gives(location.named_places(title, description, country), text)
+    spelled = spelled[:MAX_NAMED_PLACES]
+    names = [name for name, _ in spelled]
     found = _Lookups(names=names)
-    for name in names:
+    for name, arabic in spelled:
         trace = geoparser.GeocodeTrace()
         candidate = (
-            _exact_in_state(name, area, country_code)
-            or _in_district(name, area, country_code, trace)
-            or _exact_elsewhere(name, area, country_code)
+            _exact_in_state(name, arabic, area, country_code)
+            or _in_district(name, arabic, area, country_code, trace)
+            or _exact_elsewhere(name, arabic, area, country_code)
         )
         if candidate is None:
-            miss = _miss(name, area, country_code, trace)
+            miss = _miss(name, arabic, area, country_code, trace)
             if miss is not None:
                 found.misses.append(miss)
             continue
@@ -210,11 +211,22 @@ def _levels() -> dict[str, int]:
     return {loc["id"]: loc["level"] for loc in location._get_locations() if loc.get("id")}
 
 
-def _exact_in_state(name: str, area: SourceArea, country_code: str) -> Candidate | None:
+def _exact_match(name: str, arabic: str | None, country_code: str, within_location_id: str):
+    """The gazetteer's exact match inside one location: the post's Arabic
+    spelling first (GeoNames' Arabic names, an Arabic place alias), then the
+    English spelling."""
+    hit = None
+    if arabic:
+        hit = geoparser.exact_gazetteer_match(
+            name, country_code, arabic_name=arabic, within_location_id=within_location_id)
+    return hit or geoparser.exact_gazetteer_match(name, country_code, within_location_id=within_location_id)
+
+
+def _exact_in_state(name: str, arabic: str | None, area: SourceArea, country_code: str) -> Candidate | None:
     """The gazetteer's exact match for the name inside the source's state."""
     if not area.state_id:
         return None
-    hit = geoparser.exact_gazetteer_match(name, country_code, within_location_id=area.state_id)
+    hit = _exact_match(name, arabic, country_code, area.state_id)
     if hit is None:
         return None
     return _mark_district_record(Candidate(
@@ -223,7 +235,7 @@ def _exact_in_state(name: str, area: SourceArea, country_code: str) -> Candidate
     ), hit.raw)
 
 
-def _in_district(name: str, area: SourceArea, country_code: str, trace) -> Candidate | None:
+def _in_district(name: str, arabic: str | None, area: SourceArea, country_code: str, trace) -> Candidate | None:
     """Any match for the name inside the source's district: a fuzzy gazetteer
     match, a place alias, or LocationIQ for a facility. A fuzzy match counts
     only here (D-0285): its score does not tell a wrong place from another
@@ -236,7 +248,7 @@ def _in_district(name: str, area: SourceArea, country_code: str, trace) -> Candi
     hit = geoparser.geocode_place_name(
         name, expected_country_codes={country_code.lower()},
         accept=lambda lat, lng: shape.contains(Point(lng, lat)),
-        within_location_id=area.district_id, trace=trace,
+        arabic_name=arabic, within_location_id=area.district_id, trace=trace,
     )
     if hit is None:
         return None
@@ -272,22 +284,22 @@ def _mark_district_record(candidate: Candidate, hit: dict | None) -> Candidate:
     return candidate
 
 
-def _miss(name: str, area: SourceArea, country_code: str, trace) -> GeocodeMiss | None:
+def _miss(name: str, arabic: str | None, area: SourceArea, country_code: str, trace) -> GeocodeMiss | None:
     """The unresolved place name for Inbox -> Places, as the locator records
     one (``_coord_miss_reason``): none for an outage or an area's own name."""
-    reason = location._coord_miss_reason(name, None, country_code, trace)
+    reason = location._coord_miss_reason(name, arabic, country_code, trace)
     if reason is None:
         return None
-    return GeocodeMiss(name, None, country_code.upper(), area.state_id or area.country_id or "", reason)
+    return GeocodeMiss(name, arabic, country_code.upper(), area.state_id or area.country_id or "", reason)
 
 
-def _exact_elsewhere(name: str, area: SourceArea, country_code: str) -> Candidate | None:
+def _exact_elsewhere(name: str, arabic: str | None, area: SourceArea, country_code: str) -> Candidate | None:
     """The gazetteer's exact match for the name anywhere in the country, with
     the state that holds it. Asked when the source's state has no match: a hit
     here is in another state."""
     if not area.country_id:
         return None
-    hit = geoparser.exact_gazetteer_match(name, country_code, within_location_id=area.country_id)
+    hit = _exact_match(name, arabic, country_code, area.country_id)
     if hit is None:
         return None
     return _mark_district_record(Candidate(
@@ -332,23 +344,25 @@ def _with_other_sites_from_text(
     from shapely.geometry import Point
 
     taken = {(placed.resolved_name or "").casefold()}
-    names = [n for n in location.named_places(title, description, country)
-             if n.casefold() not in taken and name_in_text(n, text)][: location.MAX_OTHER_PLACE_NAMES]
+    spelled = _names_the_text_gives(
+        [n for n in location.named_places(title, description, country) if n.casefold() not in taken], text,
+    )[: location.MAX_OTHER_PLACE_NAMES]
+    names = [name for name, _ in spelled]
     area = SourceArea(district_id=None, state_id=state_id, country_id=None)
     sites, misses = [], list(placed.misses)
     seen = {placed.location_id}
     if placed.planned_landmark is not None:
         seen.add((round(placed.planned_landmark.lat, 5), round(placed.planned_landmark.lng, 5)))
     known_misses = {m.name.casefold() for m in misses}
-    for name in names:
+    for name, arabic in spelled:
         trace = geoparser.GeocodeTrace()
         hit = geoparser.geocode_place_name(
             name, expected_country_codes={country_code.lower()},
             accept=lambda lat, lng: shape.contains(Point(lng, lat)),
-            within_location_id=state_id, trace=trace,
+            arabic_name=arabic, within_location_id=state_id, trace=trace,
         )
         if hit is None:
-            miss = _miss(name, area, country_code, trace)
+            miss = _miss(name, arabic, area, country_code, trace)
             if miss is not None and name.casefold() not in known_misses:
                 misses.append(miss)
             continue
@@ -481,19 +495,37 @@ _LATIN_WORD = re.compile(r"[a-z]+")
 _ARTICLES = frozenset({"al", "el", "ad", "ed", "an", "as", "at", "ar", "az", "ash"})
 
 
-def name_in_text(name: str, text: str) -> bool:
+def text_spelling(name: str, text: str) -> tuple[bool, str | None]:
     """Whether the text gives the name (D-0282: a named place counts only when
-    the text names it). Latin: each word of the name is in the text, up to
-    spelling ("Dumayyah" / "Dumaya") and a leading article. Arabic text: the
-    post's own Arabic spelling of the name exists (``arabic_spelling``)."""
+    the text names it), and the post's own Arabic spelling of it. Latin: each
+    word of the name is in the text, up to spelling ("Dumayyah" / "Dumaya")
+    and a leading article. Arabic text: the post's Arabic spelling of the name
+    exists (``arabic_spelling``), and is kept for the lookups: an Arabic place
+    alias or GeoNames' Arabic name matches it exactly."""
     if not name or not text:
-        return False
+        return False, None
+    arabic = location.arabic_spelling(text, name)
     words = [w for w in _LATIN_WORD.findall(name.casefold()) if w not in _ARTICLES]
     if words:
         keys = {geoparser.latin_name_key(w) for w in _LATIN_WORD.findall(text.casefold())}
         if all(geoparser.latin_name_key(w) in keys for w in words):
-            return True
-    return location.arabic_spelling(text, name) is not None
+            return True, arabic
+    return arabic is not None, arabic
+
+
+def name_in_text(name: str, text: str) -> bool:
+    """Whether the text gives the name (see ``text_spelling``)."""
+    return text_spelling(name, text)[0]
+
+
+def _names_the_text_gives(names: list[str], text: str) -> list[tuple[str, str | None]]:
+    """The names the text gives, each with the post's Arabic spelling."""
+    kept = []
+    for name in names:
+        given, arabic = text_spelling(name, text)
+        if given:
+            kept.append((name, arabic))
+    return kept
 
 
 def _whole_text(title: str | None, description: str | None) -> str:

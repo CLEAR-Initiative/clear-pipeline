@@ -388,3 +388,17 @@ def test_a_district_record_with_no_clear_district_is_still_not_a_point():
     assert placed.placed_by is PlacedBy.SOURCE_KEPT and placed.planned_landmark is None
     assert text_only.placed_by is PlacedBy.AREA_CHOSEN and text_only.location_id == "sd-ndr"
     assert promoted == []
+
+
+def test_an_arabic_spelling_finds_an_arabic_place_alias_and_goes_with_a_miss():
+    # A person aliased the camp's Arabic spelling; the Latin name is unknown.
+    GAZETTEER["معسكر دميه"] = [_hit("Dumayyah camp", 12.02, 24.92, alias="loc-dumayyah")]
+    try:
+        post = "غارات جوية على معسكر دميه وسوق كرري في نيالا"
+        arabic = {"Dumayyah camp": "معسكر دميه", "Karari market": "سوق كرري"}
+        with world(names=["Dumayyah camp", "Karari market"], arabic=arabic):
+            placed = _place(post)
+    finally:
+        del GAZETTEER["معسكر دميه"]
+    assert placed.placed_by is PlacedBy.ALIAS and placed.location_id == "loc-dumayyah"
+    assert [(m.name, m.name_ar) for m in placed.misses] == [("Karari market", "سوق كرري")]
