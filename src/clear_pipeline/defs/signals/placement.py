@@ -67,6 +67,9 @@ class Candidate:
     exact: bool = False
     #: Distance from the source's coordinates, in km.
     km: float | None = None
+    #: A district record (GeoNames class A): its point is the centre of a
+    #: district, not a place. The district, never a point (D-0288).
+    district_id: str | None = None
 
 
 @dataclass
@@ -99,7 +102,8 @@ def place_signal(
     a ``planned_landmark``.
     """
     if source_point is None or not country_code:
-        return location.locate_in_country(title, description, country, country_code=country_code, plan=plan)
+        placement = _place_from_text(title, description, country, country_code=country_code)
+        return placement if plan else _materialise(placement)
     placement = _place_at_source(
         title, description, country, country_code=country_code,
         source_point=source_point, source_location_id=source_location_id,
@@ -145,7 +149,10 @@ def _place_at_source(
         area_id=area.district_id or area.state_id, names_in_text=tuple(names),
         misses=tuple(found.misses),
     )
-    in_state = [c for c in found.candidates if c.state_id == area.state_id]
+    # A district record is coarser than the source's coordinates: it never
+    # moves the signal, and in another state it is still worth a challenge
+    # (D-0264). A place is finer, and competes below.
+    in_state = [c for c in found.candidates if c.state_id == area.state_id and not c.district_id]
     elsewhere = [c for c in found.candidates if c.state_id != area.state_id]
     if not in_state:
         if not elsewhere:
@@ -185,10 +192,10 @@ def _exact_in_state(name: str, area: SourceArea, country_code: str) -> Candidate
     hit = geoparser.exact_gazetteer_match(name, country_code, within_location_id=area.state_id)
     if hit is None:
         return None
-    return Candidate(
+    return _mark_district_record(Candidate(
         name=name, lat=hit.lat, lng=hit.lng, kind=hit.kind, location_id=hit.location_id,
         state_id=area.state_id, exact=True,
-    )
+    ), hit.raw)
 
 
 def _in_district(name: str, area: SourceArea, country_code: str, trace) -> Candidate | None:
@@ -209,10 +216,31 @@ def _in_district(name: str, area: SourceArea, country_code: str, trace) -> Candi
     if hit is None:
         return None
     raw = hit.raw if isinstance(hit.raw, dict) else {}
-    return Candidate(
+    return _mark_district_record(Candidate(
         name=name, lat=hit.lat, lng=hit.lng, kind=hit.kind, location_id=hit.location_id,
         state_id=area.state_id, exact=bool(raw.get("exact")),
+    ), raw)
+
+
+_DISTRICT_RECORD_CODES = frozenset({"ADM2", "ADM2H", "ADM3", "ADM3H"})
+
+
+def is_district_record(hit: dict | None) -> bool:
+    """A GeoNames record for an admin area below the state (class A, ADM2 or
+    ADM3). Its point is the centre of that area. A place alias is not one."""
+    if not isinstance(hit, dict) or hit.get("source") == "ALIAS":
+        return False
+    return (hit.get("featureClass") or "").upper() == "A" and (
+        (hit.get("featureCode") or "").upper() in _DISTRICT_RECORD_CODES
     )
+
+
+def _mark_district_record(candidate: Candidate, hit: dict | None) -> Candidate:
+    if is_district_record(hit):
+        placed = clear_api.location_placement(candidate.lat, candidate.lng) or {}
+        if placed.get("level") == 2:
+            candidate.district_id = placed["id"]
+    return candidate
 
 
 def _miss(name: str, area: SourceArea, country_code: str, trace) -> GeocodeMiss | None:
@@ -233,10 +261,49 @@ def _exact_elsewhere(name: str, area: SourceArea, country_code: str) -> Candidat
     hit = geoparser.exact_gazetteer_match(name, country_code, within_location_id=area.country_id)
     if hit is None:
         return None
-    return Candidate(
+    return _mark_district_record(Candidate(
         name=name, lat=hit.lat, lng=hit.lng, kind=hit.kind, location_id=hit.location_id,
         state_id=_source_area(hit.lat, hit.lng).state_id, exact=True,
+    ), hit.raw)
+
+
+# ── Without source coordinates ───────────────────────────────────────────────
+
+
+def _place_from_text(
+    title: str | None, description: str | None, country: str, *, country_code: str | None,
+) -> Placement:
+    """The text-only path: the locator of today (``locate_in_country``), run
+    as a plan, then the rules it does not apply."""
+    placed = location.locate_in_country(title, description, country, country_code=country_code, plan=True)
+    if country_code and placed.planned_landmark is not None:
+        placed = _district_not_point(placed, country_code)
+    return placed
+
+
+def _district_not_point(placed: Placement, country_code: str) -> Placement:
+    """A point the locator planned from a district record becomes that
+    district, with no point (D-0288): the record's point is the centre of the
+    district, not the town the text names."""
+    landmark = placed.planned_landmark
+    try:
+        hit = clear_api.resolve_gazetteer_location(
+            placed.resolved_name or landmark.name, country_code=country_code.upper(),
+            within_location_id=landmark.area_id,
+        )
+    except Exception as exc:  # noqa: BLE001 — the point stands when the check cannot run
+        logger.info("[place] district-record check for %r failed: %s", landmark.name, exc)
+        return placed
+    same_point = hit and abs(float(hit["latitude"]) - landmark.lat) < 1e-6 and (
+        abs(float(hit["longitude"]) - landmark.lng) < 1e-6
     )
+    if not (same_point and is_district_record(hit)):
+        return placed
+    district = clear_api.location_placement(landmark.lat, landmark.lng) or {}
+    if district.get("level") != 2:
+        return placed
+    return replace(placed, location_id=district["id"], placed_by=PlacedBy.DISTRICT_KEPT,
+                   area_id=district["id"], planned_landmark=None)
 
 
 # ── Shared ───────────────────────────────────────────────────────────────────

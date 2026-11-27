@@ -129,6 +129,8 @@ def world(*, names=(), area=None, arabic=None, llm_fails=False):
     llm = _FakeLLM(names, area, arabic or {}, llm_fails)
     with (
         patch.object(location, "get_locations", return_value=LOCATIONS),
+        patch.object(location, "get_locations_by_level",
+                     side_effect=lambda level: [x for x in LOCATIONS if x["level"] == level]),
         patch.object(location, "get_location_with_geometry",
                      side_effect=lambda i: {"id": i, "geometry": mapping(SHAPES[i]) if i in SHAPES else None}),
         patch.object(location, "make_llm_provider", return_value=llm),
@@ -234,3 +236,38 @@ def test_a_name_the_gazetteer_does_not_know_goes_to_the_queue():
         placed = _place("Airstrikes around Dumayyah camp.")
     assert placed.placed_by is PlacedBy.SOURCE_KEPT
     assert [(m.name, m.reason, m.area_id) for m in placed.misses] == [("Dumayyah camp", "NO_MATCH", "sd-sdr")]
+
+
+# ── 4. A district record gives a district, not a point ──────────────────────
+
+
+def test_a_district_record_in_the_same_state_does_not_move_the_source_point():
+    # "Al Fasher" has only a district record (ADM2). The source is in El Fasher.
+    with world(names=["Al Fasher"]):
+        placed = _place("Shelling on Al Fasher.", source=(13.7, 25.2))
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT
+    assert placed.planned_landmark is None and placed.challenge is None
+
+
+def test_a_district_record_in_another_state_proposes_the_district():
+    with world(names=["Al Fasher"]):
+        placed = _place("Shelling on Al Fasher.")
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT
+    assert placed.challenge is not None and placed.challenge.name == "Al Fasher"
+
+
+def test_without_a_source_point_a_district_record_gives_the_district():
+    area = {"location_id": "sd-ndr", "place_name": "Al Fasher"}
+    with world(area=area) as promoted:
+        placed = place_signal("Report", "Shelling on Al Fasher.", "Sudan", country_code="sd", plan=False)
+    assert placed.placed_by is PlacedBy.DISTRICT_KEPT
+    assert placed.location_id == "sd-ndr-fasher" and placed.planned_landmark is None
+    assert promoted == []
+
+
+def test_without_a_source_point_a_town_still_becomes_a_point():
+    area = {"location_id": "sd-ndr", "place_name": "Kutum"}
+    with world(area=area) as promoted:
+        placed = place_signal("Report", "Drone strike on Kutum.", "Sudan", country_code="sd", plan=False)
+    assert placed.placed_by is PlacedBy.POINT and placed.location_id == "l4-Kutum"
+    assert [p["name"] for p in promoted] == ["Kutum"]
