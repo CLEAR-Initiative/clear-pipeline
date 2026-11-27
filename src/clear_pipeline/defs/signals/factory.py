@@ -24,26 +24,10 @@ import dagster as dg
 
 from clear_pipeline.defs.run_limits import max_runtime_tags
 from clear_pipeline.defs.signals import lake
-from clear_pipeline.defs.signals.connectors import SignalSource
+from clear_pipeline.defs.signals.connectors import SignalSource, as_poll_result
 from clear_pipeline.defs.signals.poll_sensor import build_poll_sensor
 from clear_pipeline.providers.clear_api import create_signal, dagster_run_id, pipeline_run, update_signal_content
 from clear_pipeline.signals.config import settings
-
-
-def _poll_was_complete(connector: SignalSource) -> bool:
-    """Whether the connector's last poll read everything it set out to.
-
-    Optional hook: a single-request poll either returns records or raises, so a
-    connector that doesn't implement it is complete by definition. Only a source
-    that fans out (GDACS: one request per country) can half-succeed."""
-    hook = getattr(connector, "poll_was_complete", None)
-    return bool(hook()) if callable(hook) else True
-
-
-def _incomplete_detail(connector: SignalSource) -> str:
-    """What the connector could not read, for the held-watermark warning."""
-    hook = getattr(connector, "incomplete_detail", None)
-    return str(hook()) if callable(hook) else "some upstream requests failed"
 
 
 def build_source_assets(connector: SignalSource) -> list:
@@ -72,25 +56,40 @@ def build_source_assets(connector: SignalSource) -> list:
         # newly-enabled source (e.g. ACLED after Dataminr has run) skip its entire
         # backfill history.
         since = connector.last_synced()
-        records = connector.poll(since)
 
         # A source that fans one poll out into several upstream requests can
         # half-succeed: the requests that failed returned no records, which is
-        # indistinguishable from a quiet window. Such a connector reports it, and
-        # the watermark waits — otherwise it advances past a window nobody read
-        # and those records are never fetched again (GDACS, 2026-11-27).
-        poll_complete = _poll_was_complete(connector)
-        if not poll_complete:
+        # indistinguishable from a quiet window. Such a connector says so in its
+        # PollResult, and the watermark waits — otherwise it advances past a
+        # window nobody read and those records are never fetched again (GDACS,
+        # 2026-11-27). The report rides WITH the records because these runs may
+        # overlap, so nothing about this poll may be read from shared state.
+        poll = as_poll_result(connector.poll(since))
+        records = poll.records
+        if not poll.complete:
             context.log.warning(
                 "[%s] poll incomplete (%s) — holding the watermark at %s so the "
                 "unread window is polled again next tick",
-                src, _incomplete_detail(connector), since.isoformat() if since else "initial lookback",
+                src, poll.detail or "some upstream requests failed",
+                since.isoformat() if since else "initial lookback",
+            )
+
+        # First poll (no watermark yet) that came back incomplete: pin the lower
+        # bound it used. Otherwise the next attempt recomputes `now - lookback`
+        # and the floor slides forward by one poll interval each time, dropping
+        # the oldest slice of the backfill window. This write can only move the
+        # watermark BACK (to a bound we have already read from), so a race with
+        # an overlapping run costs a re-poll, never a skipped window.
+        if not poll.complete and since is None and poll.window_start is not None:
+            connector.set_watermark(poll.window_start)
+            context.log.info(
+                "[%s] pinned the backfill window start at %s", src, poll.window_start.isoformat()
             )
 
         if not records:
             context.log.info("[%s] no new signals", src)
             return dg.MaterializeResult(
-                metadata={"signals_created": 0, "poll_complete": poll_complete}
+                metadata={"signals_created": 0, "poll_complete": poll.complete}
             )
 
         s3 = lake.s3_client()
@@ -133,7 +132,7 @@ def build_source_assets(connector: SignalSource) -> list:
         # everything it set out to. On any failure we leave it, so the next poll
         # re-fetches the whole window and retries the failed records (idempotent)
         # instead of skipping past them.
-        if failed == 0 and created and poll_complete:
+        if failed == 0 and created and poll.complete:
             connector.set_watermark(poll_started)
         elif failed:
             context.log.warning(
@@ -145,7 +144,7 @@ def build_source_assets(connector: SignalSource) -> list:
             metadata={
                 "signals_created": created,
                 "failed": failed,
-                "poll_complete": poll_complete,
+                "poll_complete": poll.complete,
             }
         )
 

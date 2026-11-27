@@ -39,12 +39,6 @@ GDACS_TYPE_MAP: dict[str, str] = {
 # upstream load, not a bad request, and is worth retrying.
 _TRANSIENT_STATUSES = frozenset({400})
 
-# Set by fetch_gdacs_events when a country's fetch failed, so the ingest asset
-# can hold the poll watermark. Redis-backed rather than module state because the
-# poll and the watermark decision are separate calls, and it lives next to
-# gdacs:last_synced so the flag and the watermark it guards can't drift apart.
-_POLL_INCOMPLETE_KEY = "gdacs:poll_incomplete"
-
 # GDACS alert level → severity (1-5)
 GDACS_SEVERITY_MAP: dict[str, int] = {
     "Red": 5,
@@ -205,16 +199,24 @@ def _fetch_for_country(country: str, since: datetime, now: datetime) -> tuple[li
     return raw_events, True
 
 
-def fetch_gdacs_events(since: datetime | None = None) -> list[dict]:
+def fetch_gdacs_events(
+    since: datetime | None = None,
+) -> tuple[list[dict], list[str], datetime]:
     """
     Fetch GDACS events for all configured countries within a time window.
 
     Deduplicates against Redis seen-set.
-    Returns a list of normalized event dicts.
 
-    Records whether every country was read, for ``poll_was_complete``. The events
-    of the countries that did answer are still returned, so one failing country
-    does not hold up the rest — the watermark is what waits for it.
+    Returns ``(events, unread_countries, window_start)``:
+
+    * ``events`` — normalised dicts from the countries that answered. One failing
+      country does not hold up the rest; the watermark is what waits for it.
+    * ``unread_countries`` — the ones whose window was never read, so the caller
+      can hold the watermark. Returned WITH the events rather than stored, since
+      ``gdacs_ingest`` runs may overlap and shared state would let one run's
+      result answer another's question (clear #1683).
+    * ``window_start`` — the lower bound actually used, so a caller with no
+      watermark yet can pin it instead of recomputing a later one next time.
     """
     if since is None:
         since = datetime.now(UTC) - timedelta(days=settings.initial_lookback_days)
@@ -234,8 +236,6 @@ def fetch_gdacs_events(since: datetime | None = None) -> list[dict]:
             unread.append(country)
         logger.info("[GDACS] %s: %d raw events fetched (ok=%s)", country, len(raw), ok)
         all_raw.extend(raw)
-
-    _set_poll_incomplete(unread)
 
     logger.info("[GDACS] Total raw events across all countries: %d", len(all_raw))
 
@@ -264,7 +264,7 @@ def fetch_gdacs_events(since: datetime | None = None) -> list[dict]:
         "[GDACS] Result: %d new events (parse_failed=%d, already_seen=%d) out of %d raw",
         len(events), parse_failed, deduped, len(all_raw),
     )
-    return events
+    return events, unread, since
 
 
 def mark_seen(gdacs_id: str) -> None:
@@ -282,34 +282,6 @@ def get_last_synced() -> datetime | None:
 
 def set_last_synced(ts: datetime) -> None:
     _redis.set("gdacs:last_synced", ts.isoformat())
-
-
-def _set_poll_incomplete(unread_countries: list[str]) -> None:
-    """Record which countries the last poll could not read (empty = all read)."""
-    if unread_countries:
-        # Every poll rewrites or clears this key, so the TTL is only a backstop:
-        # it stops a flag written by a poll that then died from holding the
-        # watermark for good once polling resumes.
-        _redis.setex(_POLL_INCOMPLETE_KEY, 24 * 3600, ",".join(unread_countries))
-    else:
-        _redis.delete(_POLL_INCOMPLETE_KEY)
-
-
-def poll_was_complete() -> bool:
-    """False when the last poll failed to read at least one country, so the
-    ingest asset holds the watermark and the next poll re-reads the window.
-
-    Without this, a failed country is indistinguishable from a quiet one: it
-    returns no events, the countries that did answer make the batch look clean,
-    the watermark advances past the window nobody read, and those events are
-    never fetched again. Nothing in the logs says so."""
-    return _redis.get(_POLL_INCOMPLETE_KEY) is None
-
-
-def unread_countries() -> list[str]:
-    """The countries the last poll could not read — for the held-watermark log."""
-    val = _redis.get(_POLL_INCOMPLETE_KEY)
-    return val.split(",") if val else []
 
 
 def build_gdacs_signal_input(event: dict, source_id: str) -> dict:

@@ -111,6 +111,37 @@ class SignalView:
     raw_context: str = "(no additional context)"
 
 
+@dataclass(frozen=True)
+class PollResult:
+    """What one poll read, for a source that polls several upstreams per window.
+
+    Carried back WITH the records rather than stored anywhere, because
+    ``gdacs_ingest`` runs may overlap: the poll sensor deliberately lets a new run
+    start alongside a STARTED one (see ``poll_sensor._WAITING_STATUSES``). Shared
+    completion state would let an older run's result answer a newer run's
+    question, and the newer run would advance its watermark past a window nobody
+    read — the bug this whole mechanism exists to prevent (clear #1683).
+    """
+
+    records: list[Any]
+    #: False when some of the poll's upstream requests failed, so the records are
+    #: only part of the window and the watermark must not move past it.
+    complete: bool = True
+    #: What went unread, for the held-watermark log line.
+    detail: str = ""
+    #: The lower bound this poll actually used. Only needed when the source had no
+    #: watermark yet and the provider derived the bound from ``now``: an incomplete
+    #: first poll pins it, so the retry doesn't recompute a later one and slide
+    #: past the oldest slice of the backfill window.
+    window_start: datetime | None = None
+
+
+def as_poll_result(raw: "list[Any] | PollResult") -> PollResult:
+    """Normalise a connector's ``poll`` return. A plain list read its whole
+    window: a single-request poll either returns records or raises."""
+    return raw if isinstance(raw, PollResult) else PollResult(records=raw)
+
+
 @runtime_checkable
 class SignalSource(Protocol):
     """Base contract every connector satisfies (drain side)."""
@@ -154,16 +185,13 @@ class LocatingSource(SignalSource, Protocol):
 class PollSource(SignalSource, Protocol):
     """A connector that polls an external API and lands raw blobs in the lake."""
 
-    def poll(self, since: datetime | None) -> list[Any]:
-        """Fetch source records published since ``since`` (None = initial lookback)."""
-        ...
+    def poll(self, since: datetime | None) -> "list[Any] | PollResult":
+        """Fetch source records published since ``since`` (None = initial lookback).
 
-    # Optional. A source that fans one poll out into several upstream requests
-    # (GDACS: one per country) implements this to report that some of them
-    # failed, so the ingest asset holds the watermark instead of advancing past a
-    # window nobody read. A connector that doesn't implement it is treated as
-    # always complete — a single-request poll either returns records or raises.
-    # def poll_was_complete(self) -> bool: ...
+        A plain list means the whole window was read. A source that fans one poll
+        out into several upstream requests (GDACS: one per country) returns a
+        :class:`PollResult` instead, so a half-successful poll can say so."""
+        ...
 
     def external_id(self, record: Any) -> str:
         """Stable upstream id — the raw-blob filename + dedup key."""
@@ -370,15 +398,15 @@ class GDACSConnector:
     drained = True
     poll_interval_minutes = settings.gdacs_poll_interval_minutes
 
-    def poll(self, since: datetime | None) -> list[Any]:
-        return gdacs.fetch_gdacs_events(since=since)
-
-    def poll_was_complete(self) -> bool:
+    def poll(self, since: datetime | None) -> PollResult:
         # One request per configured country, so a poll can half-succeed.
-        return gdacs.poll_was_complete()
-
-    def incomplete_detail(self) -> str:
-        return f"countries not read: {', '.join(gdacs.unread_countries())}"
+        events, unread, window_start = gdacs.fetch_gdacs_events(since=since)
+        return PollResult(
+            records=events,
+            complete=not unread,
+            detail=f"countries not read: {', '.join(unread)}",
+            window_start=window_start,
+        )
 
     def external_id(self, record: Any) -> str:
         return record["gdacs_id"]
