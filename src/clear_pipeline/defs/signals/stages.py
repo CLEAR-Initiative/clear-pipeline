@@ -213,6 +213,14 @@ def _place_in_flow(view: SignalView, created: dict) -> dict:
         general_location = updated.get("generalLocation") or general_location
         logger.info("[classify_group] signal %s: placed → %s (%s)", created["id"],
                     (general_location or {}).get("name") or placement.location_id, placement.placed_by.value)
+    # Then each name no lookup placed, for Inbox -> Places, from every source.
+    # Best-effort. clear-api applies an alias a person already made as it
+    # records the name, so the signal may have moved: read where it is.
+    if _record_geocode_misses(created["id"], list(placement.misses)):
+        try:
+            general_location = get_signal_location(created["id"]) or general_location
+        except Exception as exc:  # noqa: BLE001 — keep the saved location; grouping still works
+            logger.warning("[classify_group] signal %s: could not re-read its location: %s", created["id"], exc)
     return {**created, "generalLocation": general_location}
 
 

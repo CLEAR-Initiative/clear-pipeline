@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 from clear_pipeline.defs.signals import placement, stages
 from clear_pipeline.defs.signals.connectors import SignalView
 from clear_pipeline.providers import location, signal
-from clear_pipeline.providers.location import Placement, PlacedBy
+from clear_pipeline.providers.location import GeocodeMiss, Placement, PlacedBy
 from clear_pipeline.signals.config import settings
 
 SUDAN = {"id": "sd", "name": "Sudan", "level": 0, "parent": None}
@@ -48,6 +48,8 @@ def drain(placed: Placement | None, *, countries: str = "sd"):
         patch.object(location, "get_locations", return_value=[SUDAN, NYALA]),
         patch.object(placement, "place_signal", stub),
         patch.object(stages, "update_signal_location", api.update_signal_location),
+        patch.object(stages, "record_unresolved_place_name", api.record_unresolved_place_name),
+        patch.object(stages, "get_signal_location", api.get_signal_location),
     ):
         location.invalidate_locations_cache()
         yield api, stub
@@ -108,3 +110,38 @@ def test_the_builders_write_no_geoparser_point_for_an_enabled_country():
         signal.enrich_with_geoparser(data, title="Airport", description=None, promote=True)
     promote.assert_not_called()
     assert "locationId" not in data and data["geoparsedData"] == {"candidate": "Nyala Airport"}
+
+
+# ── 2. Unknown names go to Inbox -> Places for sources with coordinates ────
+
+
+def test_each_unknown_name_goes_to_the_queue_for_a_signal_with_coordinates():
+    miss = GeocodeMiss("Dumayyah camp", None, "SD", "sd-sdr", "NO_MATCH")
+    placed = Placement(location_id="pt-src", placed_by=PlacedBy.SOURCE_KEPT, misses=(miss,))
+    with drain(placed) as (api, _):
+        api.record_unresolved_place_name.return_value = {"status": "OPEN"}
+        stages._place_in_flow(VIEW, _row())
+    api.record_unresolved_place_name.assert_called_once_with(
+        signal_id="sig-1", name="Dumayyah camp", name_ar=None, country_code="SD",
+        area_location_id="sd-sdr", reason="NO_MATCH",
+    )
+    api.get_signal_location.assert_not_called()
+
+
+def test_a_name_a_person_already_aliased_moves_the_signal_before_grouping():
+    miss = GeocodeMiss("Dumayyah camp", None, "SD", "sd-sdr", "NO_MATCH")
+    placed = Placement(location_id="pt-src", placed_by=PlacedBy.SOURCE_KEPT, misses=(miss,))
+    with drain(placed) as (api, _):
+        api.record_unresolved_place_name.return_value = {"status": "RESOLVED"}
+        api.get_signal_location.return_value = {"id": "loc-camp", "name": "Dumayyah camp"}
+        row = stages._place_in_flow(VIEW, _row())
+    assert row["generalLocation"]["id"] == "loc-camp"
+
+
+def test_a_failed_queue_write_does_not_fail_the_drain():
+    miss = GeocodeMiss("Dumayyah camp", None, "SD", "sd-sdr", "NO_MATCH")
+    placed = Placement(location_id="l4-airport", placed_by=PlacedBy.POINT, misses=(miss,))
+    with drain(placed) as (api, _):
+        api.record_unresolved_place_name.side_effect = RuntimeError("clear-api 500")
+        row = stages._place_in_flow(VIEW, _row())
+    assert row["generalLocation"]["id"] == "l4-airport"
