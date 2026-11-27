@@ -37,6 +37,7 @@ from clear_pipeline.defs.signals.connectors import (
     LocatingSource,
     SignalView,
 )
+from clear_pipeline.defs.signals.placement import PlacedBy, place_drained_signal
 from clear_pipeline.defs.signals.poll_sensor import build_poll_sensor
 from clear_pipeline.providers.alert import escalate_to_alert
 from clear_pipeline.providers.jev import JevError
@@ -192,6 +193,27 @@ def _record_geocode_misses(signal_id: str, misses: list[GeocodeMiss]) -> bool:
                 signal_id, miss.name, exc,
             )
     return resolved
+
+
+def _place_in_flow(view: SignalView, created: dict) -> dict:
+    """The one geocoding flow (V6) for a signal with source coordinates in a
+    country of ``placement_flow_country_codes``: ``place_signal`` selects the
+    location, and the drain writes it before grouping. Returns the row with
+    ``generalLocation`` as clear-api saved it. Every other signal passes
+    through untouched (the setting empty: the drain as before)."""
+    placement = place_drained_signal(created, view.title, view.full_text or view.description)
+    if placement is None:
+        return created
+    current = (created.get("generalLocation") or {}).get("id")
+    general_location = created.get("generalLocation")
+    if placement.location_id and placement.placed_by is not PlacedBy.SOURCE_KEPT and placement.location_id != current:
+        # The primary location first: grouping keys on it. A failure here
+        # propagates, and the signal stays NEW for the next drain.
+        updated = update_signal_location(created["id"], placement.location_id)
+        general_location = updated.get("generalLocation") or general_location
+        logger.info("[classify_group] signal %s: placed → %s (%s)", created["id"],
+                    (general_location or {}).get("name") or placement.location_id, placement.placed_by.value)
+    return {**created, "generalLocation": general_location}
 
 
 def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
@@ -374,6 +396,7 @@ def _process_one_signal(created: dict, touched_events: set[str]) -> str:
     with redis_lock(lock_key, ttl_seconds=_SIGNAL_LOCK_TTL_SECONDS, wait_seconds=0) as acquired:
         if not acquired:
             return _REQUEUE  # a peer holds it (or is processing it) — leave NEW
+        created = _place_in_flow(view, created)
         created = _locate_if_unplaced(connector, view, created)
         try:
             event = _group(view, created)

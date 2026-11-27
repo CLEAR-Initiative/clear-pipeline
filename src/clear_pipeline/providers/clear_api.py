@@ -1869,7 +1869,8 @@ _PENDING_SIGNAL_FIELDS = """
     source { id name }
     originLocation { id name level ancestorIds }
     destinationLocation { id name level ancestorIds }
-    generalLocation { id name level ancestorIds }
+    generalLocation { id name level ancestorIds geometry pointType }
+    locationCorrectedAt
     events { id title types severity casualties populationAffected }
 """
 

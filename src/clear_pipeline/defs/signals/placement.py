@@ -29,6 +29,7 @@ from dataclasses import dataclass, field, replace
 import httpx
 
 from clear_pipeline.providers import clear_api, geoparser, location
+from clear_pipeline.signals.config import placement_flow_countries
 from clear_pipeline.providers.location import (
     ChallengeProposal,
     GeocodeMiss,
@@ -133,6 +134,54 @@ def place_signal(
     if plan:
         return placement
     return _materialise(placement, fallback=(source_location_id, PlacedBy.SOURCE_KEPT))
+
+
+# ── The drain ────────────────────────────────────────────────────────────────
+
+
+def source_point(created: dict) -> tuple[float, float, str] | None:
+    """``(lat, lng, location id)`` of a drained signal's source coordinates:
+    its level-4 general location (the point ``createSignal`` made from the
+    source's coordinates). None for a signal without one."""
+    loc = created.get("generalLocation") or {}
+    geometry = loc.get("geometry") or {}
+    if loc.get("level") != 4 or geometry.get("type") != "Point":
+        return None
+    try:
+        lng, lat = (float(v) for v in geometry["coordinates"][:2])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return lat, lng, loc["id"]
+
+
+def place_drained_signal(created: dict, title: str | None, text: str | None) -> Placement | None:
+    """The Placement of a drained signal with source coordinates in a country
+    of ``placement_flow_country_codes``, or None when the one flow does not
+    apply to it: the setting does not name its country, it has no source
+    point, or a person decided its location (clear-api ADR-0024)."""
+    if created.get("locationCorrectedAt"):
+        return None
+    point = source_point(created)
+    if point is None:
+        return None
+    lat, lng, location_id = point
+    country_code = geoparser.country_from_coords(lat, lng)
+    if not country_code or country_code not in placement_flow_countries():
+        return None
+    country = _country_name(created.get("generalLocation") or {})
+    if not country:
+        return None
+    return place_signal(title, text, country, country_code=country_code,
+                        source_point=(lat, lng), source_location_id=location_id)
+
+
+def _country_name(loc: dict) -> str | None:
+    """The name of the country (level 0) that holds a location."""
+    names = {x["id"]: x.get("name") for x in location._get_locations() if x.get("level") == 0}
+    for loc_id in [loc.get("id"), *(loc.get("ancestorIds") or [])]:
+        if loc_id in names:
+            return names[loc_id]
+    return None
 
 
 # ── With source coordinates ──────────────────────────────────────────────────

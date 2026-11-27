@@ -413,6 +413,12 @@ class Settings(BaseSettings):
     # cross-country mis-resolution is still caught downstream by clear-api's
     # same-A2 check against the signal's source coordinates.
     geoparser_country_codes: str = "sd,ve,af"
+    # The one geocoding flow (V6, D-0291): countries whose drained signals are
+    # placed by `place_signal`, from every source. Comma-separated ISO-3166-1
+    # alpha-2. Empty means off: the drain places signals as before. For these
+    # countries the builders write no geoparser point at ingest (D-0289).
+    # Setting it on dev or prod is ticket #1667, by a person.
+    placement_flow_country_codes: str = ""
     # Country scope for geoparsing hotline messages (defs/ground/stages.py).
     # Hotline messages carry no coordinates, so unlike signals the country
     # can't be inferred per message. Comma-separated ISO-3166-1 alpha-2.
@@ -475,3 +481,8 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+def placement_flow_countries() -> frozenset[str]:
+    """The ISO2 codes (lower case) in ``placement_flow_country_codes``."""
+    return frozenset(c.strip().lower() for c in settings.placement_flow_country_codes.split(",") if c.strip())
