@@ -26,6 +26,8 @@ import math
 import re
 from dataclasses import dataclass, field, replace
 
+import httpx
+
 from clear_pipeline.providers import clear_api, geoparser, location
 from clear_pipeline.providers.location import (
     ChallengeProposal,
@@ -37,6 +39,15 @@ from clear_pipeline.providers.location import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: Failures that say nothing about the signal: the model or clear-api is down.
+_OUTAGES = (
+    location.LLMUnavailableError,
+    location.LocationsUnavailableError,
+    clear_api.ClearApiError,
+    clear_api.GraphQLErrors,
+    httpx.HTTPError,
+)
 
 #: How many named places one signal looks up, as the locator of today does.
 MAX_NAMED_PLACES = 1 + location.MAX_OTHER_PLACE_NAMES
@@ -105,10 +116,16 @@ def place_signal(
     if source_point is None or not country_code:
         placement = _place_from_text(title, description, country, country_code=country_code)
         return placement if plan else _materialise(placement)
-    placement = _place_at_source(
-        title, description, country, country_code=country_code,
-        source_point=source_point, source_location_id=source_location_id,
-    )
+    try:
+        placement = _place_at_source(
+            title, description, country, country_code=country_code,
+            source_point=source_point, source_location_id=source_location_id,
+        )
+    except _OUTAGES as exc:
+        # The model or clear-api is down: a signal with coordinates drains at
+        # them without delay (D-0263). A text-only signal is held instead.
+        logger.warning("[place] reading the text failed (%s): keeping the source's coordinates", exc)
+        return Placement(location_id=source_location_id, placed_by=PlacedBy.SOURCE_KEPT)
     return placement if plan else _materialise(placement)
 
 
@@ -282,9 +299,79 @@ def _place_from_text(
     """The text-only path: the locator of today (``locate_in_country``), run
     as a plan, then the rules it does not apply."""
     placed = location.locate_in_country(title, description, country, country_code=country_code, plan=True)
-    if country_code and placed.planned_landmark is not None:
+    if not country_code:
+        return placed
+    text = _whole_text(title, description)
+    if placed.placed_by in (PlacedBy.POINT, PlacedBy.ALIAS) and not name_in_text(placed.resolved_name or "", text):
+        # The text does not give the name the point is for: keep the area.
+        logger.info("[place] %r is not in the text: keeping the area", placed.resolved_name)
+        placed = replace(placed, location_id=placed.area_id, placed_by=PlacedBy.AREA_CHOSEN,
+                         planned_landmark=None, resolved_name=None)
+    if placed.planned_landmark is not None:
         placed = _district_not_point(placed, country_code)
-    return placed
+    return _with_other_sites_from_text(placed, title, description, country, country_code, text)
+
+
+def _with_other_sites_from_text(
+    placed: Placement, title: str | None, description: str | None, country: str, country_code: str, text: str,
+) -> Placement:
+    """The named-places prompt runs for each text-only signal (D-0290): each
+    other place the text gives, inside the state of the location, is an other
+    site; one no lookup places is a miss. Nothing is looked up when the
+    location is the country: there is no area to check a name against."""
+    state_id = _state_of(placed.area_id or placed.location_id)
+    shape = location._area_shape(state_id) if state_id else None
+    if shape is None:
+        return placed
+    from shapely.geometry import Point
+
+    taken = {(placed.resolved_name or "").casefold()}
+    names = [n for n in location.named_places(title, description, country)
+             if n.casefold() not in taken and name_in_text(n, text)][: location.MAX_OTHER_PLACE_NAMES]
+    area = SourceArea(district_id=None, state_id=state_id, country_id=None)
+    sites, misses = [], list(placed.misses)
+    seen = {placed.location_id}
+    if placed.planned_landmark is not None:
+        seen.add((round(placed.planned_landmark.lat, 5), round(placed.planned_landmark.lng, 5)))
+    known_misses = {m.name.casefold() for m in misses}
+    for name in names:
+        trace = geoparser.GeocodeTrace()
+        hit = geoparser.geocode_place_name(
+            name, expected_country_codes={country_code.lower()},
+            accept=lambda lat, lng: shape.contains(Point(lng, lat)),
+            within_location_id=state_id, trace=trace,
+        )
+        if hit is None:
+            miss = _miss(name, area, country_code, trace)
+            if miss is not None and name.casefold() not in known_misses:
+                misses.append(miss)
+            continue
+        if is_district_record(hit.raw if isinstance(hit.raw, dict) else None):
+            continue
+        key = hit.location_id or (round(hit.lat, 5), round(hit.lng, 5))
+        if key in seen:
+            continue
+        seen.add(key)
+        if hit.location_id:
+            sites.append(OtherSite(name=name, location_id=hit.location_id))
+        else:
+            sites.append(OtherSite(name=name, planned_landmark=PlannedLandmark(
+                name=name, lat=hit.lat, lng=hit.lng, kind=hit.kind, area_id=state_id)))
+    return replace(placed, other_sites=tuple(sites), misses=tuple(misses),
+                   names_in_text=tuple(dict.fromkeys([*placed.names_in_text, *names])))
+
+
+def _state_of(location_id: str | None) -> str | None:
+    """The state (level 1) that is or holds a location, from the locations
+    clear-api serves. None for the country, or an unknown id."""
+    parents = {loc["id"]: (loc.get("parent") or {}).get("id") for loc in location._get_locations() if loc.get("id")}
+    levels = _levels()
+    seen = 0
+    while location_id and seen < 8:
+        if levels.get(location_id) == 1:
+            return location_id
+        location_id, seen = parents.get(location_id), seen + 1
+    return None
 
 
 def _district_not_point(placed: Placement, country_code: str) -> Placement:

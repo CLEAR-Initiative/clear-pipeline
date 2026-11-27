@@ -15,6 +15,10 @@ import difflib
 from contextlib import contextmanager
 from unittest.mock import patch
 
+import httpx
+import openai
+import pytest
+
 from shapely.geometry import Point, box, mapping
 
 from clear_pipeline.defs.signals.placement import place_signal
@@ -108,7 +112,7 @@ class _FakeLLM:
 
     def complete_structured(self, *, system, user, schema, **_):
         if self.fail:
-            raise location.LLMUnavailableError("model down")
+            raise openai.APIConnectionError(request=httpx.Request("POST", "https://openrouter.ai"))
         if schema is location._PlaceNames:
             return schema(place_names=list(self.names))
         if schema is location._ArabicSpelling:
@@ -307,3 +311,64 @@ def test_the_nyala_test_signal_places_the_town_and_queues_the_camp():
         placed = _place(text)
     assert placed.resolved_name == "Nyala"
     assert [m.name for m in placed.misses] == ["Dumayyah camp"]
+
+
+# ── 6. No source point: both prompts, and the name must be in the text ─────
+
+
+def _text_only(text: str, area: dict, names=(), plan=True, **kw):
+    with world(area=area, names=names, **kw) as promoted:
+        placed = place_signal("Report", text, "Sudan", country_code="sd", plan=plan)
+    return placed, promoted
+
+
+def test_without_a_source_point_the_other_places_in_the_state_are_other_sites():
+    area = {"location_id": "sd-ndr", "place_name": "Kutum"}
+    placed, _ = _text_only("Drone strikes on Kutum and Tawila.", area, names=["Kutum", "Tawila"])
+    assert placed.resolved_name == "Kutum"
+    assert [s.name for s in placed.other_sites] == ["Tawila"]
+
+
+def test_without_a_source_point_a_place_outside_the_state_is_a_miss_not_a_site():
+    area = {"location_id": "sd-ndr", "place_name": "Kutum"}
+    placed, _ = _text_only("Drone strikes on Kutum, and earlier on Kass.", area, names=["Kutum", "Kass"])
+    assert placed.other_sites == ()
+    assert [(m.name, m.reason) for m in placed.misses] == [("Kass", "OUTSIDE_AREA")]
+
+
+def test_a_place_the_text_does_not_name_is_not_kept():
+    # The model answers "Kutum" for a post that only names the state.
+    area = {"location_id": "sd-ndr", "place_name": "Kutum"}
+    placed, promoted = _text_only("Drone strikes in North Darfur.", area, plan=False)
+    assert placed.placed_by is PlacedBy.AREA_CHOSEN and placed.location_id == "sd-ndr"
+    assert promoted == []
+
+
+def test_with_a_source_point_a_named_place_must_be_in_the_text():
+    with world(names=["Kass"]):
+        placed = _place("Shelling reported near the airport.")
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT and placed.misses == ()
+
+
+def test_an_arabic_post_counts_a_name_by_its_arabic_spelling():
+    post = "قصف مدفعي على حي المطار في نيالا"
+    with world(names=["Hai al-Matar"], arabic={"Hai al-Matar": "حي المطار"}):
+        placed = _place(post)
+    assert placed.resolved_name == "Hai al-Matar"
+
+
+def test_an_arabic_post_without_the_name_drops_it():
+    with world(names=["Kass"], arabic={}):
+        placed = _place("قصف مدفعي في نيالا")
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT
+
+
+def test_when_the_model_is_down_a_signal_with_coordinates_stays_at_them():
+    with world(llm_fails=True):
+        placed = _place("Shelling hit Hai al-Matar in Nyala.", plan=False)
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT and placed.location_id == "sd-source-point"
+
+
+def test_when_the_model_is_down_a_text_only_signal_is_held():
+    with world(llm_fails=True), pytest.raises(location.LLMUnavailableError):
+        place_signal("Report", "Drone strikes on Kutum.", "Sudan", country_code="sd")
