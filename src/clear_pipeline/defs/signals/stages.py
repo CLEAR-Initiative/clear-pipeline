@@ -73,6 +73,7 @@ from clear_pipeline.providers.clear_api import (
     file_signal_location_challenge_from_pipeline,
     get_signal_location,
     record_unresolved_place_name,
+    set_signal_other_sites,
     sync_event_cards,
     refused_writes_snapshot,
     reset_refused_writes,
@@ -214,6 +215,14 @@ def _place_in_flow(view: SignalView, created: dict) -> dict:
         general_location = updated.get("generalLocation") or general_location
         logger.info("[classify_group] signal %s: placed → %s (%s)", created["id"],
                     (general_location or {}).get("name") or placement.location_id, placement.placed_by.value)
+    # Then the other sites: the set replaces what an earlier run stored.
+    # Best-effort: the primary location is what grouping needs.
+    sites = [{"locationId": site.location_id, "name": site.name}
+             for site in placement.other_sites if site.location_id]
+    try:
+        set_signal_other_sites(signal_id=created["id"], sites=sites)
+    except Exception as exc:  # noqa: BLE001 — a side note; the drain carries on
+        logger.warning("[classify_group] signal %s: could not store its other sites: %s", created["id"], exc)
     # Then each name no lookup placed, for Inbox -> Places, from every source.
     # Best-effort. clear-api applies an alias a person already made as it
     # records the name, so the signal may have moved: read where it is.

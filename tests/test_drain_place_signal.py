@@ -16,7 +16,7 @@ from clear_pipeline.defs.signals import placement, stages
 from clear_pipeline.defs.signals.connectors import SignalView
 from clear_pipeline.providers import location, signal
 from clear_pipeline.providers import clear_api
-from clear_pipeline.providers.location import ChallengeProposal, GeocodeMiss, Placement, PlacedBy
+from clear_pipeline.providers.location import ChallengeProposal, GeocodeMiss, OtherSite, Placement, PlacedBy
 from clear_pipeline.signals.config import settings
 
 SUDAN = {"id": "sd", "name": "Sudan", "level": 0, "parent": None}
@@ -52,6 +52,7 @@ def drain(placed: Placement | None, *, countries: str = "sd"):
         patch.object(stages, "record_unresolved_place_name", api.record_unresolved_place_name),
         patch.object(stages, "get_signal_location", api.get_signal_location),
         patch.object(stages, "file_signal_location_challenge_from_pipeline", api.file_challenge),
+        patch.object(stages, "set_signal_other_sites", api.set_other_sites),
     ):
         location.invalidate_locations_cache()
         yield api, stub
@@ -182,3 +183,43 @@ def test_a_clear_api_without_the_challenge_mutation_is_asked_once():
         first = clear_api.file_signal_location_challenge_from_pipeline(signal_id="s", proposed_lat=1, proposed_lng=2)
         second = clear_api.file_signal_location_challenge_from_pipeline(signal_id="s", proposed_lat=1, proposed_lng=2)
     assert first is None and second is None and execute.call_count == 1
+
+
+# ── 4. Other sites are written ──────────────────────────────────────────────
+
+
+def test_the_other_sites_are_written_after_the_primary_location():
+    placed = Placement(location_id="l4-airport", placed_by=PlacedBy.POINT,
+                       other_sites=(OtherSite(name="Dumayyah camp", location_id="loc-camp"),))
+    with drain(placed) as (api, _):
+        stages._place_in_flow(VIEW, _row())
+    api.set_other_sites.assert_called_once_with(
+        signal_id="sig-1", sites=[{"locationId": "loc-camp", "name": "Dumayyah camp"}])
+    names = [c[0] for c in api.mock_calls if c[0] in ("update_signal_location", "set_other_sites")]
+    assert names == ["update_signal_location", "set_other_sites"]
+
+
+def test_no_other_site_writes_an_empty_set():
+    with drain(Placement(location_id="pt-src", placed_by=PlacedBy.SOURCE_KEPT)) as (api, _):
+        stages._place_in_flow(VIEW, _row())
+    api.set_other_sites.assert_called_once_with(signal_id="sig-1", sites=[])
+
+
+def test_a_failed_sites_write_does_not_fail_the_drain():
+    placed = Placement(location_id="l4-airport", placed_by=PlacedBy.POINT,
+                       other_sites=(OtherSite(name="Kass", location_id="l4-kass"),))
+    with drain(placed) as (api, _):
+        api.set_other_sites.side_effect = RuntimeError("clear-api 500")
+        row = stages._place_in_flow(VIEW, _row())
+    assert row["generalLocation"]["id"] == "l4-airport"
+
+
+def test_a_clear_api_without_the_sites_mutation_is_asked_once():
+    error = clear_api.ClearApiError('Cannot query field "setSignalOtherSites" on type "Mutation".')
+    with (
+        patch.object(clear_api, "_set_other_sites_supported", True),
+        patch.object(clear_api, "_execute", side_effect=error) as execute,
+    ):
+        first = clear_api.set_signal_other_sites(signal_id="s", sites=[])
+        second = clear_api.set_signal_other_sites(signal_id="s", sites=[])
+    assert first is False and second is False and execute.call_count == 1

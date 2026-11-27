@@ -2413,6 +2413,39 @@ def file_signal_location_challenge_from_pipeline(
     return data["fileSignalLocationChallengeFromPipeline"]
 
 
+SET_SIGNAL_OTHER_SITES = """
+mutation SetSignalOtherSites($signalId: String!, $sites: [SignalSiteInput!]!) {
+  setSignalOtherSites(signalId: $signalId, sites: $sites) { id }
+}
+"""
+
+# Flipped off for the process when clear-api does not have the mutation yet.
+_set_other_sites_supported = True
+
+
+def set_signal_other_sites(*, signal_id: str, sites: list[dict]) -> bool:
+    """Store the other sites of a signal (clear-api ADR-0025): ``sites`` is a
+    list of ``{"locationId", "name"}``. clear-api replaces the signal's whole
+    set, so a replay gives the same set and an empty list clears it.
+
+    Returns False once clear-api is known not to have the mutation (the
+    pipeline may deploy first), else True. Any other failure raises."""
+    global _set_other_sites_supported
+    if not _set_other_sites_supported:
+        return False
+    try:
+        _execute(SET_SIGNAL_OTHER_SITES, {"signalId": signal_id, "sites": sites},
+                 retries=1, timeout=_RECORD_UNRESOLVED_TIMEOUT)
+    except ClearApiError as exc:
+        if not _missing_operation(exc, "setSignalOtherSites") and "SignalSiteInput" not in str(exc):
+            raise
+        _set_other_sites_supported = False
+        logger.warning("clear-api has no setSignalOtherSites — deploy clear-api #1690; "
+                       "other sites are not stored for this process")
+        return False
+    return True
+
+
 # The place-name backfill (clear_pipeline.backfill.place_names). clear-api has
 # no signal query with a date or a source filter, so the backfill lists every
 # signal inside a country with few fields, filters them itself, and reads each
