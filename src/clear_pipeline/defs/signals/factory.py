@@ -30,6 +30,22 @@ from clear_pipeline.providers.clear_api import create_signal, dagster_run_id, pi
 from clear_pipeline.signals.config import settings
 
 
+def _poll_was_complete(connector: SignalSource) -> bool:
+    """Whether the connector's last poll read everything it set out to.
+
+    Optional hook: a single-request poll either returns records or raises, so a
+    connector that doesn't implement it is complete by definition. Only a source
+    that fans out (GDACS: one request per country) can half-succeed."""
+    hook = getattr(connector, "poll_was_complete", None)
+    return bool(hook()) if callable(hook) else True
+
+
+def _incomplete_detail(connector: SignalSource) -> str:
+    """What the connector could not read, for the held-watermark warning."""
+    hook = getattr(connector, "incomplete_detail", None)
+    return str(hook()) if callable(hook) else "some upstream requests failed"
+
+
 def build_source_assets(connector: SignalSource) -> list:
     """Return a polled source's ingest defs — ``[raw_<src> asset, poll_sensor]``.
     A non-polled (manual) source returns ``[]`` (no ingest; the shared stages pick
@@ -57,9 +73,25 @@ def build_source_assets(connector: SignalSource) -> list:
         # backfill history.
         since = connector.last_synced()
         records = connector.poll(since)
+
+        # A source that fans one poll out into several upstream requests can
+        # half-succeed: the requests that failed returned no records, which is
+        # indistinguishable from a quiet window. Such a connector reports it, and
+        # the watermark waits — otherwise it advances past a window nobody read
+        # and those records are never fetched again (GDACS, 2026-11-27).
+        poll_complete = _poll_was_complete(connector)
+        if not poll_complete:
+            context.log.warning(
+                "[%s] poll incomplete (%s) — holding the watermark at %s so the "
+                "unread window is polled again next tick",
+                src, _incomplete_detail(connector), since.isoformat() if since else "initial lookback",
+            )
+
         if not records:
             context.log.info("[%s] no new signals", src)
-            return dg.MaterializeResult(metadata={"signals_created": 0})
+            return dg.MaterializeResult(
+                metadata={"signals_created": 0, "poll_complete": poll_complete}
+            )
 
         s3 = lake.s3_client()
         bucket = settings.s3_bucket
@@ -97,10 +129,11 @@ def build_source_assets(connector: SignalSource) -> list:
                 context.log.exception("[%s] failed to ingest a record", src)
                 failed += 1
 
-        # Advance the watermark ONLY when every record persisted. On any failure we
-        # leave it, so the next poll re-fetches the whole window and retries the
-        # failed records (idempotent) instead of skipping past them.
-        if failed == 0 and created:
+        # Advance the watermark ONLY when every record persisted AND the poll read
+        # everything it set out to. On any failure we leave it, so the next poll
+        # re-fetches the whole window and retries the failed records (idempotent)
+        # instead of skipping past them.
+        if failed == 0 and created and poll_complete:
             connector.set_watermark(poll_started)
         elif failed:
             context.log.warning(
@@ -108,7 +141,13 @@ def build_source_assets(connector: SignalSource) -> list:
             )
 
         context.log.info("[%s] created %d signals (failed %d)", src, created, failed)
-        return dg.MaterializeResult(metadata={"signals_created": created, "failed": failed})
+        return dg.MaterializeResult(
+            metadata={
+                "signals_created": created,
+                "failed": failed,
+                "poll_complete": poll_complete,
+            }
+        )
 
     ingest_job = dg.define_asset_job(
         name=f"{src}_ingest", selection=[_ingest], tags=max_runtime_tags(1800)

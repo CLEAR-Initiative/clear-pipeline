@@ -70,6 +70,13 @@ class FakeRedis:
         if ex is not None:
             self.ttls[key] = ex
 
+    def setex(self, key, seconds, value):
+        self.store[key] = value
+        self.ttls[key] = seconds
+
+    def exists(self, *keys):
+        return sum(1 for k in keys if k in self.store)
+
     def delete(self, *keys):
         for key in keys:
             self.store.pop(key, None)

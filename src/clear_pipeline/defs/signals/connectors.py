@@ -158,6 +158,13 @@ class PollSource(SignalSource, Protocol):
         """Fetch source records published since ``since`` (None = initial lookback)."""
         ...
 
+    # Optional. A source that fans one poll out into several upstream requests
+    # (GDACS: one per country) implements this to report that some of them
+    # failed, so the ingest asset holds the watermark instead of advancing past a
+    # window nobody read. A connector that doesn't implement it is treated as
+    # always complete — a single-request poll either returns records or raises.
+    # def poll_was_complete(self) -> bool: ...
+
     def external_id(self, record: Any) -> str:
         """Stable upstream id — the raw-blob filename + dedup key."""
         ...
@@ -365,6 +372,13 @@ class GDACSConnector:
 
     def poll(self, since: datetime | None) -> list[Any]:
         return gdacs.fetch_gdacs_events(since=since)
+
+    def poll_was_complete(self) -> bool:
+        # One request per configured country, so a poll can half-succeed.
+        return gdacs.poll_was_complete()
+
+    def incomplete_detail(self) -> str:
+        return f"countries not read: {', '.join(gdacs.unread_countries())}"
 
     def external_id(self, record: Any) -> str:
         return record["gdacs_id"]
