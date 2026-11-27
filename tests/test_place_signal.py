@@ -271,3 +271,39 @@ def test_without_a_source_point_a_town_still_becomes_a_point():
         placed = place_signal("Report", "Drone strike on Kutum.", "Sudan", country_code="sd", plan=False)
     assert placed.placed_by is PlacedBy.POINT and placed.location_id == "l4-Kutum"
     assert [p["name"] for p in promoted] == ["Kutum"]
+
+
+# ── 5. Several sites: the nearest is the primary location ───────────────────
+
+
+def test_the_place_nearest_to_the_source_is_primary_and_the_others_are_other_sites():
+    # The source (12.0, 24.9) is next to Nyala town; Kass is 70 km away.
+    text = "Airstrikes hit Kass and Nyala on Tuesday."
+    with world(names=["Kass", "Nyala"]):
+        placed = _place(text)
+    assert placed.resolved_name == "Nyala"
+    assert [(s.name, s.planned_landmark.lat) for s in placed.other_sites] == [("Kass", 12.5)]
+
+
+def test_other_sites_become_level_4_points_without_plan():
+    with world(names=["Kass", "Nyala"]) as promoted:
+        placed = _place("Airstrikes hit Kass and Nyala on Tuesday.", plan=False)
+    assert placed.location_id == "l4-Nyala"
+    assert [(s.name, s.location_id) for s in placed.other_sites] == [("Kass", "l4-Kass")]
+    assert [p["name"] for p in promoted] == ["Nyala", "Kass"]
+
+
+def test_a_place_in_another_state_is_not_an_other_site():
+    with world(names=["Nyala", "Kutum"]):
+        placed = _place("Fighters moved from Kutum to Nyala.")
+    assert placed.resolved_name == "Nyala"
+    assert placed.other_sites == () and placed.challenge is None
+
+
+def test_the_nyala_test_signal_places_the_town_and_queues_the_camp():
+    # Prod signal cmwkmsyb302lg27odm9wan1jf. The gazetteer has no "Dumayyah camp".
+    text = "airstrikes reportedly target RSF positions around airport and Dumayyah camp in Nyala"
+    with world(names=["Dumayyah camp", "Nyala"]):
+        placed = _place(text)
+    assert placed.resolved_name == "Nyala"
+    assert [m.name for m in placed.misses] == ["Dumayyah camp"]

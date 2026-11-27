@@ -30,6 +30,7 @@ from clear_pipeline.providers import clear_api, geoparser, location
 from clear_pipeline.providers.location import (
     ChallengeProposal,
     GeocodeMiss,
+    OtherSite,
     PlacedBy,
     Placement,
     PlannedLandmark,
@@ -163,9 +164,14 @@ def _place_at_source(
         first = elsewhere[0]
         return replace(kept, selected_name=first.name,
                        challenge=ChallengeProposal(lat=first.lat, lng=first.lng, name=first.name))
+    # Several places: the one nearest to the source's coordinates is the
+    # primary location (D-0286); the others in the state are other sites. A
+    # place in another state stays out: it disagrees with the source, and
+    # only a person can settle that.
     primary = min(in_state, key=lambda c: c.km if c.km is not None else math.inf)
+    others = [c for c in in_state if c is not primary]
     return replace(kept, **_as_location(primary), area_id=area.state_id, resolved_name=primary.name,
-                   selected_name=primary.name)
+                   selected_name=primary.name, other_sites=_other_sites(primary, others))
 
 
 def _source_area(lat: float, lng: float) -> SourceArea:
@@ -324,19 +330,55 @@ def _as_location(candidate: Candidate) -> dict:
     }
 
 
-def _materialise(placement: Placement) -> Placement:
-    """Create the points a planned Placement keeps. A failed promote keeps the
-    source's coordinates: the signal is never left without a location."""
-    if placement.planned_landmark is None:
-        return placement
-    landmark = placement.planned_landmark
+def _other_sites(primary: Candidate, others: list[Candidate]) -> tuple[OtherSite, ...]:
+    """The other places as other sites: one for one place, never the primary."""
+    sites: list[OtherSite] = []
+    seen = {_place_key(primary)}
+    for c in others:
+        if _place_key(c) in seen:
+            continue
+        seen.add(_place_key(c))
+        if c.location_id:
+            sites.append(OtherSite(name=c.name, location_id=c.location_id))
+        else:
+            sites.append(OtherSite(name=c.name, planned_landmark=PlannedLandmark(
+                name=c.name, lat=c.lat, lng=c.lng, kind=c.kind, area_id=c.state_id)))
+    return tuple(sites)
+
+
+def _place_key(c: Candidate) -> tuple:
+    return (c.location_id,) if c.location_id else (round(c.lat, 5), round(c.lng, 5))
+
+
+def _promote(landmark: PlannedLandmark) -> str | None:
+    """Create (or reuse) the level-4 point for a planned landmark. No source
+    point is sent: the rules of place_signal decided already."""
     promo = location.find_or_create_landmark_l4(
         name=landmark.name, lat=landmark.lat, lng=landmark.lng, kind=landmark.kind,
     )
     if promo.get("abortedReason") or not promo.get("locationId"):
         logger.warning("[place] promoting %r gave no location: %s", landmark.name, promo.get("abortedReason"))
-        return placement
-    return replace(placement, location_id=promo["locationId"], planned_landmark=None)
+        return None
+    return promo["locationId"]
+
+
+def _materialise(placement: Placement) -> Placement:
+    """Create the points a planned Placement keeps: the primary location, then
+    each other site. A failed promote keeps the source's coordinates (or
+    drops that site): a signal is never left without a location."""
+    if placement.planned_landmark is not None:
+        created = _promote(placement.planned_landmark)
+        if created:
+            placement = replace(placement, location_id=created, planned_landmark=None)
+    sites = []
+    for site in placement.other_sites:
+        if site.planned_landmark is None:
+            sites.append(site)
+            continue
+        created = _promote(site.planned_landmark)
+        if created and created != placement.location_id:
+            sites.append(OtherSite(name=site.name, location_id=created))
+    return replace(placement, other_sites=tuple(sites))
 
 
 _LATIN_WORD = re.compile(r"[a-z]+")
