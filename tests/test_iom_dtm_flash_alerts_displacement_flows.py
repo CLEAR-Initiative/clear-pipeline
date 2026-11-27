@@ -381,13 +381,13 @@ def test_assign_flow_ids_raises_with_both_quotes_when_two_rows_share_an_id():
     assert '"5,000 fled A and B"' in str(e.value) and '"up from 3,000 who fled B and A"' in str(e.value)
 
 
-def test_silver_rows_are_flows_with_their_undecided_columns_null(tmp_path):
+def test_silver_rows_are_idp_displacement_flows_with_their_undecided_columns_null(tmp_path):
     rows = _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows())
 
     got = {
         (r["measure_kind"], r["movement_type"], r["population_type"], r["report_id"], r["household_size"]) for r in rows
     }
-    assert got == {("flow", None, None, None, None)}
+    assert got == {("flow", "displacement", "IDP", None, None)}
 
 
 _Q_ZAMZAM = [

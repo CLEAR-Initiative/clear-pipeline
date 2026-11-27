@@ -135,8 +135,8 @@ def iom_dtm_flash_alerts_displacement_flows_silver() -> dg.MaterializeResult:
             "recording_date": date.fromisoformat(saved.published_at[:10]),
             "extractor_version": version,
             "measure_kind": "flow",
-            "movement_type": None,
-            "population_type": None,
+            "movement_type": "displacement",
+            "population_type": "IDP",
             "report_id": None,
             "household_size": None,
         }
