@@ -126,10 +126,19 @@ def _place_at_source(
     names = names[:MAX_NAMED_PLACES]
     found = _Lookups(names=names)
     for name in names:
-        candidate = _exact_in_state(name, area, country_code) or _exact_elsewhere(name, area, country_code)
-        if candidate is not None:
-            candidate.km = _km((lat, lng), (candidate.lat, candidate.lng))
-            found.candidates.append(candidate)
+        trace = geoparser.GeocodeTrace()
+        candidate = (
+            _exact_in_state(name, area, country_code)
+            or _in_district(name, area, country_code, trace)
+            or _exact_elsewhere(name, area, country_code)
+        )
+        if candidate is None:
+            miss = _miss(name, area, country_code, trace)
+            if miss is not None:
+                found.misses.append(miss)
+            continue
+        candidate.km = _km((lat, lng), (candidate.lat, candidate.lng))
+        found.candidates.append(candidate)
 
     kept = Placement(
         location_id=source_location_id, placed_by=PlacedBy.SOURCE_KEPT,
@@ -180,6 +189,39 @@ def _exact_in_state(name: str, area: SourceArea, country_code: str) -> Candidate
         name=name, lat=hit.lat, lng=hit.lng, kind=hit.kind, location_id=hit.location_id,
         state_id=area.state_id, exact=True,
     )
+
+
+def _in_district(name: str, area: SourceArea, country_code: str, trace) -> Candidate | None:
+    """Any match for the name inside the source's district: a fuzzy gazetteer
+    match, a place alias, or LocationIQ for a facility. A fuzzy match counts
+    only here (D-0285): its score does not tell a wrong place from another
+    spelling, the district of the source's coordinates does."""
+    shape = location._area_shape(area.district_id) if area.district_id else None
+    if shape is None:
+        return None
+    from shapely.geometry import Point
+
+    hit = geoparser.geocode_place_name(
+        name, expected_country_codes={country_code.lower()},
+        accept=lambda lat, lng: shape.contains(Point(lng, lat)),
+        within_location_id=area.district_id, trace=trace,
+    )
+    if hit is None:
+        return None
+    raw = hit.raw if isinstance(hit.raw, dict) else {}
+    return Candidate(
+        name=name, lat=hit.lat, lng=hit.lng, kind=hit.kind, location_id=hit.location_id,
+        state_id=area.state_id, exact=bool(raw.get("exact")),
+    )
+
+
+def _miss(name: str, area: SourceArea, country_code: str, trace) -> GeocodeMiss | None:
+    """The unresolved place name for Inbox -> Places, as the locator records
+    one (``_coord_miss_reason``): none for an outage or an area's own name."""
+    reason = location._coord_miss_reason(name, None, country_code, trace)
+    if reason is None:
+        return None
+    return GeocodeMiss(name, None, country_code.upper(), area.state_id or area.country_id or "", reason)
 
 
 def _exact_elsewhere(name: str, area: SourceArea, country_code: str) -> Candidate | None:

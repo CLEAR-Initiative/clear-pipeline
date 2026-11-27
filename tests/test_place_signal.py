@@ -208,3 +208,29 @@ def test_a_place_in_the_same_state_wins_over_one_in_another_state():
     with world(names=["Kutum", "Kass"]):
         placed = _place("Fighters moved from Kutum to Kass.")
     assert placed.resolved_name == "Kass" and placed.challenge is None
+
+
+# ── 3. A fuzzy match counts only in the district of the source point ───────
+
+
+def test_a_fuzzy_match_in_the_district_of_the_source_is_kept():
+    # "Nyalla" is a near spelling of Nyala, inside the source's district.
+    with world(names=["Nyalla"]):
+        placed = _place("Explosions reported in Nyalla.")
+    assert placed.placed_by is PlacedBy.POINT and placed.resolved_name == "Nyalla"
+    assert (placed.planned_landmark.lat, placed.planned_landmark.lng) == (12.05, 24.88)
+
+
+def test_a_fuzzy_match_in_another_district_is_not_kept_and_goes_to_the_queue():
+    # "Beleil" is a near spelling of Beliel: same state, another district.
+    with world(names=["Beleil"]):
+        placed = _place("Explosions reported in Beleil.")
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT and placed.challenge is None
+    assert [(m.name, m.reason) for m in placed.misses] == [("Beleil", "NO_MATCH")]
+
+
+def test_a_name_the_gazetteer_does_not_know_goes_to_the_queue():
+    with world(names=["Dumayyah camp"]):
+        placed = _place("Airstrikes around Dumayyah camp.")
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT
+    assert [(m.name, m.reason, m.area_id) for m in placed.misses] == [("Dumayyah camp", "NO_MATCH", "sd-sdr")]
