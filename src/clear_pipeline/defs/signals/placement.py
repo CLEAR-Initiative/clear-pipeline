@@ -168,7 +168,12 @@ def place_drained_signal(created: dict, title: str | None, text: str | None) -> 
     country_code = geoparser.country_from_coords(lat, lng)
     if not country_code or country_code not in placement_flow_countries():
         return None
-    country = _country_name(created.get("generalLocation") or {})
+    try:
+        country = _country_name(created.get("generalLocation") or {})
+    except _OUTAGES as exc:
+        # clear-api cannot list the countries: drain at the source point (D-0263).
+        logger.warning("[place] locations unavailable (%s): keeping the source's coordinates", exc)
+        return Placement(location_id=location_id, placed_by=PlacedBy.SOURCE_KEPT)
     if not country:
         return None
     return place_signal(title, text, country, country_code=country_code,

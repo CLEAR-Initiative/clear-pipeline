@@ -223,3 +223,42 @@ def test_a_clear_api_without_the_sites_mutation_is_asked_once():
         first = clear_api.set_signal_other_sites(signal_id="s", sites=[])
         second = clear_api.set_signal_other_sites(signal_id="s", sites=[])
     assert first is False and second is False and execute.call_count == 1
+
+
+# ── 5. In an outage a signal with a source point still drains ──────────────
+
+
+def test_when_the_model_is_down_a_signal_with_a_source_point_drains_at_it():
+    down = location.LLMUnavailableError("Place names: model down")
+    with (
+        patch.object(settings, "placement_flow_country_codes", "sd"),
+        patch.object(location, "get_locations", return_value=[SUDAN, NYALA]),
+        patch.object(clear_api, "location_placement", return_value={"id": "sd-nyala", "level": 2,
+                                                                      "ancestorIds": ["sd"]}),
+        patch.object(location, "named_places", side_effect=down),
+        patch.object(stages, "update_signal_location") as update,
+        patch.object(stages, "set_signal_other_sites"),
+        patch.object(stages, "record_unresolved_place_name") as record,
+    ):
+        location.invalidate_locations_cache()
+        row = stages._place_in_flow(VIEW, _row())
+    location.invalidate_locations_cache()
+    update.assert_not_called()
+    record.assert_not_called()
+    assert row["generalLocation"] == POINT
+
+
+def test_when_clear_api_cannot_list_locations_the_source_point_stays():
+    with (
+        patch.object(settings, "placement_flow_country_codes", "sd"),
+        patch.object(location, "get_locations", side_effect=clear_api.ClearApiError("502")),
+    ):
+        location.invalidate_locations_cache()
+        placed = placement.place_drained_signal(_row(), "title", "text")
+    location.invalidate_locations_cache()
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT and placed.location_id == "pt-src"
+
+
+def test_a_signal_with_a_source_point_is_not_held_while_the_locator_is_down():
+    with patch.object(settings, "placement_flow_country_codes", "sd"):
+        assert stages._needs_locating(_row()) is False
