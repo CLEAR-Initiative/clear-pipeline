@@ -233,6 +233,13 @@ def _exact_in_state(name: str, arabic: str | None, area: SourceArea, country_cod
     hit = _exact_match(name, arabic, country_code, area.state_id)
     if hit is None:
         return None
+    # A country-wide place alias comes back whatever the area asked about:
+    # check its point. One in another state goes the challenge way instead.
+    shape = location._area_shape(area.state_id)
+    from shapely.geometry import Point
+
+    if shape is None or not shape.contains(Point(hit.lng, hit.lat)):
+        return None
     return _mark_district_record(Candidate(
         name=name, lat=hit.lat, lng=hit.lng, kind=hit.kind, location_id=hit.location_id,
         state_id=area.state_id, exact=True,

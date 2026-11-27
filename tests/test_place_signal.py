@@ -72,7 +72,8 @@ def _resolve_gazetteer(name, country_code=None, min_similarity=None, within_loca
         return None
 
     def ok(h):
-        return inside is None or inside.contains(Point(h["longitude"], h["latitude"]))
+        # A country-wide place alias is returned whatever the area (clear-api's findPlaceAlias).
+        return inside is None or h["source"] == "ALIAS" or inside.contains(Point(h["longitude"], h["latitude"]))
 
     key = name.casefold().strip()
     for h in GAZETTEER.get(key, []):
@@ -418,3 +419,15 @@ def test_when_the_point_cannot_be_created_a_text_only_signal_keeps_the_area():
     with world(area=area, promote_fails=True):
         placed = place_signal("Report", "Drone strike on Kutum.", "Sudan", country_code="sd", plan=False)
     assert placed.placed_by is PlacedBy.AREA_CHOSEN and placed.location_id == "sd-ndr"
+
+
+def test_a_country_wide_alias_in_another_state_proposes_a_challenge():
+    # The alias for this Arabic spelling points at a camp in North Darfur.
+    GAZETTEER["معسكر زمزم"] = [_hit("Zamzam camp", 13.5, 25.2, alias="loc-zamzam")]
+    try:
+        with world(names=["Zamzam camp"], arabic={"Zamzam camp": "معسكر زمزم"}):
+            placed = _place("قصف على معسكر زمزم")
+    finally:
+        del GAZETTEER["معسكر زمزم"]
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT
+    assert placed.challenge is not None and placed.challenge.name == "Zamzam camp"
