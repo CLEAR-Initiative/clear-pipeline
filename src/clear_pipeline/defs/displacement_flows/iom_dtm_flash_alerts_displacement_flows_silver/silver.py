@@ -7,7 +7,7 @@ from pyiceberg.types import BooleanType, DateType, DoubleType, ListType, LongTyp
 
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import extracted_flow_store
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.extracted_flow_store import (
-    ExtractedFlowList,
+    SavedExtractedFlowList,
     stated_range,
 )
 from clear_pipeline.defs.iceberg_catalog import ensure_table, overwrite
@@ -40,8 +40,8 @@ def assign_flow_ids(external_id: str, rows: list[dict]) -> None:
         row["parent_flow_id"] = parent["flow_id"] if parent else None
 
 
-def _places(names: list[str]) -> list[dict]:
-    return [{"location_name_raw": n} for n in names]
+def _places(names: list[str], country: str) -> list[dict]:
+    return [{"location_name_raw": n, "country_name_raw": country} for n in names]
 
 
 def _date(stated: str | None, parent: dict | None, side: str) -> tuple[date | None, str | None]:
@@ -55,7 +55,7 @@ def _date(stated: str | None, parent: dict | None, side: str) -> tuple[date | No
     return (last if side == "end" else first), accuracy
 
 
-def convert_extracted_flows_to_silver_rows(external_id: str, extracted: ExtractedFlowList) -> list[dict]:
+def convert_extracted_flows_to_silver_rows(extracted: SavedExtractedFlowList) -> list[dict]:
     """One row per extracted flow; a child takes its parent's origins and any date it doesn't state
     more precisely, and a percentage becomes a figure of its parent."""
     rows: list[dict] = []
@@ -75,8 +75,8 @@ def convert_extracted_flows_to_silver_rows(external_id: str, extracted: Extracte
             "start_date_accuracy": start_accuracy,
             "end_date": end_date,
             "end_date_accuracy": end_accuracy,
-            "origin_locations": _places(origins),
-            "destination_locations": _places(f.destinations),
+            "origin_locations": _places(origins, extracted.country_name_raw),
+            "destination_locations": _places(f.destinations, extracted.country_name_raw),
             "parent": parent,
             "relevant_text": f.quote,
             "gender": f.gender,
@@ -84,12 +84,15 @@ def convert_extracted_flows_to_silver_rows(external_id: str, extracted: Extracte
             # Both sexes with no age band is everyone, so it adds up with other totals.
             "aggregation_level": "disaggregated" if f.gender in ("M", "F") or f.age_group else "total",
         })
-    assign_flow_ids(external_id, rows)
+    assign_flow_ids(extracted.external_id, rows)
     return rows
 
 
-def _place_list(field_id: int, name: str) -> NestedField:
-    place = StructType(NestedField(field_id + 2, "location_name_raw", StringType(), required=False))
+def _place_list(field_id: int, name: str, country_field_id: int) -> NestedField:
+    place = StructType(
+        NestedField(field_id + 2, "location_name_raw", StringType(), required=False),
+        NestedField(country_field_id, "country_name_raw", StringType(), required=False),
+    )
     return NestedField(field_id, name, ListType(field_id + 1, place, element_required=False), required=False)
 
 
@@ -103,8 +106,8 @@ SCHEMA = Schema(
     NestedField(7, "start_date_accuracy", StringType(), required=False),
     NestedField(8, "end_date", DateType(), required=False),
     NestedField(9, "end_date_accuracy", StringType(), required=False),
-    _place_list(10, "origin_locations"),
-    _place_list(13, "destination_locations"),
+    _place_list(10, "origin_locations", 30),
+    _place_list(13, "destination_locations", 31),
     NestedField(16, "is_latest", BooleanType(), required=False),
     NestedField(17, "signal_id", StringType(), required=False),
     NestedField(18, "relevant_text", StringType(), required=False),
@@ -141,7 +144,7 @@ def iom_dtm_flash_alerts_displacement_flows_silver() -> dg.MaterializeResult:
             "household_size": None,
         }
         for saved, version, is_latest in extracted_flow_store.read_all(lake.s3_client(), settings.s3_bucket, primary)
-        for row in convert_extracted_flows_to_silver_rows(saved.external_id, saved)
+        for row in convert_extracted_flows_to_silver_rows(saved)
     ]
     overwrite(ensure_table("silver", "iom_dtm_flash_alerts_displacement_flows", SCHEMA), rows)
     return dg.MaterializeResult(metadata={"rows": len(rows)})

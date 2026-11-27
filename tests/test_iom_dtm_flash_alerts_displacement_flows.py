@@ -49,7 +49,8 @@ class _FakeS3:
 def _silver(ext: str, day: str, title: str) -> dict:
     return {
         "externalId": ext, "id": f"sig-{ext}", "publishedAt": f"{day}T00:00:00Z",
-        "title": title, "description": f"summary of {title}", "url": "https://x", "rawData": {},
+        "title": title, "description": f"summary of {title}", "url": "https://x",
+        "rawData": {"field_country1": "Sudan"},
     }
 
 
@@ -69,6 +70,7 @@ def test_flash_alert_from_dict_maps_fields():
     assert alert == FlashAlert(
         external_id="iom_dtm_flash_alert:64011", signal_id="sig-iom_dtm_flash_alert:64011",
         published_at="2026-04-30T00:00:00Z", title="T", text="summary of T",
+        country_name_raw="Sudan",
     )
 
 
@@ -95,7 +97,7 @@ _Q_SPLIT = (
 _AL_FASHER_14 = FlashAlert(
     external_id="iom_dtm_flash_alert:64011", signal_id="sig", published_at="2026-04-30T00:00:00Z",
     title="DTM Focused Flash Alert: Al Fasher, North Darfur (Update 14)",
-    text=f"{_Q_TOTAL}\n{_Q_SPLIT.replace(' remain', chr(0xA0) + 'remain')}",
+    text=f"{_Q_TOTAL}\n{_Q_SPLIT.replace(' remain', chr(0xA0) + 'remain')}", country_name_raw="Sudan",
 )
 
 
@@ -143,7 +145,8 @@ def test_extracted_asset_saves_the_answer_of_each_flash_alert():
     s3 = _al_fasher_14_s3()
     _extract_al_fasher_14(s3, "m")
     [(saved, _, _)] = extracted_flow_store.read_all(s3, "b", "m")
-    assert (saved.external_id, saved.model, saved.flows) == (_AL_FASHER_14.external_id, "m", _flows().flows)
+    assert (saved.external_id, saved.model, saved.country_name_raw, saved.flows) == (
+        _AL_FASHER_14.external_id, "m", "Sudan", _flows().flows)
 
 
 def test_extracted_asset_skips_a_flash_alert_with_a_valid_answer_under_the_primary_model():
@@ -264,7 +267,7 @@ def _silver_rows(tmp_path, external_id: str, extracted: ExtractedFlowList, prima
     s3 = _FakeS3({})
     extracted_flow_store.save(s3, "b", SavedExtractedFlowList(
         external_id=external_id, signal_id=signal_id(external_id), published_at="2026-04-30T00:00:00Z", model="m",
-        flows=extracted.flows,
+        country_name_raw="Sudan", flows=extracted.flows,
     ))
     with (
         patch("clear_pipeline.defs.signals.lake.s3_client", return_value=s3),
@@ -379,6 +382,13 @@ def test_assign_flow_ids_raises_with_both_quotes_when_two_rows_share_an_id():
     with pytest.raises(ValueError, match="a:1: 2 rows share flow_id") as e:
         silver.assign_flow_ids("a:1", rows)
     assert '"5,000 fled A and B"' in str(e.value) and '"up from 3,000 who fled B and A"' in str(e.value)
+
+
+def test_silver_places_carry_the_flash_alert_country(tmp_path):
+    rows = _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows())
+
+    places = [p for r in rows for p in r["origin_locations"] + r["destination_locations"]]
+    assert places and {p["country_name_raw"] for p in places} == {"Sudan"}
 
 
 def test_silver_rows_are_idp_displacement_flows_with_their_undecided_columns_null(tmp_path):

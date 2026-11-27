@@ -65,6 +65,7 @@ class SavedExtractedFlowList(ExtractedFlowList):
     signal_id: str | None
     published_at: str
     model: str
+    country_name_raw: str
 
 
 SYSTEM = (

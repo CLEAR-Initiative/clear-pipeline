@@ -26,6 +26,7 @@ class FlashAlert:
     published_at: str
     title: str
     text: str
+    country_name_raw: str
 
     @classmethod
     def from_dict(cls, doc: dict) -> "FlashAlert":
@@ -35,6 +36,7 @@ class FlashAlert:
             published_at=doc["publishedAt"],
             title=doc["title"],
             text=doc.get("description") or "",
+            country_name_raw=doc["rawData"]["field_country1"],
         )
 
 
@@ -97,7 +99,7 @@ def iom_dtm_flash_alerts_displacement_flows_extracted(context: dg.AssetExecution
         # The model is read after the call: a fallback provider may have answered with another one.
         saved = SavedExtractedFlowList(
             external_id=alert.external_id, signal_id=alert.signal_id, published_at=alert.published_at,
-            model=llm.model, flows=extracted.flows,
+            model=llm.model, country_name_raw=alert.country_name_raw, flows=extracted.flows,
         )
         try:
             check_extracted_flows(alert, extracted)
