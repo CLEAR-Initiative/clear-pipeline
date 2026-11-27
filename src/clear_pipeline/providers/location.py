@@ -1229,6 +1229,7 @@ class PlacedBy(str, Enum):
     AREA_CHOSEN = "area_chosen"      # the admin area the model matched; no point inside it
     COUNTRY = "country"              # fell back to the country's L0 row
     NONE = "none"                    # no location
+    SOURCE_KEPT = "source_kept"      # the source's coordinates stayed (place_signal)
 
 
 @dataclass(frozen=True)
@@ -1258,6 +1259,28 @@ class PlacedPoint:
 
 
 @dataclass(frozen=True)
+class OtherSite:
+    """A place the text names besides the primary location (ADR-0025 in
+    clear-api): a CLEAR location, or the point that would be created for it
+    when the caller asked for a plan."""
+
+    name: str
+    location_id: str | None = None
+    planned_landmark: PlannedLandmark | None = None
+
+
+@dataclass(frozen=True)
+class ChallengeProposal:
+    """A Location challenge to file: the text names a place in another state
+    than the source's coordinates, so the signal stays at those coordinates
+    and a person decides (D-0283)."""
+
+    lat: float
+    lng: float
+    name: str
+
+
+@dataclass(frozen=True)
 class Placement:
     """One answer from the locator: where a signal was placed, how, which names
     the text offered vs. which one landed, and what the geocoder met. Replaces
@@ -1272,6 +1295,10 @@ class Placement:
     resolved_name: str | None = None
     misses: tuple[GeocodeMiss, ...] = ()
     planned_landmark: PlannedLandmark | None = None
+    #: The other resolved places of the text (``place_signal`` only).
+    other_sites: tuple[OtherSite, ...] = ()
+    #: The Location challenge to file, or None (``place_signal`` only).
+    challenge: ChallengeProposal | None = None
 
     @property
     def located(self) -> bool:

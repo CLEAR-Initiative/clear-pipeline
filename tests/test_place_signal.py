@@ -1,0 +1,190 @@
+"""place_signal: one function for the location of a signal (Exponential #1691).
+
+One case for each requirement row of V6 under "The flow", "The gazetteer"
+and "The selection". The tests check the returned Placement, not the calls
+inside. clear-api, the gazetteer and the model are replaced at the connector
+boundary by a small fake Sudan:
+
+    South Darfur (state)   districts Nyala, Beliel
+    North Darfur (state)   district El Fasher
+"""
+
+from __future__ import annotations
+
+import difflib
+from contextlib import contextmanager
+from unittest.mock import patch
+
+from shapely.geometry import Point, box, mapping
+
+from clear_pipeline.defs.signals.placement import place_signal
+from clear_pipeline.providers import clear_api, geoparser, location
+from clear_pipeline.providers.location import PlacedBy
+
+SUDAN = {"id": "sd", "name": "Sudan", "level": 0, "parent": None}
+SOUTH_DARFUR = {"id": "sd-sdr", "name": "South Darfur", "level": 1, "parent": {"id": "sd"}}
+NORTH_DARFUR = {"id": "sd-ndr", "name": "North Darfur", "level": 1, "parent": {"id": "sd"}}
+NYALA = {"id": "sd-sdr-nyala", "name": "Nyala", "level": 2, "parent": {"id": "sd-sdr"}}
+BELIEL = {"id": "sd-sdr-beliel", "name": "Beliel", "level": 2, "parent": {"id": "sd-sdr"}}
+FASHER = {"id": "sd-ndr-fasher", "name": "El Fasher", "level": 2, "parent": {"id": "sd-ndr"}}
+LOCATIONS = [SUDAN, SOUTH_DARFUR, NORTH_DARFUR, NYALA, BELIEL, FASHER]
+
+SHAPES = {
+    "sd": box(22.0, 8.0, 30.0, 18.0),
+    "sd-sdr": box(24.0, 10.0, 26.0, 13.0),
+    "sd-ndr": box(24.0, 13.0, 27.0, 16.0),
+    "sd-sdr-nyala": box(24.5, 11.5, 25.5, 12.5),
+    "sd-sdr-beliel": box(25.5, 11.5, 26.0, 12.5),
+    "sd-ndr-fasher": box(24.5, 13.0, 26.0, 14.5),
+}
+PARENTS = {loc["id"]: (loc["parent"] or {}).get("id") for loc in LOCATIONS}
+
+#: The source's coordinates of most cases: inside Nyala district.
+SOURCE = (12.0, 24.9)
+
+
+def _hit(name: str, lat: float, lng: float, *, fc: str = "P", code: str = "PPL", alias: str | None = None) -> dict:
+    return {"name": name, "latitude": lat, "longitude": lng, "featureClass": fc, "featureCode": code,
+            "countryCode": "SD", "source": "ALIAS" if alias else "GEONAMES", "locationId": alias}
+
+
+#: The fake gazetteer: one entry per normalised spelling, towns first.
+GAZETTEER: dict[str, list[dict]] = {
+    "nyala": [_hit("Nyala", 12.05, 24.88)],
+    "hai al-matar": [_hit("Hai al-Matar", 12.06, 24.95)],
+    "kass": [_hit("Kass", 12.5, 24.28)],
+    "beliel": [_hit("Beliel", 11.9, 25.6)],
+    "al fasher": [_hit("Al Fasher", 13.6, 25.3, fc="A", code="ADM2")],
+    "kutum": [_hit("Kutum", 14.2, 24.66)],
+    "tawila": [_hit("Tawila", 13.5, 24.9)],
+}
+
+
+def _resolve_gazetteer(name, country_code=None, min_similarity=None, within_location_id=None):
+    """clear-api's resolveGazetteerLocation, on GAZETTEER: exact first, then a
+    fuzzy match, each only inside ``within_location_id`` when given."""
+    inside = SHAPES.get(within_location_id) if within_location_id else None
+    if within_location_id and inside is None:
+        return None
+
+    def ok(h):
+        return inside is None or inside.contains(Point(h["longitude"], h["latitude"]))
+
+    key = name.casefold().strip()
+    for h in GAZETTEER.get(key, []):
+        if ok(h):
+            return {**h, "score": 1.0, "exact": True}
+    best = None
+    for spelling, hits in GAZETTEER.items():
+        ratio = difflib.SequenceMatcher(None, spelling, key).ratio()
+        for h in hits:
+            if ratio >= 0.75 and ok(h) and (best is None or ratio > best[0]):
+                best = (ratio, h)
+    return None if best is None else {**best[1], "score": best[0], "exact": False}
+
+
+def _location_placement(lat, lng):
+    """clear-api's locationPlacement: the smallest area holding the point."""
+    p = Point(lng, lat)
+    for level in (2, 1, 0):
+        for loc in LOCATIONS:
+            if loc["level"] == level and SHAPES[loc["id"]].contains(p):
+                chain, node = [], PARENTS[loc["id"]]
+                while node:
+                    chain.append(node)
+                    node = PARENTS[node]
+                return {"id": loc["id"], "name": loc["name"], "level": level, "ancestorIds": chain}
+    return None
+
+
+class _FakeLLM:
+    """The `signal` provider: answers the place-names prompt with `names`,
+    the location prompt with `area`, and the Arabic spelling with `arabic`."""
+
+    last_usage = None
+
+    def __init__(self, names, area, arabic, fail):
+        self.names, self.area, self.arabic, self.fail = names, area, arabic, fail
+
+    def complete_structured(self, *, system, user, schema, **_):
+        if self.fail:
+            raise location.LLMUnavailableError("model down")
+        if schema is location._PlaceNames:
+            return schema(place_names=list(self.names))
+        if schema is location._ArabicSpelling:
+            return schema(place_name_ar=self.arabic.get(user.rsplit(": ", 1)[-1]))
+        return schema(**(self.area or {}))
+
+
+@contextmanager
+def world(*, names=(), area=None, arabic=None, llm_fails=False):
+    """Run place_signal against the fake Sudan. Yields the list of points
+    promoted to level-4 locations."""
+    promoted: list[dict] = []
+
+    def promote(*, name, lat, lng, kind, **kw):
+        promoted.append({"name": name, "lat": lat, "lng": lng, **kw})
+        return {"locationId": f"l4-{name}", "reused": False, "abortedReason": None}
+
+    llm = _FakeLLM(names, area, arabic or {}, llm_fails)
+    with (
+        patch.object(location, "get_locations", return_value=LOCATIONS),
+        patch.object(location, "get_location_with_geometry",
+                     side_effect=lambda i: {"id": i, "geometry": mapping(SHAPES[i]) if i in SHAPES else None}),
+        patch.object(location, "make_llm_provider", return_value=llm),
+        patch.object(location, "find_or_create_landmark_l4", side_effect=promote),
+        patch.object(clear_api, "resolve_gazetteer_location", side_effect=_resolve_gazetteer),
+        patch.object(clear_api, "location_placement", side_effect=_location_placement),
+        patch.object(geoparser.settings, "geoparser_use_gazetteer", True),
+        patch.object(geoparser.nominatim, "search", return_value=[]),
+    ):
+        location.invalidate_locations_cache()
+        yield promoted
+    location.invalidate_locations_cache()
+
+
+def _place(text: str, *, source=SOURCE, plan=True, title="Report"):
+    return place_signal(title, text, "Sudan", country_code="sd", source_point=source,
+                        source_location_id="sd-source-point", plan=plan)
+
+
+# ── 1. A source point and an exact place in the same state ──────────────────
+
+
+def test_an_exact_place_in_the_same_state_is_the_primary_location():
+    text = "Shelling hit Hai al-Matar in Nyala this morning."
+    with world(names=["Hai al-Matar"]):
+        placed = _place(text)
+    assert placed.placed_by is PlacedBy.POINT
+    assert placed.resolved_name == "Hai al-Matar"
+    assert (placed.planned_landmark.lat, placed.planned_landmark.lng) == (12.06, 24.95)
+    assert placed.challenge is None
+
+
+def test_an_exact_place_in_another_district_of_the_same_state_still_wins():
+    # Kass is in South Darfur but outside Nyala district, where the source is.
+    with world(names=["Kass"]):
+        placed = _place("Clashes reported in Kass town.")
+    assert placed.placed_by is PlacedBy.POINT and placed.resolved_name == "Kass"
+    assert placed.challenge is None
+
+
+def test_no_named_place_keeps_the_source_point():
+    with world(names=[]):
+        placed = _place("Gunfire heard overnight.")
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT
+    assert placed.location_id == "sd-source-point"
+
+
+def test_without_plan_the_kept_place_becomes_a_level_4_point():
+    with world(names=["Hai al-Matar"]) as promoted:
+        placed = _place("Shelling hit Hai al-Matar in Nyala.", plan=False)
+    assert placed.location_id == "l4-Hai al-Matar" and placed.planned_landmark is None
+    # The rules decide: no source point is sent to the promote (no different_a2 abort).
+    assert promoted == [{"name": "Hai al-Matar", "lat": 12.06, "lng": 24.95}]
+
+
+def test_with_plan_nothing_is_written():
+    with world(names=["Hai al-Matar"]) as promoted:
+        _place("Shelling hit Hai al-Matar in Nyala.")
+    assert promoted == []
