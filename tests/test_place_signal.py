@@ -121,12 +121,14 @@ class _FakeLLM:
 
 
 @contextmanager
-def world(*, names=(), area=None, arabic=None, llm_fails=False):
+def world(*, names=(), area=None, arabic=None, llm_fails=False, promote_fails=False):
     """Run place_signal against the fake Sudan. Yields the list of points
     promoted to level-4 locations."""
     promoted: list[dict] = []
 
     def promote(*, name, lat, lng, kind, **kw):
+        if promote_fails:
+            raise clear_api.ClearApiError("clear-api down")
         promoted.append({"name": name, "lat": lat, "lng": lng, **kw})
         return {"locationId": f"l4-{name}", "reused": False, "abortedReason": None}
 
@@ -402,3 +404,17 @@ def test_an_arabic_spelling_finds_an_arabic_place_alias_and_goes_with_a_miss():
         del GAZETTEER["معسكر دميه"]
     assert placed.placed_by is PlacedBy.ALIAS and placed.location_id == "loc-dumayyah"
     assert [(m.name, m.name_ar) for m in placed.misses] == [("Karari market", "سوق كرري")]
+
+
+def test_when_the_point_cannot_be_created_the_source_point_stays():
+    with world(names=["Hai al-Matar", "Kass"], promote_fails=True):
+        placed = _place("Shelling hit Hai al-Matar in Nyala and Kass.", plan=False)
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT and placed.location_id == "sd-source-point"
+    assert placed.other_sites == ()
+
+
+def test_when_the_point_cannot_be_created_a_text_only_signal_keeps_the_area():
+    area = {"location_id": "sd-ndr", "place_name": "Kutum"}
+    with world(area=area, promote_fails=True):
+        placed = place_signal("Report", "Drone strike on Kutum.", "Sudan", country_code="sd", plan=False)
+    assert placed.placed_by is PlacedBy.AREA_CHOSEN and placed.location_id == "sd-ndr"

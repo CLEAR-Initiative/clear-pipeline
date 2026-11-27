@@ -117,7 +117,9 @@ def place_signal(
     """
     if source_point is None or not country_code:
         placement = _place_from_text(title, description, country, country_code=country_code)
-        return placement if plan else _materialise(placement)
+        if plan:
+            return placement
+        return _materialise(placement, fallback=(placement.area_id, PlacedBy.AREA_CHOSEN))
     try:
         placement = _place_at_source(
             title, description, country, country_code=country_code,
@@ -128,7 +130,9 @@ def place_signal(
         # them without delay (D-0263). A text-only signal is held instead.
         logger.warning("[place] reading the text failed (%s): keeping the source's coordinates", exc)
         return Placement(location_id=source_location_id, placed_by=PlacedBy.SOURCE_KEPT)
-    return placement if plan else _materialise(placement)
+    if plan:
+        return placement
+    return _materialise(placement, fallback=(source_location_id, PlacedBy.SOURCE_KEPT))
 
 
 # ── With source coordinates ──────────────────────────────────────────────────
@@ -461,25 +465,36 @@ def _place_key(c: Candidate) -> tuple:
 
 
 def _promote(landmark: PlannedLandmark) -> str | None:
-    """Create (or reuse) the level-4 point for a planned landmark. No source
-    point is sent: the rules of place_signal decided already."""
-    promo = location.find_or_create_landmark_l4(
-        name=landmark.name, lat=landmark.lat, lng=landmark.lng, kind=landmark.kind,
-    )
+    """Create (or reuse) the level-4 point for a planned landmark, or None when
+    clear-api gives none or is down. No source point is sent: the rules of
+    place_signal decided already."""
+    try:
+        promo = location.find_or_create_landmark_l4(
+            name=landmark.name, lat=landmark.lat, lng=landmark.lng, kind=landmark.kind,
+        )
+    except _OUTAGES as exc:
+        logger.warning("[place] promoting %r failed: %s", landmark.name, exc)
+        return None
     if promo.get("abortedReason") or not promo.get("locationId"):
         logger.warning("[place] promoting %r gave no location: %s", landmark.name, promo.get("abortedReason"))
         return None
     return promo["locationId"]
 
 
-def _materialise(placement: Placement) -> Placement:
+def _materialise(placement: Placement, *, fallback: tuple[str | None, PlacedBy]) -> Placement:
     """Create the points a planned Placement keeps: the primary location, then
-    each other site. A failed promote keeps the source's coordinates (or
-    drops that site): a signal is never left without a location."""
+    each other site. When the primary point cannot be created, the signal
+    takes ``fallback`` (the source's location, or the area for a text-only
+    signal), never a planned placeholder; a site that cannot be created is
+    dropped."""
     if placement.planned_landmark is not None:
         created = _promote(placement.planned_landmark)
         if created:
             placement = replace(placement, location_id=created, planned_landmark=None)
+        else:
+            location_id, placed_by = fallback
+            placement = replace(placement, location_id=location_id, placed_by=placed_by,
+                                planned_landmark=None, resolved_name=None)
     sites = []
     for site in placement.other_sites:
         if site.planned_landmark is None:
