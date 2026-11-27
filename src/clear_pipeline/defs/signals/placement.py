@@ -81,6 +81,8 @@ class Candidate:
     km: float | None = None
     #: A district record (GeoNames class A): its point is the centre of a
     #: district, not a place. The district, never a point (D-0288).
+    district_record: bool = False
+    #: The CLEAR district of a district record, when clear-api has one there.
     district_id: str | None = None
 
 
@@ -170,7 +172,7 @@ def _place_at_source(
     # A district record is coarser than the source's coordinates: it never
     # moves the signal, and in another state it is still worth a challenge
     # (D-0264). A place is finer, and competes below.
-    in_state = [c for c in found.candidates if c.state_id == area.state_id and not c.district_id]
+    in_state = [c for c in found.candidates if c.state_id == area.state_id and not c.district_record]
     elsewhere = [c for c in found.candidates if c.state_id != area.state_id]
     if not in_state:
         if not elsewhere:
@@ -259,7 +261,11 @@ def is_district_record(hit: dict | None) -> bool:
 
 
 def _mark_district_record(candidate: Candidate, hit: dict | None) -> Candidate:
+    """Mark a district record. It stays one when clear-api has no district at
+    its point: missing coverage must not turn the centre of a district into a
+    town."""
     if is_district_record(hit):
+        candidate.district_record = True
         placed = clear_api.location_placement(candidate.lat, candidate.lng) or {}
         if placed.get("level") == 2:
             candidate.district_id = placed["id"]
@@ -393,10 +399,13 @@ def _district_not_point(placed: Placement, country_code: str) -> Placement:
     if not (same_point and is_district_record(hit)):
         return placed
     district = clear_api.location_placement(landmark.lat, landmark.lng) or {}
-    if district.get("level") != 2:
-        return placed
-    return replace(placed, location_id=district["id"], placed_by=PlacedBy.DISTRICT_KEPT,
-                   area_id=district["id"], planned_landmark=None)
+    if district.get("level") == 2:
+        return replace(placed, location_id=district["id"], placed_by=PlacedBy.DISTRICT_KEPT,
+                       area_id=district["id"], planned_landmark=None)
+    # No CLEAR district there: keep the area the locator chose, not a point at
+    # the centre of a district.
+    return replace(placed, location_id=placed.area_id, placed_by=PlacedBy.AREA_CHOSEN,
+                   planned_landmark=None, resolved_name=None)
 
 
 # ── Shared ───────────────────────────────────────────────────────────────────

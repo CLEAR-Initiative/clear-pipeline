@@ -372,3 +372,19 @@ def test_when_the_model_is_down_a_signal_with_coordinates_stays_at_them():
 def test_when_the_model_is_down_a_text_only_signal_is_held():
     with world(llm_fails=True), pytest.raises(location.LLMUnavailableError):
         place_signal("Report", "Drone strikes on Kutum.", "Sudan", country_code="sd")
+
+
+def test_a_district_record_with_no_clear_district_is_still_not_a_point():
+    # clear-api has no district at Umm Badr's point (only the state).
+    GAZETTEER["umm badr"] = [_hit("Umm Badr", 15.5, 26.5, fc="A", code="ADM2")]
+    try:
+        with world(names=["Umm Badr"]):
+            placed = _place("Clashes in Umm Badr.", source=(15.4, 26.4))
+        area = {"location_id": "sd-ndr", "place_name": "Umm Badr"}
+        with world(area=area) as promoted:
+            text_only = place_signal("Report", "Clashes in Umm Badr.", "Sudan", country_code="sd", plan=False)
+    finally:
+        del GAZETTEER["umm badr"]
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT and placed.planned_landmark is None
+    assert text_only.placed_by is PlacedBy.AREA_CHOSEN and text_only.location_id == "sd-ndr"
+    assert promoted == []
