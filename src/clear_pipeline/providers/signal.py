@@ -324,12 +324,53 @@ def extract_event_start_from_text(
     return min(valid).date().isoformat()
 
 
-def earliest_onset_iso(*values: str | None) -> str | None:
+def earliest_onset_iso(
+    *values: str | None, reference_ts: str | None = None
+) -> str | None:
     """The earliest of several ISO-8601 date/datetime strings (lexicographic
     order is chronological for zero-padded ISO-8601), ignoring None. Used to keep
-    an event's ``startedAt`` at the earliest onset across its signals."""
-    present = [v for v in values if v]
-    return min(present) if present else None
+    an event's ``startedAt`` at the earliest onset across its signals.
+
+    Every candidate must fall within ``[reference - _MAX_ONSET_LOOKBACK_DAYS,
+    reference]``, the same plausibility window ``extract_event_start_from_text``
+    applies to the dates it parses. Without it this function was a bare ``min()``
+    over the regex onset, the LLM rewrite's ``start_date`` and the stored value —
+    so the bound the regex path respected was discarded the moment an unbounded
+    candidate was compared against it. An LLM that read "the war began in 2023"
+    as the onset of a drone strike gave one event a ``startedAt`` 424 days before
+    the post reporting it (clear #1732).
+
+    ``reference_ts`` defaults to now, so a caller that omits it still gets the
+    bound; pass the signal's collection time to anchor it to the record rather
+    than to the moment of processing.
+    """
+    ref = _onset_reference_dt(reference_ts)
+    earliest_ok = ref - timedelta(days=_MAX_ONSET_LOOKBACK_DAYS)
+    plausible: list[str] = []
+    for v in values:
+        if not v:
+            continue
+        parsed = _parse_onset_candidate(v)
+        # Unparseable: keep it rather than silently dropping a value some other
+        # code path wrote in a shape this does not know.
+        if parsed is None or earliest_ok <= parsed <= ref:
+            plausible.append(v)
+        else:
+            logger.info(
+                "[ONSET] dropping implausible onset %s (outside %s..%s)",
+                v, earliest_ok.date().isoformat(), ref.date().isoformat(),
+            )
+    return min(plausible) if plausible else None
+
+
+def _parse_onset_candidate(value: str) -> datetime | None:
+    """An onset as stored or returned: ``YYYY-MM-DD`` or a full ISO-8601
+    timestamp, with or without a zone. None when it parses as neither."""
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
 def geoparse_to_dict(result: GeoparseResult) -> dict:
