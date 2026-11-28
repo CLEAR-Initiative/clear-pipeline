@@ -113,6 +113,35 @@ class TestEarliestOnsetIso:
         # 180 days before _REF (2026-03-20) is 2025-09-21.
         assert earliest_onset_iso("2025-09-22", reference_ts=_REF) == "2025-09-22"
 
+    def test_keeps_what_the_extractor_accepted_at_the_exact_boundary(self):
+        # Round-trip: the extractor checks candidates as datetimes and renders
+        # the winner with .date(), so the oldest date it can return re-reads as
+        # MIDNIGHT — before a noon cutoff. Comparing that as a datetime
+        # rejected a date the extractor had just accepted. These two functions
+        # must agree, so the comparison is day-granular for a date-only value.
+        extracted = extract_event_start_from_text(
+            "Clashes began 180 days ago", reference_ts=_REF
+        )
+        assert extracted == "2025-09-21"
+        assert earliest_onset_iso(extracted, reference_ts=_REF) == "2025-09-21"
+
+    def test_still_drops_the_day_before_the_boundary(self):
+        # Day granularity must not become "one free day either side".
+        assert earliest_onset_iso("2025-09-20", reference_ts=_REF) is None
+
+    def test_a_timestamp_is_still_compared_to_the_instant(self):
+        # Only a DATE-ONLY value loses its time; a full timestamp says when,
+        # and is held to it.
+        assert earliest_onset_iso("2025-09-21T11:59:00Z", reference_ts=_REF) is None
+        assert (
+            earliest_onset_iso("2025-09-21T12:01:00Z", reference_ts=_REF)
+            == "2025-09-21T12:01:00Z"
+        )
+
+    def test_an_onset_dated_today_is_kept(self):
+        # Same day as the report, no time stated: plausible.
+        assert earliest_onset_iso("2026-03-20", reference_ts=_REF) == "2026-03-20"
+
     def test_accepts_a_full_timestamp_as_well_as_a_date(self):
         # `events.startedAt` comes back from clear-api as an ISO timestamp,
         # and it is one of the candidates compared here.
