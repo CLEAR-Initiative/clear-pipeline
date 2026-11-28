@@ -328,6 +328,16 @@ def _extract_from_text(
 # ─── Classification ───────────────────────────────────────────────────────
 
 
+def _exact_facility(hit: dict, name: str) -> bool:
+    """A GeoNames facility record (class S: an airport, a hospital, a dam)
+    whose name is the name asked, word for word. Unlike a fuzzy match it
+    cannot land on the town the facility is named after ("Nyala Airport" vs
+    "Nyala"), so it counts for a landmark like an alias does."""
+    if (hit.get("featureClass") or "").upper() != "S" or not hit.get("exact", True):
+        return False
+    return latin_name_key(hit.get("name") or "") == latin_name_key(name) != ""
+
+
 def _is_landmark(name: str) -> bool:
     """True iff the candidate ends with a known landmark suffix."""
     lower = name.lower()
@@ -764,7 +774,7 @@ def _resolve_via_gazetteer(
     if not hit:
         return None
     alias_location_id = _alias_location_id(hit)
-    if alias_only and not alias_location_id:
+    if alias_only and not alias_location_id and not _exact_facility(hit, top.name):
         return None
 
     # Country guard. Reject a hit outside the expected set — and, when an
@@ -1172,7 +1182,7 @@ def exact_gazetteer_match(
         if not alias_location_id:
             # GeoNames answers a facility's name with the wrong place (see
             # `_resolve_candidate`): for a landmark only an alias counts.
-            if _is_landmark(name):
+            if _is_landmark(name) and not _exact_facility(hit, name):
                 continue
             if _not_a_point(hit):
                 continue
