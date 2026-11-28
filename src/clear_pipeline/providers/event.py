@@ -872,14 +872,48 @@ def _match_and_act(
         # Onset: keep the EARLIEST across the event's signals — the new signal's
         # parsed onset, the LLM's (it saw the full set), and the event's current
         # startedAt. Only write when it moves the value earlier.
+        #
+        # `startedAtAccuracy` is deliberately NOT written here, which is why an
+        # event can have an onset and a null accuracy (every one of the 48 in
+        # clear #1732 did). The field means "precision of the per-signal
+        # extracted date" and is owned by `_aggregate_signal_event_fields`,
+        # which rolls up `signals.startDateAccuracy`. This onset comes from a
+        # different estimator: a regex over the signal text (day-granular) OR
+        # the LLM rewrite's `start_date`, which is a bare date with no stated
+        # precision. Labelling it DAY would assert a precision we have not
+        # measured and would overwrite a value the data-quality path owns.
+        # Populating it honestly needs the rewrite to return a precision
+        # alongside the date — `IntakeRecord.start_date_accuracy` already models
+        # exactly that for the router path, so that is the shape to copy when
+        # it is worth doing.
         new_onset = extract_event_start_from_text(
             signal_title, signal_description, classification.summary, reference_ts=ts,
         )
+        # Anchored to this signal's collection time, so the plausibility window
+        # is measured against the record rather than the moment of processing.
         onset = earliest_onset_iso(
-            target.get("startedAt"), new_onset, rewrite.start_date if rewrite else None,
+            target.get("startedAt"),
+            new_onset,
+            rewrite.start_date if rewrite else None,
+            reference_ts=ts,
         )
-        if onset is not None and onset != target.get("startedAt"):
+        stored_onset = target.get("startedAt")
+        if onset is not None and onset != stored_onset:
             final_update["startedAt"] = onset
+        elif onset is None and stored_onset:
+            # Every candidate was implausible, the stored one included — so the
+            # event is carrying an onset this code would now refuse to write.
+            # Clear it rather than leave it: a rejected date is worse than an
+            # unknown one, because clear-api's alert gate reads `startedAt` and
+            # suppresses an event whose onset is older than the bound. A recent
+            # event with an invented 424-day onset would never alert at all,
+            # while a null onset falls back to signal recency, which is the
+            # honest answer when we do not know (clear #1732).
+            logger.info(
+                "[GROUPING] Clearing event %s's implausible stored onset %s",
+                target_id, stored_onset,
+            )
+            final_update["startedAt"] = None
 
         updated = update_event(target_id, final_update) if final_update else target
         _invalidate_events_cache()
@@ -955,7 +989,9 @@ def _match_and_act(
     # _merge_event_stats() in the update branch as more signals attach.
     # Onset fallback: if the regex couldn't parse a start date, take the LLM's
     # (it saw the full signal text). Keep the earliest of the two either way.
-    onset = earliest_onset_iso(started_at, rewrite.start_date if rewrite else None)
+    onset = earliest_onset_iso(
+        started_at, rewrite.start_date if rewrite else None, reference_ts=ts
+    )
     if onset is not None and onset != started_at:
         final_update["startedAt"] = onset
 
