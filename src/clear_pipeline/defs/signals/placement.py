@@ -86,6 +86,8 @@ class Candidate:
     district_record: bool = False
     #: The CLEAR district of a district record, when clear-api has one there.
     district_id: str | None = None
+    #: The name the gazetteer has for the match ("Al Kurmuk" for the post's "Kurmuk").
+    hit_name: str | None = None
 
 
 @dataclass
@@ -316,6 +318,8 @@ def _place_at_source(
     spelled = _qualify_facilities(spelled[:MAX_NAMED_PLACES], text=text)
     names = [name for name, _ in spelled]
     found = _Lookups(names=names)
+    unplaced: list[str] = []
+    arabic_of: dict[int, str | None] = {}
     for name, arabic in spelled:
         trace = geoparser.GeocodeTrace()
         candidate = (
@@ -324,12 +328,14 @@ def _place_at_source(
             or _exact_elsewhere(name, arabic, area, country_code)
         )
         if candidate is None:
+            unplaced.append(name)
             miss = _miss(name, arabic, area, country_code, trace)
             if miss is not None:
                 found.misses.append(miss)
             continue
         candidate.km = _km((lat, lng), (candidate.lat, candidate.lng))
         found.candidates.append(candidate)
+        arabic_of[id(candidate)] = arabic
 
     kept = Placement(
         location_id=source_location_id, placed_by=PlacedBy.SOURCE_KEPT,
@@ -340,6 +346,19 @@ def _place_at_source(
     # moves the signal, and in another state it is still worth a challenge
     # (D-0264). A place is finer, and competes below.
     in_state = [c for c in found.candidates if c.state_id == area.state_id and not c.district_record]
+    # A town with its district's name, in the district of the source's
+    # coordinates but not at them, is that district named as context when the
+    # text also names a place no lookup found ("Battles in Bleng", Al Kurmuk),
+    # or marks the name as a locality. It is then no finer than the source's
+    # coordinates, as a district record is not (#1718).
+    in_state = [
+        c for c in in_state
+        if not (
+            area.district_id and c.km is not None and c.km > DISTRICT_TOWN_NEAR_KM
+            and (unplaced or marked_as_district(c.name, arabic_of.get(id(c)), text))
+            and _district_named_by(c.name, c.hit_name, c.lat, c.lng) == area.district_id
+        )
+    ]
     elsewhere = [c for c in found.candidates if c.state_id != area.state_id]
     if not in_state:
         if not elsewhere:
@@ -355,7 +374,15 @@ def _place_at_source(
     # place in another state stays out: it disagrees with the source, and
     # only a person can settle that.
     primary = min(in_state, key=lambda c: c.km if c.km is not None else math.inf)
-    others = [c for c in in_state if c is not primary]
+    # A place written as a locality is its district: no pin on its town as an
+    # other site either (#1718).
+    others = [
+        c for c in in_state
+        if c is not primary and not (
+            marked_as_district(c.name, arabic_of.get(id(c)), text)
+            and _district_named_by(c.name, c.hit_name, c.lat, c.lng)
+        )
+    ]
     return replace(kept, **_as_location(primary), area_id=area.state_id, resolved_name=primary.name,
                    selected_name=primary.name, other_sites=_other_sites(primary, others))
 
@@ -449,6 +476,8 @@ def _mark_district_record(candidate: Candidate, hit: dict | None) -> Candidate:
     """Mark a district record. It stays one when clear-api has no district at
     its point: missing coverage must not turn the centre of a district into a
     town."""
+    if isinstance(hit, dict):
+        candidate.hit_name = hit.get("name")
     if is_district_record(hit):
         candidate.district_record = True
         placed = clear_api.location_placement(candidate.lat, candidate.lng) or {}
@@ -507,11 +536,20 @@ def _place_from_text(
                          planned_landmark=None, resolved_name=None)
     if placed.planned_landmark is not None:
         placed = _district_not_point(placed, country_code)
-    return _with_other_sites_from_text(placed, title, description, country, country_code, text)
+    town = None
+    if placed.placed_by in (PlacedBy.POINT, PlacedBy.ALIAS):
+        before = placed
+        placed = _locality_not_its_town(placed, country_code, text)
+        if placed is not before:
+            # The town the district stands for is not an other site of it.
+            town = before.location_id if before.planned_landmark is None else (
+                round(before.planned_landmark.lat, 5), round(before.planned_landmark.lng, 5))
+    return _with_other_sites_from_text(placed, title, description, country, country_code, text, not_a_site=town)
 
 
 def _with_other_sites_from_text(
     placed: Placement, title: str | None, description: str | None, country: str, country_code: str, text: str,
+    *, not_a_site: str | tuple[float, float] | None = None,
 ) -> Placement:
     """The named-places prompt runs for each text-only signal (D-0290): each
     other place the text gives, inside the state of the location, is an other
@@ -531,7 +569,7 @@ def _with_other_sites_from_text(
     names = [name for name, _ in spelled]
     area = SourceArea(district_id=None, state_id=state_id, country_id=None)
     sites, misses = [], list(placed.misses)
-    seen = {placed.location_id}
+    seen = {placed.location_id, not_a_site}
     if placed.planned_landmark is not None:
         seen.add((round(placed.planned_landmark.lat, 5), round(placed.planned_landmark.lng, 5)))
     known_misses = {m.name.casefold() for m in misses}
@@ -547,7 +585,11 @@ def _with_other_sites_from_text(
             if miss is not None and name.casefold() not in known_misses:
                 misses.append(miss)
             continue
-        if is_district_record(hit.raw if isinstance(hit.raw, dict) else None):
+        raw = hit.raw if isinstance(hit.raw, dict) else {}
+        if is_district_record(raw):
+            continue
+        if marked_as_district(name, arabic, text) and _district_named_by(name, raw.get("name"), hit.lat, hit.lng):
+            # "... and Nyala locality": the district, so no pin on its town (#1718).
             continue
         key = hit.location_id or (round(hit.lat, 5), round(hit.lng, 5))
         if key in seen:
@@ -601,6 +643,98 @@ def _district_not_point(placed: Placement, country_code: str) -> Placement:
     # the centre of a district.
     return replace(placed, location_id=placed.area_id, placed_by=PlacedBy.AREA_CHOSEN,
                    planned_landmark=None, resolved_name=None)
+
+
+# ── A district's town ────────────────────────────────────────────────────────
+
+#: A district's town this near to the source's coordinates is the place the
+#: source means, whatever else the text names. A town's point is its centre:
+#: 10 km covers a city (the Nyala test signal's source is 6 km from Nyala's
+#: point), and the context cases measured for #1718 were 18 to 80 km away.
+DISTRICT_TOWN_NEAR_KM = 10.0
+
+
+def _district_named_by(name: str, hit_name: str | None, lat: float, lng: float) -> str | None:
+    """The id of the district that holds a point, when the place there carries
+    that district's name (Al Kurmuk town in Al Kurmuk district): the post's
+    spelling or the gazetteer's own, compared as ``latin_name_key`` does.
+    None for any other place."""
+    district = clear_api.location_placement(lat, lng) or {}
+    if district.get("level") != 2:
+        return None
+    key = geoparser.latin_name_key(location._district_core_name(district.get("name") or ""))
+    if key and key in {geoparser.latin_name_key(n) for n in (name, hit_name) if n}:
+        return district.get("id")
+    return None
+
+
+#: A word right after a Latin name that says it means the district.
+_DISTRICT_AFTER = re.compile(r"[\s,]*(?:locality|district|county)\b", re.IGNORECASE)
+#: Words just before a name that say it means the district: "locality of",
+#: "محلية", "محافظة" (with a joined preposition: "بمحلية", "ومحلية").
+_DISTRICT_BEFORE = re.compile(
+    r"(?:\b(?:locality|district|county)\s+of\s+(?:the\s+)?|(?:محلية|محافظة)\s+)"
+    r"(?:(?:al|el|ad|ed|an|en|ar|er|as|es|ash|esh|at|et)[- ])?$",
+    re.IGNORECASE,
+)
+
+
+#: Words that say a name means the town: after a Latin name, before any name.
+_TOWN_AFTER = re.compile(r"[\s,]*(?:town|city|village)\b", re.IGNORECASE)
+_TOWN_BEFORE = re.compile(
+    r"(?:\b(?:town|city|village)\s+of\s+(?:the\s+)?|(?:مدينة|بلدة|قرية)\s+)"
+    r"(?:(?:al|el|ad|ed|an|en|ar|er|as|es|ash|esh|at|et)[- ])?$",
+    re.IGNORECASE,
+)
+
+
+def marked_as_district(name: str, arabic: str | None, text: str) -> bool:
+    """Whether the text writes the name with a word that says it means the
+    district ("Geisan Locality", "locality of Geisan", "محلية الخوي"), and
+    nowhere with a word that says it means the town ("Geisan town", "بلدة
+    أبو زبد"): a post that writes both is about the town too. False for a
+    bare name."""
+    district = town = False
+    for start, end in _mention_spans(name, text):
+        after, before = text[end:end + 20], text[max(0, start - 40):start]
+        district = district or bool(_DISTRICT_AFTER.match(after) or _DISTRICT_BEFORE.search(before))
+        town = town or bool(_TOWN_AFTER.match(after) or _TOWN_BEFORE.search(before))
+    if arabic:
+        for m in re.finditer(re.escape(arabic), text):
+            before = text[max(0, m.start() - 20):m.start()]
+            district = district or bool(_DISTRICT_BEFORE.search(before))
+            town = town or bool(_TOWN_BEFORE.search(before))
+    return district and not town
+
+
+def _locality_not_its_town(placed: Placement, country_code: str, text: str) -> Placement:
+    """A point on a district's town becomes the district, with no point, when
+    the text marks the name as a locality: "arrests in Beliel locality" is
+    about the district, and a pin on the town would be false precision
+    (#1718). The point stands when the check cannot run."""
+    name = placed.resolved_name or ""
+    arabic = name if re.search(r"[\u0621-\u064A]", name) else location.arabic_spelling(text, name)
+    if not marked_as_district(name, arabic, text):
+        return placed
+    try:
+        if placed.planned_landmark is not None:
+            lat, lng, hit_name = placed.planned_landmark.lat, placed.planned_landmark.lng, None
+        else:
+            hit = clear_api.resolve_gazetteer_location(
+                arabic or name, country_code=country_code.upper(), within_location_id=placed.area_id,
+            ) or {}
+            if hit.get("locationId") != placed.location_id:
+                return placed
+            lat, lng, hit_name = float(hit["latitude"]), float(hit["longitude"]), hit.get("name")
+        district_id = _district_named_by(name, hit_name, lat, lng)
+    except Exception as exc:  # noqa: BLE001 — the point stands when the check cannot run
+        logger.info("[place] locality check for %r failed: %s", name, exc)
+        return placed
+    if district_id is None:
+        return placed
+    logger.info("[place] %r is written as a locality: keeping the district, not its town", name)
+    return replace(placed, location_id=district_id, placed_by=PlacedBy.DISTRICT_KEPT,
+                   area_id=district_id, planned_landmark=None)
 
 
 # ── Shared ───────────────────────────────────────────────────────────────────
@@ -757,12 +891,17 @@ def _mentions(name: str, text: str) -> list[int]:
     """Where the text writes a Latin name: the start of each run of words
     that matches the name word for word up to spelling, with an optional
     leading article."""
+    return [start for start, _ in _mention_spans(name, text)]
+
+
+def _mention_spans(name: str, text: str) -> list[tuple[int, int]]:
+    """``_mentions`` with the end of each mention too."""
     keys = [geoparser.latin_name_key(w) for w in _LATIN_WORD.findall(name.casefold()) if w not in _ARTICLES]
     if not keys:
         return []
-    words = [(m.start(), geoparser.latin_name_key(m.group())) for m in _LATIN_WORD.finditer(text.casefold())]
-    return [words[k][0] for k in range(len(words) - len(keys) + 1)
-            if [w for _, w in words[k:k + len(keys)]] == keys]
+    words = [(m.start(), m.end(), geoparser.latin_name_key(m.group())) for m in _LATIN_WORD.finditer(text.casefold())]
+    return [(words[k][0], words[k + len(keys) - 1][1]) for k in range(len(words) - len(keys) + 1)
+            if [w for _, _, w in words[k:k + len(keys)]] == keys]
 
 
 #: Words that name a kind of facility, not a place. "the airport" alone
