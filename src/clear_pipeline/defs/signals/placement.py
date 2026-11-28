@@ -652,13 +652,47 @@ def name_in_text(name: str, text: str) -> bool:
 
 
 def _names_the_text_gives(names: list[str], text: str) -> list[tuple[str, str | None]]:
-    """The names the text gives, each with the post's Arabic spelling."""
+    """The names the text gives, each with the post's Arabic spelling. A name
+    the text gives only as a landmark ("southwest of El Obeid") is left out:
+    nothing happened there (#1711)."""
     kept = []
     for name in names:
         given, arabic = text_spelling(name, text)
-        if given:
+        if given and not only_a_landmark(name, arabic, text):
             kept.append((name, arabic))
+        elif given:
+            logger.info("[place] %r is only a landmark in the text: not a site", name)
     return kept
+
+
+#: Words just before a name that make it a landmark: the post uses the place
+#: to say where something else is. The model lists such places as sites even
+#: when told not to (place-names-v2 test, #1711), so code decides.
+_LANDMARK_BEFORE = re.compile(
+    r"(?:\b(?:north|south|east|west)(?:-?(?:east|west))?(?:ern)?\s+of"
+    r"|\bnear(?:by)?|\bclose(?:r)?\s+to|\btowards?"
+    r"|\bkm\s+(?:\w+\s+){0,2}(?:of|from)"
+    r"|\bkilomet(?:re|er)s?\s+(?:\w+\s+){0,2}(?:of|from)"
+    r"|(?:شمال|جنوب|شرق|غرب)ي?(?:\s+(?:شرق|غرب)ي?)?"
+    r"|بالقرب\s+من|قرب|على\s+بعد\s+[^،.\n]{0,25}\s+من)"
+    r"\s+(?:the\s+)?(?:(?:town|city|village)\s+of\s+)?(?:مدينة\s+|بلدة\s+|قرية\s+)?"
+    r"(?:(?:al|el|ad|ed|an|en|ar|er|as|es|ash|esh|at|et)[- ])?$",
+    re.IGNORECASE,
+)
+
+
+def only_a_landmark(name: str, arabic: str | None, text: str) -> bool:
+    """Whether every place the text writes the name, it writes it as a
+    landmark ("40 km from Nyala", "غرب مدينة الأبيض"). False when the text
+    also names it as a site, or the name cannot be found as written."""
+    spellings = {s for s in (name, re.sub(r"^(?:al|el|ad|ed|an|en|ar|er|as|es|ash|esh|at|et)[- ]", "", name, flags=re.I),
+                             arabic) if s}
+    starts = []
+    for spelling in spellings:
+        starts += [m.start() for m in re.finditer(re.escape(spelling), text, re.IGNORECASE)]
+    if not starts:
+        return False
+    return all(_LANDMARK_BEFORE.search(text[max(0, i - 60):i]) for i in starts)
 
 
 def _whole_text(title: str | None, description: str | None) -> str:
