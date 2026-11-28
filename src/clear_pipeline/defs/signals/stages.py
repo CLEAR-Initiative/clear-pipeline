@@ -844,6 +844,18 @@ def alert(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
 # Stage 2b — alert email flush (the cadence behind clear-api's email batching)
 # ══════════════════════════════════════════════════════════════════════════════
 
+def _is_missing_flush_mutation(exc: Exception) -> bool:
+    """True only for the one error that means "clear-api predates the queue".
+
+    ``_execute`` raises ``ClearApiError`` for a schema mismatch *and* for
+    ordinary client errors (401/403/429), so the message has to be read. It
+    names the field it could not query, which is what distinguishes
+    "flushAlertEmails does not exist" from "clear-api refused this request".
+    """
+    text = str(exc)
+    return "schema mismatch" in text and "flushAlertEmails" in text
+
+
 @dg.asset(
     name="alert_email_flush",
     group_name="signals",
@@ -866,10 +878,14 @@ def alert_email_flush(context: dg.AssetExecutionContext) -> dg.MaterializeResult
     try:
         counts = flush_alert_emails()
     except ClearApiError as exc:
-        # The mutation is missing — clear-api has not been deployed with the
-        # queue yet. Permanent until a deploy, so failing the run every tick
-        # would just be noise in GlitchTip; report it and leave the emails
-        # queued. They are durable, so nothing is lost by waiting.
+        # ONLY a missing mutation is a skip. `_execute` raises ClearApiError for
+        # a schema mismatch, but the same class covers 401/403/429 and other
+        # client errors — reporting those as "not deployed" would tell an
+        # operator the wrong thing and hide a flush that is being rejected by a
+        # clear-api that is perfectly well deployed. Anything else propagates
+        # and fails the run, which is what should page.
+        if not _is_missing_flush_mutation(exc):
+            raise
         context.log.warning(
             "[alert-email] clear-api has no flushAlertEmails yet — alert emails stay "
             "queued until it is deployed: %s",
