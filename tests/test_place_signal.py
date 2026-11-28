@@ -431,3 +431,41 @@ def test_a_country_wide_alias_in_another_state_proposes_a_challenge():
         del GAZETTEER["معسكر زمزم"]
     assert placed.placed_by is PlacedBy.SOURCE_KEPT
     assert placed.challenge is not None and placed.challenge.name == "Zamzam camp"
+
+
+# ── 9. A source point that stands for a whole area (#1710) ──────────────────
+
+#: A vendor's point for "South Darfur" as a whole, inside Nyala district.
+AREA_POINT = (12.3, 25.2)
+
+
+@contextmanager
+def area_point_listed():
+    with patch.dict("clear_pipeline.defs.signals.area_points.AREA_POINTS", {AREA_POINT: "South Darfur state"}):
+        yield
+
+
+def test_an_area_point_is_not_kept_and_the_text_decides():
+    area = {"location_id": "sd-ndr", "place_name": "Kutum"}
+    with area_point_listed(), world(area=area):
+        placed = _place("Drone strike on Kutum.", source=AREA_POINT)
+    assert placed.placed_by is PlacedBy.POINT and placed.resolved_name == "Kutum"
+    assert placed.challenge is None
+
+
+def test_an_area_point_with_no_place_in_the_text_goes_to_its_state():
+    with area_point_listed(), world(area=None):
+        placed = _place("Fuel prices rose again across the state.", source=AREA_POINT, plan=False)
+    assert placed.placed_by is PlacedBy.AREA_CHOSEN and placed.location_id == "sd-sdr"
+
+
+def test_when_the_model_is_down_an_area_point_drains_at_its_state():
+    with area_point_listed(), world(llm_fails=True):
+        placed = _place("Shelling hit Hai al-Matar in Nyala.", source=AREA_POINT, plan=False)
+    assert placed.placed_by is PlacedBy.AREA_CHOSEN and placed.location_id == "sd-sdr"
+
+
+def test_a_point_next_to_an_area_point_is_still_a_place():
+    with area_point_listed(), world(names=[]):
+        placed = _place("Gunfire heard overnight.", source=(12.31, 25.2))
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT
