@@ -28,6 +28,7 @@ from dataclasses import dataclass, field, replace
 
 import httpx
 
+from clear_pipeline.defs.signals.area_points import area_of_point
 from clear_pipeline.providers import clear_api, geoparser, location
 from clear_pipeline.signals.config import placement_flow_countries
 from clear_pipeline.providers.location import (
@@ -116,6 +117,11 @@ def place_signal(
     ``plan=True`` writes nothing: a point that would be created comes back as
     a ``planned_landmark``.
     """
+    if source_point is not None and country_code and area_of_point(*source_point):
+        return _place_at_area_point(
+            title, description, country, country_code=country_code,
+            source_point=source_point, source_location_id=source_location_id, plan=plan,
+        )
     if source_point is None or not country_code:
         placement = _place_from_text(title, description, country, country_code=country_code)
         if plan:
@@ -134,6 +140,51 @@ def place_signal(
     if plan:
         return placement
     return _materialise(placement, fallback=(source_location_id, PlacedBy.SOURCE_KEPT))
+
+
+def _place_at_area_point(
+    title: str | None,
+    description: str | None,
+    country: str,
+    *,
+    country_code: str,
+    source_point: tuple[float, float],
+    source_location_id: str | None,
+    plan: bool,
+) -> Placement:
+    """A source point that stands for a whole area (#1710) is no point: the
+    text decides, as for a text-only signal. When the text gives no place, the
+    signal goes to the state that holds the point, not to the point."""
+    lat, lng = source_point
+    logger.info("[place] source point %s,%s is %s, not a place: reading the text", lat, lng, area_of_point(lat, lng))
+    state_id = None
+    try:
+        state_id = _state_at(lat, lng)
+        placement = _place_from_text(title, description, country, country_code=country_code)
+    except _OUTAGES as exc:
+        # As for any source point (D-0263): drain now, but at the area, not the pin.
+        logger.warning("[place] reading the text failed (%s): keeping the area of the source point", exc)
+        if state_id is None:
+            try:
+                state_id = _state_at(lat, lng)
+            except _OUTAGES:
+                state_id = None
+        if state_id:
+            return Placement(location_id=state_id, placed_by=PlacedBy.AREA_CHOSEN, area_id=state_id)
+        return Placement(location_id=source_location_id, placed_by=PlacedBy.SOURCE_KEPT)
+    if state_id and placement.placed_by in (PlacedBy.COUNTRY, PlacedBy.NONE):
+        placement = replace(placement, location_id=state_id, placed_by=PlacedBy.AREA_CHOSEN, area_id=state_id)
+    if plan:
+        return placement
+    return _materialise(placement, fallback=(placement.area_id or state_id, PlacedBy.AREA_CHOSEN))
+
+
+def _state_at(lat: float, lng: float) -> str | None:
+    """The CLEAR state (level 1) that holds a point, or None."""
+    placed = clear_api.location_placement(lat, lng) or {}
+    if placed.get("level") == 1:
+        return placed.get("id")
+    return _state_of(placed.get("id")) if placed.get("id") else None
 
 
 # ── The drain ────────────────────────────────────────────────────────────────
