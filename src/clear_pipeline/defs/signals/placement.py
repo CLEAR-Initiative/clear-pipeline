@@ -313,7 +313,7 @@ def _place_at_source(
     area = _source_area(lat, lng)
     text = _whole_text(title, description)
     spelled = _names_the_text_gives(location.named_places(title, description, country), text)
-    spelled = spelled[:MAX_NAMED_PLACES]
+    spelled = _qualify_facilities(spelled[:MAX_NAMED_PLACES], text=text)
     names = [name for name, _ in spelled]
     found = _Lookups(names=names)
     for name, arabic in spelled:
@@ -527,6 +527,7 @@ def _with_other_sites_from_text(
     spelled = _names_the_text_gives(
         [n for n in location.named_places(title, description, country) if n.casefold() not in taken], text,
     )[: location.MAX_OTHER_PLACE_NAMES]
+    spelled = _qualify_facilities(spelled, town=placed.resolved_name, text=text)
     names = [name for name, _ in spelled]
     area = SourceArea(district_id=None, state_id=state_id, country_id=None)
     sites, misses = [], list(placed.misses)
@@ -762,6 +763,55 @@ def _mentions(name: str, text: str) -> list[int]:
     words = [(m.start(), geoparser.latin_name_key(m.group())) for m in _LATIN_WORD.finditer(text.casefold())]
     return [words[k][0] for k in range(len(words) - len(keys) + 1)
             if [w for _, w in words[k:k + len(keys)]] == keys]
+
+
+#: Words that name a kind of facility, not a place. "the airport" alone
+#: matches nothing in the gazetteer; "Nyala Airport" does.
+_FACILITY_WORDS = frozenset({
+    "airport", "airstrip", "airbase", "base", "hospital", "clinic", "market", "camp", "bridge", "dam",
+    "power", "station", "plant", "refinery", "university", "prison", "garrison", "headquarters",
+    "hq", "school", "mosque", "port", "the", "main", "military", "general", "teaching", "central",
+})
+
+
+def _is_bare_facility(name: str) -> bool:
+    """Whether a name is only facility words ("airport", "the main market")."""
+    words = _LATIN_WORD.findall(name.casefold())
+    return bool(words) and all(w in _FACILITY_WORDS for w in words)
+
+
+def _qualify_facilities(
+    spelled: list[tuple[str, str | None]], *, town: str | None = None, text: str = "",
+) -> list[tuple[str, str | None]]:
+    """Give a bare facility word the town the same post ties it to: "airport"
+    in a post about Nyala becomes "Nyala Airport". The town is the one the
+    text links to the word ("the airport in Beliel", "Beliel airport"), else
+    the only town the post names (``town``, the primary of a text-only
+    signal, counts as one). With several towns and no link, the word stays
+    as it is (a miss), never the wrong town's facility."""
+    towns = [n for n, _ in spelled if not any(w in _FACILITY_WORDS for w in _LATIN_WORD.findall(n.casefold()))]
+    if town and town not in towns:
+        towns.insert(0, town)
+    out = []
+    for name, arabic in spelled:
+        if _is_bare_facility(name):
+            words = [w for w in _LATIN_WORD.findall(name.casefold()) if w != "the"]
+            owner = _linked_town(words[-1], towns, text) or (towns[0] if len(towns) == 1 else None)
+            if owner:
+                name = f"{owner} {' '.join(w.capitalize() for w in words)}"
+        out.append((name, arabic))
+    return out
+
+
+def _linked_town(facility: str, towns: list[str], text: str) -> str | None:
+    """The town the text writes right next to a facility word: "<town>
+    airport", "airport in/of/at <town>"."""
+    low = text.casefold()
+    for name in towns:
+        town = re.escape(name.casefold())
+        if re.search(rf"{town}\s+{facility}|{facility}\s+(?:in|of|at|near)\s+(?:the\s+town\s+of\s+)?{town}", low):
+            return name
+    return None
 
 
 def _whole_text(title: str | None, description: str | None) -> str:
