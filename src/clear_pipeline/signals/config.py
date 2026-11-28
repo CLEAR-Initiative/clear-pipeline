@@ -361,6 +361,21 @@ class Settings(BaseSettings):
     # email is technically correct but stale. Set to 0 to disable the gate.
     alert_max_signal_age_hours: int = 48
 
+    # How often the alert-email flush runs, in minutes. clear-api's `createAlert`
+    # queues an email per matching subscriber instead of sending it, and this
+    # cadence is what actually sends — rolling a recipient's alerts into one
+    # digest when a burst gave them more than clear-api's
+    # ALERT_EMAIL_DIGEST_THRESHOLD inside its window (clear #1731).
+    #
+    # It is a ceiling on how long an alert email waits, so it trades promptness
+    # against how much of a burst one flush can see. 5 minutes keeps "immediate"
+    # honest while still catching a burst whole: the 48-alert incident arrived
+    # inside a single 3.7-second materialisation.
+    #
+    # NOTE: nothing else sends alert email. With `alert_email_flush_sensor`
+    # stopped, subscribers get NONE — which is why it ships RUNNING.
+    alert_email_flush_interval_minutes: int = 5
+
     # (Removed: default_population_displaced / default_population_affected — the
     # pipeline no longer invents a last-resort population constant; an unknown
     # population is left null rather than fabricated.)
