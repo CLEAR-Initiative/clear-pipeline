@@ -556,3 +556,93 @@ def test_an_area_point_keeps_its_known_state_when_clear_api_fails_later():
     with area_point_listed(), world(llm_fails=True), patch.object(clear_api, "location_placement", side_effect=flaky):
         placed = _place("Shelling hit Hai al-Matar in Nyala.", source=AREA_POINT, plan=False)
     assert placed.placed_by is PlacedBy.AREA_CHOSEN and placed.location_id == "sd-sdr"
+
+
+# ── 10. A district's town named as the district (#1718) ──────────────────────
+# Beliel town carries the name of Beliel district. A post can name the town
+# ("shelling in Beliel"), or name the district as context ("Um Lubana, Beliel",
+# "Beliel locality"). Only the first is a pin on the town.
+
+#: Inside Beliel district, about 60 km from Beliel town.
+IN_BELIEL = (12.4, 25.9)
+
+
+def test_a_districts_town_named_as_context_does_not_move_the_source_point():
+    # ACLED: "Battles in Bleng (Al Kurmuk)". The village is not in the gazetteer.
+    with world(names=["Um Lubana", "Beliel"]):
+        placed = _place("Battles in Um Lubana, Beliel.", source=IN_BELIEL)
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT and placed.location_id == "sd-source-point"
+    assert placed.planned_landmark is None and placed.challenge is None
+    assert [m.name for m in placed.misses] == ["Um Lubana"]
+
+
+def test_a_districts_town_named_alone_still_refines_the_source_point():
+    with world(names=["Beliel"]):
+        placed = _place("Shelling in Beliel.", source=IN_BELIEL)
+    assert placed.placed_by is PlacedBy.POINT and placed.resolved_name == "Beliel"
+
+
+def test_a_districts_town_marked_as_a_locality_does_not_move_the_source_point():
+    with world(names=["Beliel"]):
+        placed = _place("Clashes in Beliel locality.", source=IN_BELIEL)
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT and placed.planned_landmark is None
+
+
+def test_a_districts_town_next_to_the_source_point_is_kept():
+    # The source is at the town: the town is the place, whatever else the text names.
+    with world(names=["Um Lubana", "Beliel"]):
+        placed = _place("Battles in Um Lubana, Beliel.", source=(11.91, 25.61))
+    assert placed.placed_by is PlacedBy.POINT and placed.resolved_name == "Beliel"
+
+
+def test_a_districts_town_in_another_district_than_the_source_still_wins():
+    # The source is in Nyala district: Beliel is not its context (D-0283 stands).
+    with world(names=["Um Lubana", "Beliel"]):
+        placed = _place("Battles in Um Lubana, Beliel.")
+    assert placed.placed_by is PlacedBy.POINT and placed.resolved_name == "Beliel"
+
+
+def test_without_a_source_point_a_locality_gives_the_district_not_its_town():
+    area = {"location_id": "sd-sdr", "place_name": "Beliel"}
+    with world(area=area) as promoted:
+        placed = place_signal("Report", "Arrests reported in Beliel locality.", "Sudan", country_code="sd", plan=False)
+    assert placed.placed_by is PlacedBy.DISTRICT_KEPT and placed.location_id == "sd-sdr-beliel"
+    assert placed.planned_landmark is None and promoted == []
+
+
+def test_the_town_a_locality_stands_for_is_not_an_other_site_of_it():
+    # The place-names prompt lists the town again, in the same or another spelling.
+    area = {"location_id": "sd-sdr", "place_name": "Beliel"}
+    with world(area=area, names=["Beliel", "Bielel", "Kass"]):
+        placed = place_signal("Report", "Arrests in Beliel locality (Bielel) and in Kass.", "Sudan",
+                              country_code="sd", plan=True)
+    assert placed.placed_by is PlacedBy.DISTRICT_KEPT
+    assert [s.name for s in placed.other_sites] == ["Kass"]
+
+
+def test_without_a_source_point_a_town_with_its_districts_name_is_still_a_point():
+    area = {"location_id": "sd-sdr", "place_name": "Beliel"}
+    with world(area=area):
+        placed = place_signal("Report", "Arrests reported in Beliel town.", "Sudan", country_code="sd", plan=True)
+    assert placed.placed_by is PlacedBy.POINT and placed.resolved_name == "Beliel"
+
+
+@pytest.mark.parametrize("text, placed_by", [
+    ("اكتظاظ أقسام الشرطة في محلية بليل بولاية جنوب دارفور", PlacedBy.DISTRICT_KEPT),
+    ("اكتظاظ أقسام الشرطة بمحلية بليل", PlacedBy.DISTRICT_KEPT),
+    ("اكتظاظ أقسام الشرطة في مدينة بليل", PlacedBy.ALIAS),
+    # Both words: the post is about the town too.
+    ("نزوح من محلية بليل. القصف طال بلدة بليل", PlacedBy.ALIAS),
+])
+def test_an_arabic_post_tells_the_locality_from_the_town(text, placed_by):
+    # A seeded town alias (clear #1709): the Arabic spelling points at the town.
+    GAZETTEER["بليل"] = [_hit("Beliel", 11.9, 25.6, alias="loc-beliel-town")]
+    try:
+        area = {"location_id": "sd-sdr", "place_name": "Beliel"}
+        with world(area=area, arabic={"Beliel": "بليل"}):
+            placed = place_signal("Report", text, "Sudan", country_code="sd", plan=True)
+    finally:
+        del GAZETTEER["بليل"]
+    assert placed.placed_by is placed_by
+    if placed_by is PlacedBy.DISTRICT_KEPT:
+        assert placed.location_id == "sd-sdr-beliel"
