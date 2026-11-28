@@ -60,6 +60,7 @@ GAZETTEER: dict[str, list[dict]] = {
     "beliel": [_hit("Beliel", 11.9, 25.6)],
     "al fasher": [_hit("Al Fasher", 13.6, 25.3, fc="A", code="ADM2")],
     "kutum": [_hit("Kutum", 14.2, 24.66)],
+    "nyala airport": [_hit("Nyala Airport", 12.054, 24.956, fc="S", code="AIRP")],
     "tawila": [_hit("Tawila", 13.5, 24.9)],
 }
 
@@ -314,6 +315,22 @@ def test_the_nyala_test_signal_places_the_town_and_queues_the_camp():
         placed = _place(text)
     assert placed.resolved_name == "Nyala"
     assert [m.name for m in placed.misses] == ["Dumayyah camp"]
+
+
+def test_a_bare_facility_word_takes_the_town_of_the_post():
+    # Dev, 28 Nov 2026: the model returned "airport"; the gazetteer has "Nyala Airport".
+    text = "airstrikes reportedly target RSF positions around airport and Dumayyah camp in Nyala"
+    with world(names=["Nyala", "Dumayyah camp", "airport"]):
+        placed = _place(text)
+    assert placed.resolved_name == "Nyala"
+    assert [s.name for s in placed.other_sites] == ["Nyala Airport"]
+    assert [m.name for m in placed.misses] == ["Dumayyah camp"]
+
+
+def test_a_bare_facility_word_with_no_town_stays_a_miss():
+    with world(names=["airport"]):
+        placed = _place("Shelling near the airport overnight.")
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT and placed.other_sites == ()
 
 
 # ── 6. No source point: both prompts, and the name must be in the text ─────
