@@ -1,9 +1,13 @@
 import json
-from datetime import date
+from datetime import UTC, date, datetime
+from operator import itemgetter
 
 import dagster as dg
 from pyiceberg.schema import Schema
-from pyiceberg.types import BooleanType, DateType, DoubleType, ListType, LongType, NestedField, StringType, StructType
+from pyiceberg.table import Table
+from pyiceberg.types import (
+    BooleanType, DateType, DoubleType, ListType, LongType, NestedField, StringType, StructType, TimestamptzType,
+)
 
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import extracted_flow_store
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.extracted_flow_store import (
@@ -123,7 +127,27 @@ SCHEMA = Schema(
     NestedField(28, "age_group", StringType(), required=False),
     NestedField(29, "aggregation_level", StringType(), required=False),
     NestedField(32, "displacement_scope", StringType(), required=False),
+    NestedField(33, "created_at", TimestamptzType(), required=False),
+    NestedField(34, "updated_at", TimestamptzType(), required=False),
 )
+
+
+def stamp_rows(table: Table, rows: list[dict]) -> list[dict]:
+    """`rows` as the table will store them, each keeping the old row's `created_at`, and its `updated_at`
+    unless another column changed; a new row is stamped now."""
+    import pyarrow as pa  # lazy — keep the heavy arrow import out of module load
+
+    key = itemgetter("flow_id", "extractor_version")
+    old = {key(r): r for r in table.scan().to_arrow().to_pylist()}
+    now = datetime.now(UTC)
+    # Round-tripped through the schema so they compare equal to the rows read back.
+    new = pa.Table.from_pylist(rows, schema=table.schema().as_arrow()).to_pylist()
+    for row in new:
+        before = old.get(key(row), {})
+        unchanged = row == {**before, "created_at": None, "updated_at": None}
+        row["created_at"] = before.get("created_at") or now
+        row["updated_at"] = (before.get("updated_at") if unchanged else None) or now
+    return new
 
 
 @dg.asset(group_name="displacement_flows", deps=["iom_dtm_flash_alerts_displacement_flows_extracted"])
@@ -148,5 +172,6 @@ def iom_dtm_flash_alerts_displacement_flows_silver() -> dg.MaterializeResult:
         for saved, version, is_latest in extracted_flow_store.read_all(lake.s3_client(), settings.s3_bucket, primary)
         for row in convert_extracted_flows_to_silver_rows(saved)
     ]
-    overwrite(ensure_table("silver", "iom_dtm_flash_alerts_displacement_flows", SCHEMA), rows)
+    table = ensure_table("silver", "iom_dtm_flash_alerts_displacement_flows", SCHEMA)
+    overwrite(table, stamp_rows(table, rows))
     return dg.MaterializeResult(metadata={"rows": len(rows)})

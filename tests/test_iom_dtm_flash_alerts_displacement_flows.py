@@ -461,3 +461,29 @@ def test_silver_percentage_of_a_percentage_child_counts_from_its_parents_value(t
     value_by_key = {r["flow_id"]: r["value"] for r in rows}
     got = sorted((r["value"], value_by_key.get(r["parent_flow_id"])) for r in rows)
     assert got == [(300, 1200), (1200, 2000), (2000, None)]
+
+
+def _stamps(rows: list[dict]) -> dict:
+    return {r["flow_id"]: (r["created_at"], r["updated_at"]) for r in rows}
+
+
+def test_silver_rows_first_written_are_created_and_updated_at_once(tmp_path):
+    rows = _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows())
+
+    assert all(r["created_at"] is not None and r["created_at"] == r["updated_at"] for r in rows)
+
+
+def test_silver_rerun_keeps_the_stamps_of_unchanged_rows(tmp_path):
+    first = _stamps(_silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows()))
+
+    assert _stamps(_silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows())) == first
+
+
+def test_silver_rerun_moves_only_updated_at_of_a_changed_row(tmp_path):
+    first = _stamps(_silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows()))
+    second = _stamps(_silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows({}, {"figure": 30000})))
+
+    changed = [i for i in first if second[i] != first[i]]
+    assert len(changed) == 1
+    (created, updated), (old_created, old_updated) = second[changed[0]], first[changed[0]]
+    assert created == old_created and updated > old_updated
