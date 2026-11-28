@@ -1587,6 +1587,23 @@ mutation ArchiveStaleAlerts($olderThanDays: Int) {
 }
 """
 
+FLUSH_ALERT_EMAILS = """
+mutation FlushAlertEmails($digestThreshold: Int, $windowMinutes: Int, $maxRecipients: Int) {
+  flushAlertEmails(
+    digestThreshold: $digestThreshold
+    windowMinutes: $windowMinutes
+    maxRecipients: $maxRecipients
+  ) {
+    recipients
+    individual
+    digested
+    digests
+    emails
+    failed
+  }
+}
+"""
+
 UPDATE_CRISIS_POPULATION = """
 mutation UpdateCrisisPopulation($id: String!, $input: UpdateCrisisPopulationInput!) {
   updateCrisisPopulation(id: $id, input: $input) {
@@ -2762,6 +2779,34 @@ def archive_stale_alerts(older_than_days: int = 14) -> int:
     Returns the number of rows affected."""
     result = _execute(ARCHIVE_STALE_ALERTS, {"olderThanDays": older_than_days})
     return int(result["archiveStaleAlerts"]["alertsArchived"])
+
+
+def flush_alert_emails(
+    *,
+    digest_threshold: int | None = None,
+    window_minutes: int | None = None,
+    max_recipients: int | None = None,
+) -> dict:
+    """Send the alert emails ``createAlert`` queued, batching per recipient.
+
+    clear-api decides individual-vs-digest, because it is the side that knows
+    each recipient's load for the window; this is only the cadence. Returns the
+    counts it reports (``recipients``, ``individual``, ``digested``, ``digests``,
+    ``emails``, ``failed``).
+
+    The keyword arguments override clear-api's configured defaults and are meant
+    for testing or for throttling an incident — normal runs pass none, so the
+    policy lives in one place (clear-api's ``ALERT_EMAIL_*`` env).
+    """
+    result = _execute(
+        FLUSH_ALERT_EMAILS,
+        {
+            "digestThreshold": digest_threshold,
+            "windowMinutes": window_minutes,
+            "maxRecipients": max_recipients,
+        },
+    )
+    return result["flushAlertEmails"]
 
 
 def set_crisis_needs_analysis(
