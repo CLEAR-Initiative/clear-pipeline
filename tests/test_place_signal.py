@@ -329,8 +329,23 @@ def test_a_bare_facility_word_takes_the_town_of_the_post():
 
 def test_a_bare_facility_word_with_no_town_stays_a_miss():
     with world(names=["airport"]):
-        placed = _place("Shelling near the airport overnight.")
+        placed = _place("Shelling hit the airport overnight.")
     assert placed.placed_by is PlacedBy.SOURCE_KEPT and placed.other_sites == ()
+    assert [m.name for m in placed.misses] == ["airport"]
+
+
+def test_a_bare_facility_word_takes_the_town_the_text_links_it_to():
+    # Greptile, PR #257: two towns; the text ties the airport to Beliel.
+    from clear_pipeline.defs.signals.placement import _qualify_facilities
+    text = "Shelling hit Nyala. The airport in Beliel was struck."
+    spelled = [("Nyala", None), ("airport", None), ("Beliel", None)]
+    assert _qualify_facilities(spelled, text=text)[1][0] == "Beliel Airport"
+
+
+def test_a_bare_facility_word_with_two_towns_and_no_link_stays_bare():
+    from clear_pipeline.defs.signals.placement import _qualify_facilities
+    spelled = [("Nyala", None), ("airport", None), ("Beliel", None)]
+    assert _qualify_facilities(spelled, text="Nyala and Beliel shelled; the airport was hit.")[1][0] == "airport"
 
 
 # ── 6. No source point: both prompts, and the name must be in the text ─────
