@@ -52,9 +52,11 @@ from clear_pipeline.providers.signal_classifier import (
     reset_classifier_stats,
 )
 from clear_pipeline.providers.clear_api import (
+    ClearApiError,
     ClearApiStaleMembers,
     enqueue_translation,
     events_pending_alert,
+    flush_alert_emails,
     get_crisis_canonical,
     get_event_canonical,
     get_analysis_canonical,
@@ -836,6 +838,75 @@ def alert(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
 
     context.log.info("[alert] alerted=%d failed=%d", alerted, failed)
     return dg.MaterializeResult(metadata={"alerted": alerted, "failed": failed})
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Stage 2b — alert email flush (the cadence behind clear-api's email batching)
+# ══════════════════════════════════════════════════════════════════════════════
+
+@dg.asset(
+    name="alert_email_flush",
+    group_name="signals",
+    description="Send the alert emails clear-api queued, batched per recipient (digest above the threshold).",
+)
+def alert_email_flush(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
+    """Drive clear-api's alert-email flush.
+
+    NOT eager on ``alert``. The whole point of the flush is to wait: it needs to
+    see a recipient's load for the window before deciding whether their alerts
+    go out one-by-one or as a single digest. Firing it the instant ``alert``
+    materialises would hand every alert its own email again — exactly the
+    behaviour clear #1731 removed, where one 3.7-second materialisation put 48
+    messages in each matching subscriber's inbox.
+
+    So it runs on an interval (``alert_email_flush_sensor``) and makes no
+    decisions of its own: the threshold, the window and the caps all live in
+    clear-api, which is the side that can count what a recipient is owed.
+    """
+    try:
+        counts = flush_alert_emails()
+    except ClearApiError as exc:
+        # The mutation is missing — clear-api has not been deployed with the
+        # queue yet. Permanent until a deploy, so failing the run every tick
+        # would just be noise in GlitchTip; report it and leave the emails
+        # queued. They are durable, so nothing is lost by waiting.
+        context.log.warning(
+            "[alert-email] clear-api has no flushAlertEmails yet — alert emails stay "
+            "queued until it is deployed: %s",
+            exc,
+        )
+        return dg.MaterializeResult(metadata={"skipped": "clear-api not deployed"})
+
+    context.log.info(
+        "[alert-email] recipients=%s emails=%s individual=%s digested=%s digests=%s failed=%s",
+        counts.get("recipients"), counts.get("emails"), counts.get("individual"),
+        counts.get("digested"), counts.get("digests"), counts.get("failed"),
+    )
+    if counts.get("failed"):
+        context.log.warning(
+            "[alert-email] %s recipient(s) failed to send — their emails stay queued "
+            "for the next flush",
+            counts["failed"],
+        )
+    return dg.MaterializeResult(metadata={k: counts.get(k, 0) for k in (
+        "recipients", "emails", "individual", "digested", "digests", "failed",
+    )})
+
+
+alert_email_flush_job = dg.define_asset_job(
+    name="alert_email_flush_job", selection=[alert_email_flush], tags=max_runtime_tags(900)
+)
+# Ships RUNNING, and this is not a preference: `createAlert` no longer sends
+# alert email itself, so with this sensor stopped subscribers receive NONE. The
+# cadence is editable live from the sensor's cursor in the Dagster UI, which is
+# the knob to reach for during an incident — it bounds how long an alert email
+# waits and how much of a burst one flush sees.
+alert_email_flush_sensor = build_poll_sensor(
+    name="alert_email_flush_sensor",
+    job=alert_email_flush_job,
+    default_interval_minutes=settings.alert_email_flush_interval_minutes,
+    default_status=dg.DefaultSensorStatus.RUNNING,
+)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
