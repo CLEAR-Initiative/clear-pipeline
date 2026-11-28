@@ -15,6 +15,7 @@ See clear #1731 (48 alerts in 3.7s → 48 emails per matching subscriber).
 from unittest.mock import patch
 
 import dagster as dg
+import pytest
 
 from clear_pipeline.providers.clear_api import ClearApiError
 from clear_pipeline.defs.signals.stages import (
@@ -54,10 +55,39 @@ def test_passes_no_overrides_so_the_policy_lives_in_clear_api():
 
 
 def test_an_undeployed_clear_api_is_a_skip_not_a_failure():
-    # clear-api raises ClearApiError on a schema mismatch ("Cannot query
-    # field"). Until the queue is deployed the emails simply stay queued.
-    result, _ = _run(side_effect=ClearApiError("Cannot query field flushAlertEmails"))
+    # clear-api raises ClearApiError on a schema mismatch, with the field name
+    # in the message. Until the queue is deployed the emails simply stay queued.
+    result, _ = _run(
+        side_effect=ClearApiError(
+            'clear-api schema mismatch — deployed? Cannot query field "flushAlertEmails"'
+        )
+    )
     assert result.metadata == {"skipped": "clear-api not deployed"}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "HTTP 401 Unauthorized",
+        "HTTP 403 Forbidden",
+        "HTTP 429 Too Many Requests",
+        # A schema mismatch about a DIFFERENT field is also not our skip.
+        'clear-api schema mismatch — deployed? Cannot query field "somethingElse"',
+    ],
+)
+def test_a_rejected_flush_fails_the_run_instead_of_reporting_success(message):
+    # ClearApiError also covers auth and rate-limit errors. Reporting those as
+    # "not deployed" would tell an operator the wrong thing and hide a flush
+    # that a perfectly well deployed clear-api is refusing.
+    with pytest.raises(ClearApiError):
+        _run(side_effect=ClearApiError(message))
+
+
+def test_a_truncated_mismatch_message_fails_loudly_rather_than_skipping():
+    # The field name reaches us inside a truncated err_text. If it is cut off we
+    # must fail, not guess — the predicate's failure mode is "page someone".
+    with pytest.raises(ClearApiError):
+        _run(side_effect=ClearApiError("clear-api schema mismatch — deployed? [{...tr"))
 
 
 def test_a_quiet_window_is_a_clean_materialisation():
