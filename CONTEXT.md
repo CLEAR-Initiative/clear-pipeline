@@ -78,6 +78,10 @@ _Avoid_: secondary locations, impact sites (the role of a site is a later decisi
 A GeoNames record for an admin area below the state (class A, `ADM2` or `ADM3`). Its point is the centre of the district, not the town of the same name. It gives the district and no point (D-0288): with **Source coordinates** it never moves the signal (it is coarser), and in another state it still proposes a Location challenge. clear-api's gazetteer gives a town before a district record of the same name.
 _Avoid_: district point
 
+**District's town**:
+A town that carries the name of the district that holds it (Al Kurmuk town in Al Kurmuk district, Nyala in Nyala): a GeoNames town, or a town seeded as a place alias (clear #1709). A post can name the town, or name the district with the same word. `place_signal` reads it as the district, not as a point, in two cases (#1718). With **Source coordinates** in that district and more than 10 km from the town, when the text also names a place no lookup found ("Battles in Bleng", Al Kurmuk) or marks the name as a locality: the signal stays at its coordinates. Without source coordinates, when the text marks the name as a locality ("Geisan Locality", "محلية الخوي") and nowhere as a town: the signal goes to the district, with no point, and the town is not one of its **Other sites**. A bare name, or one marked as a town ("مدينة فوربرنقا"), is the town.
+_Avoid_: district seat (the seat can have another name: Sheikan's is El Obeid)
+
 **Geocode miss**:
 A place name that the text locator (`locate_in_country`) could not place inside the area the model chose: no lookup tier found a point inside the area, or the L4 promote gave no location. The drain records each miss in clear-api's unresolved place-name queue (`recordUnresolvedPlaceName`) with the signal id, the name, its Arabic spelling, the area and a reason: `NO_MATCH`, or `OUTSIDE_AREA` when the name exists elsewhere in the country. Not a miss: a failed lookup (an outage proves nothing), an area with no geometry, and an **Area name**. See clear-api ADR-0019.
 _Avoid_: failed geocode (an outage is not a miss)
