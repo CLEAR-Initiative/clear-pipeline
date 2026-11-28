@@ -291,7 +291,7 @@ def test_silver_table_holds_the_golden_rows_of_a_saved_answer(tmp_path):
 
     value_by_key = {r["flow_id"]: r["value"] for r in rows}
     got = [
-        (r["value"], r["unit_type"], r["value_qualifier"],
+        (r["value"], r["value_people"], r["unit_type"], r["value_qualifier"],
          r["start_date"], r["start_date_accuracy"], r["end_date"], r["end_date_accuracy"],
          [o["location_name_raw"] for o in r["origin_locations"]],
          [d["location_name_raw"] for d in r["destination_locations"]],
@@ -302,11 +302,11 @@ def test_silver_table_holds_the_golden_rows_of_a_saved_answer(tmp_path):
     window = (date(2025, 10, 26), "Day", date(2026, 3, 1), "Day")
     origin = ["Al Fasher town and surrounding villages"]
     assert got == [
-        (138194, "people", "estimate", *window, origin, [], None),
-        (91208, "people", "estimate", *window, origin, ["North Darfur state"], 138194),
-        (66169, "people", "approximately", *window, origin, ["Al Fasher locality"], 91208),
-        (30159, "households", "estimate", *window, origin, [], None),
-        (11491, "people", "approximately", *window, origin, ["Tawila locality"], 91208),
+        (138194, 138194, "people", "estimate", *window, origin, [], None),
+        (91208, 91208, "people", "estimate", *window, origin, ["North Darfur state"], 138194),
+        (66169, 66169, "people", "approximately", *window, origin, ["Al Fasher locality"], 91208),
+        (30159, None, "households", "estimate", *window, origin, [], None),
+        (11491, 11491, "people", "approximately", *window, origin, ["Tawila locality"], 91208),
     ]
 
 

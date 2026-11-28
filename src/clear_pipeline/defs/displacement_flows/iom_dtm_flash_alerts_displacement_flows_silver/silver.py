@@ -70,9 +70,12 @@ def convert_extracted_flows_to_silver_rows(extracted: SavedExtractedFlowList) ->
         origins_by_row.append(origins)
         start_date, start_accuracy = _date(f.start, parent, "start")
         end_date, end_accuracy = _date(f.end, parent, "end")
+        # Halves round up; round() would send them to the even number.
+        value = f.figure if f.figure is not None else int(parent["value"] * f.percentage / 100 + 0.5)
         rows.append({
-            # Halves round up; round() would send them to the even number.
-            "value": f.figure if f.figure is not None else int(parent["value"] * f.percentage / 100 + 0.5),
+            "value": value,
+            # Households count value × household_size people, and household_size is null for flash alerts.
+            "value_people": value if f.unit == "people" else None,
             "unit_type": f.unit,
             "value_qualifier": f.qualifier or "estimate",
             "start_date": start_date,
@@ -129,6 +132,7 @@ SCHEMA = Schema(
     NestedField(32, "displacement_scope", StringType(), required=False),
     NestedField(33, "created_at", TimestamptzType(), required=False),
     NestedField(34, "updated_at", TimestamptzType(), required=False),
+    NestedField(35, "value_people", LongType(), required=False),
 )
 
 
