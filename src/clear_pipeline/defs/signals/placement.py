@@ -447,6 +447,13 @@ def _place_from_text(
         logger.info("[place] %r is not in the text: keeping the area", placed.resolved_name)
         placed = replace(placed, location_id=placed.area_id, placed_by=PlacedBy.AREA_CHOSEN,
                          planned_landmark=None, resolved_name=None)
+    if placed.placed_by in (PlacedBy.POINT, PlacedBy.ALIAS) and only_a_landmark(
+        placed.resolved_name or "", location.arabic_spelling(text, placed.resolved_name or ""), text,
+    ):
+        # "A village 40 km from Nyala": the point would sit on the landmark (#1711).
+        logger.info("[place] %r is only a landmark in the text: keeping the area", placed.resolved_name)
+        placed = replace(placed, location_id=placed.area_id, placed_by=PlacedBy.AREA_CHOSEN,
+                         planned_landmark=None, resolved_name=None)
     if placed.planned_landmark is not None:
         placed = _district_not_point(placed, country_code)
     return _with_other_sites_from_text(placed, title, description, country, country_code, text)
@@ -683,16 +690,27 @@ _LANDMARK_BEFORE = re.compile(
 
 def only_a_landmark(name: str, arabic: str | None, text: str) -> bool:
     """Whether every place the text writes the name, it writes it as a
-    landmark ("40 km from Nyala", "غرب مدينة الأبيض"). False when the text
-    also names it as a site, or the name cannot be found as written."""
-    spellings = {s for s in (name, re.sub(r"^(?:al|el|ad|ed|an|en|ar|er|as|es|ash|esh|at|et)[- ]", "", name, flags=re.I),
-                             arabic) if s}
-    starts = []
-    for spelling in spellings:
-        starts += [m.start() for m in re.finditer(re.escape(spelling), text, re.IGNORECASE)]
+    landmark ("40 km from Nyala", "غرب مدينة الأبيض"). Mentions are found
+    with the spelling rules of ``text_spelling`` ("Nyalla" is "Nyala"). False
+    when the text also names it as a site, or no mention is found."""
+    starts = _mentions(name, text)
+    if arabic:
+        starts += [m.start() for m in re.finditer(re.escape(arabic), text)]
     if not starts:
         return False
     return all(_LANDMARK_BEFORE.search(text[max(0, i - 60):i]) for i in starts)
+
+
+def _mentions(name: str, text: str) -> list[int]:
+    """Where the text writes a Latin name: the start of each run of words
+    that matches the name word for word up to spelling, with an optional
+    leading article."""
+    keys = [geoparser.latin_name_key(w) for w in _LATIN_WORD.findall(name.casefold()) if w not in _ARTICLES]
+    if not keys:
+        return []
+    words = [(m.start(), geoparser.latin_name_key(m.group())) for m in _LATIN_WORD.finditer(text.casefold())]
+    return [words[k][0] for k in range(len(words) - len(keys) + 1)
+            if [w for _, w in words[k:k + len(keys)]] == keys]
 
 
 def _whole_text(title: str | None, description: str | None) -> str:

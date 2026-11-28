@@ -459,3 +459,16 @@ def test_without_a_source_point_a_landmark_is_not_an_other_site():
         placed = place_signal("Report", text, "Sudan", country_code="sd", plan=True)
     assert placed.resolved_name == "Kutum"
     assert [s.name for s in placed.other_sites] == []
+
+
+def test_a_site_and_a_landmark_in_different_spellings_keep_the_site():
+    # Greptile, PR #256: "Nyalla" is the site, "Nyala" only a landmark.
+    assert only_a_landmark("Nyala", None, "Shelling hit Nyalla. A camp 40 km from Nyala was attacked.") is False
+
+
+def test_without_a_source_point_a_landmark_chosen_by_the_model_keeps_the_area():
+    # Greptile, PR #256: the location prompt picks the landmark as the place.
+    area = {"location_id": "sd-ndr", "place_name": "Kutum"}
+    with world(area=area):
+        placed = place_signal("Report", "A village 40 km from Kutum was attacked.", "Sudan", country_code="sd", plan=True)
+    assert placed.placed_by is PlacedBy.AREA_CHOSEN and placed.planned_landmark is None
