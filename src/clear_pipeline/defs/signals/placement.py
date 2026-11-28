@@ -374,7 +374,15 @@ def _place_at_source(
     # place in another state stays out: it disagrees with the source, and
     # only a person can settle that.
     primary = min(in_state, key=lambda c: c.km if c.km is not None else math.inf)
-    others = [c for c in in_state if c is not primary]
+    # A place written as a locality is its district: no pin on its town as an
+    # other site either (#1718).
+    others = [
+        c for c in in_state
+        if c is not primary and not (
+            marked_as_district(c.name, arabic_of.get(id(c)), text)
+            and _district_named_by(c.name, c.hit_name, c.lat, c.lng)
+        )
+    ]
     return replace(kept, **_as_location(primary), area_id=area.state_id, resolved_name=primary.name,
                    selected_name=primary.name, other_sites=_other_sites(primary, others))
 
@@ -577,7 +585,11 @@ def _with_other_sites_from_text(
             if miss is not None and name.casefold() not in known_misses:
                 misses.append(miss)
             continue
-        if is_district_record(hit.raw if isinstance(hit.raw, dict) else None):
+        raw = hit.raw if isinstance(hit.raw, dict) else {}
+        if is_district_record(raw):
+            continue
+        if marked_as_district(name, arabic, text) and _district_named_by(name, raw.get("name"), hit.lat, hit.lng):
+            # "... and Nyala locality": the district, so no pin on its town (#1718).
             continue
         key = hit.location_id or (round(hit.lat, 5), round(hit.lng, 5))
         if key in seen:

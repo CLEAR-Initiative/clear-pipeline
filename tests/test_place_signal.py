@@ -620,6 +620,25 @@ def test_the_town_a_locality_stands_for_is_not_an_other_site_of_it():
     assert [s.name for s in placed.other_sites] == ["Kass"]
 
 
+def test_without_a_source_point_another_locality_is_not_an_other_site():
+    # Greptile, PR #258: the second locality must not become a pin on its town.
+    area = {"location_id": "sd-sdr", "place_name": "Beliel"}
+    with world(area=area, names=["Beliel", "Nyala", "Kass"]):
+        placed = place_signal("Report", "Arrests in Beliel locality, Nyala locality and Kass.", "Sudan",
+                              country_code="sd", plan=True)
+    assert placed.placed_by is PlacedBy.DISTRICT_KEPT and placed.location_id == "sd-sdr-beliel"
+    assert [s.name for s in placed.other_sites] == ["Kass"]
+
+
+def test_with_a_source_point_a_locality_is_not_an_other_site():
+    with world(names=["Hai al-Matar", "Beliel"]):
+        placed = _place("Shelling hit Hai al-Matar. The displaced went to Beliel locality.")
+    assert placed.resolved_name == "Hai al-Matar" and placed.other_sites == ()
+    with world(names=["Hai al-Matar", "Beliel"]):
+        placed = _place("Shelling hit Hai al-Matar and Beliel.")
+    assert [s.name for s in placed.other_sites] == ["Beliel"]
+
+
 def test_without_a_source_point_a_town_with_its_districts_name_is_still_a_point():
     area = {"location_id": "sd-sdr", "place_name": "Beliel"}
     with world(area=area):
