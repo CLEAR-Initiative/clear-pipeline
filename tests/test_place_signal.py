@@ -469,3 +469,18 @@ def test_a_point_next_to_an_area_point_is_still_a_place():
     with area_point_listed(), world(names=[]):
         placed = _place("Gunfire heard overnight.", source=(12.31, 25.2))
     assert placed.placed_by is PlacedBy.SOURCE_KEPT
+
+
+def test_an_area_point_keeps_its_known_state_when_clear_api_fails_later():
+    # The state was found; the text lookup then fails on clear-api (Greptile, PR #255).
+    calls = {"n": 0}
+
+    def flaky(lat, lng):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise clear_api.ClearApiError("clear-api down")
+        return _location_placement(lat, lng)
+
+    with area_point_listed(), world(llm_fails=True), patch.object(clear_api, "location_placement", side_effect=flaky):
+        placed = _place("Shelling hit Hai al-Matar in Nyala.", source=AREA_POINT, plan=False)
+    assert placed.placed_by is PlacedBy.AREA_CHOSEN and placed.location_id == "sd-sdr"

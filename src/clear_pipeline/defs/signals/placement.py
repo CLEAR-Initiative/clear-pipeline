@@ -157,16 +157,18 @@ def _place_at_area_point(
     signal goes to the state that holds the point, not to the point."""
     lat, lng = source_point
     logger.info("[place] source point %s,%s is %s, not a place: reading the text", lat, lng, area_of_point(lat, lng))
+    state_id = None
     try:
         state_id = _state_at(lat, lng)
         placement = _place_from_text(title, description, country, country_code=country_code)
     except _OUTAGES as exc:
         # As for any source point (D-0263): drain now, but at the area, not the pin.
         logger.warning("[place] reading the text failed (%s): keeping the area of the source point", exc)
-        try:
-            state_id = _state_at(lat, lng)
-        except _OUTAGES:
-            state_id = None
+        if state_id is None:
+            try:
+                state_id = _state_at(lat, lng)
+            except _OUTAGES:
+                state_id = None
         if state_id:
             return Placement(location_id=state_id, placed_by=PlacedBy.AREA_CHOSEN, area_id=state_id)
         return Placement(location_id=source_location_id, placed_by=PlacedBy.SOURCE_KEPT)
