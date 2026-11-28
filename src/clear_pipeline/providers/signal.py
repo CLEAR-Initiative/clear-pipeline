@@ -353,7 +353,7 @@ def earliest_onset_iso(
         parsed = _parse_onset_candidate(v)
         # Unparseable: keep it rather than silently dropping a value some other
         # code path wrote in a shape this does not know.
-        if parsed is None or earliest_ok <= parsed <= ref:
+        if parsed is None or _within_window(parsed, earliest_ok, ref):
             plausible.append(v)
         else:
             logger.info(
@@ -363,14 +363,39 @@ def earliest_onset_iso(
     return min(plausible) if plausible else None
 
 
-def _parse_onset_candidate(value: str) -> datetime | None:
-    """An onset as stored or returned: ``YYYY-MM-DD`` or a full ISO-8601
-    timestamp, with or without a zone. None when it parses as neither."""
+def _within_window(
+    candidate: tuple[datetime, bool], earliest_ok: datetime, ref: datetime
+) -> bool:
+    """Is this onset inside the plausibility window?
+
+    A DATE-ONLY candidate is compared by date, because that is all it states.
+    `extract_event_start_from_text` checks its candidates as datetimes and then
+    renders the winner with `.date()`, so comparing the rendered value as a
+    datetime re-reads it as midnight and can reject what the extractor just
+    accepted: with a reference of 2026-03-20T12:00Z, "180 days ago" is
+    2025-09-21T12:00 (inside the window) and renders as "2025-09-21", which as
+    midnight is before the 12:00 cutoff. Day granularity keeps the two
+    functions agreeing (clear #1732).
+    """
+    dt, date_only = candidate
+    if date_only:
+        return earliest_ok.date() <= dt.date() <= ref.date()
+    return earliest_ok <= dt <= ref
+
+
+def _parse_onset_candidate(value: str) -> tuple[datetime, bool] | None:
+    """An onset as stored or returned, with whether it stated a time.
+
+    ``YYYY-MM-DD`` (what the extractor returns) or a full ISO-8601 timestamp
+    (what `events.startedAt` comes back as), with or without a zone. None when
+    it parses as neither.
+    """
     try:
         dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except (ValueError, AttributeError):
         return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+    date_only = "T" not in value and " " not in value.strip()
+    return (dt if dt.tzinfo else dt.replace(tzinfo=UTC)), date_only
 
 
 def geoparse_to_dict(result: GeoparseResult) -> dict:
