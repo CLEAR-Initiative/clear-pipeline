@@ -433,6 +433,46 @@ def test_a_country_wide_alias_in_another_state_proposes_a_challenge():
     assert placed.challenge is not None and placed.challenge.name == "Zamzam camp"
 
 
+# ── 10. A landmark is not a site (#1711) ────────────────────────────────────
+
+from clear_pipeline.defs.signals.placement import only_a_landmark  # noqa: E402
+
+
+@pytest.mark.parametrize("name, arabic, text, landmark", [
+    ("El Obeid", None, "Troops in Sheikan locality, southwest of El Obeid, after clashes.", True),
+    ("Damazin", None, "Fighting closer to Damazin. If the fighting near Damazin spreads", True),
+    ("Nyala", None, "A village 40 km from Nyala was attacked.", True),
+    ("Al Koma", "الكومة", "حفر ساتر ترابي شرقي مدينة الكومة بولاية شمال دارفور", True),
+    ("Bau", None, "Fighters overran Bau locality headquarters.", False),
+    ("Abu Qalb", None, "3,000 people displaced from Abu Qalb area.", False),
+    ("El Fasher", None, "Shelling hit El Fasher. Karnoi lies northwest of El Fasher.", False),
+    ("Kutum", None, "Report from the region.", False),
+])
+def test_a_name_written_only_as_a_landmark(name, arabic, text, landmark):
+    assert only_a_landmark(name, arabic, text) is landmark
+
+
+def test_without_a_source_point_a_landmark_is_not_an_other_site():
+    area = {"location_id": "sd-ndr", "place_name": "Kutum"}
+    text = "Drone strike on Kutum, 60 km northwest of Tawila."
+    with world(names=["Kutum", "Tawila"], area=area):
+        placed = place_signal("Report", text, "Sudan", country_code="sd", plan=True)
+    assert placed.resolved_name == "Kutum"
+    assert [s.name for s in placed.other_sites] == []
+
+
+def test_a_site_and_a_landmark_in_different_spellings_keep_the_site():
+    # Greptile, PR #256: "Nyalla" is the site, "Nyala" only a landmark.
+    assert only_a_landmark("Nyala", None, "Shelling hit Nyalla. A camp 40 km from Nyala was attacked.") is False
+
+
+def test_without_a_source_point_a_landmark_chosen_by_the_model_keeps_the_area():
+    # Greptile, PR #256: the location prompt picks the landmark as the place.
+    area = {"location_id": "sd-ndr", "place_name": "Kutum"}
+    with world(area=area):
+        placed = place_signal("Report", "A village 40 km from Kutum was attacked.", "Sudan", country_code="sd", plan=True)
+    assert placed.placed_by is PlacedBy.AREA_CHOSEN and placed.planned_landmark is None
+
 # ── 9. A source point that stands for a whole area (#1710) ──────────────────
 
 #: A vendor's point for "South Darfur" as a whole, inside Nyala district.

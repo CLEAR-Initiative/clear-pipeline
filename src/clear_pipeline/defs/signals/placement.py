@@ -498,6 +498,13 @@ def _place_from_text(
         logger.info("[place] %r is not in the text: keeping the area", placed.resolved_name)
         placed = replace(placed, location_id=placed.area_id, placed_by=PlacedBy.AREA_CHOSEN,
                          planned_landmark=None, resolved_name=None)
+    if placed.placed_by in (PlacedBy.POINT, PlacedBy.ALIAS) and only_a_landmark(
+        placed.resolved_name or "", location.arabic_spelling(text, placed.resolved_name or ""), text,
+    ):
+        # "A village 40 km from Nyala": the point would sit on the landmark (#1711).
+        logger.info("[place] %r is only a landmark in the text: keeping the area", placed.resolved_name)
+        placed = replace(placed, location_id=placed.area_id, placed_by=PlacedBy.AREA_CHOSEN,
+                         planned_landmark=None, resolved_name=None)
     if placed.planned_landmark is not None:
         placed = _district_not_point(placed, country_code)
     return _with_other_sites_from_text(placed, title, description, country, country_code, text)
@@ -703,13 +710,58 @@ def name_in_text(name: str, text: str) -> bool:
 
 
 def _names_the_text_gives(names: list[str], text: str) -> list[tuple[str, str | None]]:
-    """The names the text gives, each with the post's Arabic spelling."""
+    """The names the text gives, each with the post's Arabic spelling. A name
+    the text gives only as a landmark ("southwest of El Obeid") is left out:
+    nothing happened there (#1711)."""
     kept = []
     for name in names:
         given, arabic = text_spelling(name, text)
-        if given:
+        if given and not only_a_landmark(name, arabic, text):
             kept.append((name, arabic))
+        elif given:
+            logger.info("[place] %r is only a landmark in the text: not a site", name)
     return kept
+
+
+#: Words just before a name that make it a landmark: the post uses the place
+#: to say where something else is. The model lists such places as sites even
+#: when told not to (place-names-v2 test, #1711), so code decides.
+_LANDMARK_BEFORE = re.compile(
+    r"(?:\b(?:north|south|east|west)(?:-?(?:east|west))?(?:ern)?\s+of"
+    r"|\bnear(?:by)?|\bclose(?:r)?\s+to|\btowards?"
+    r"|\bkm\s+(?:\w+\s+){0,2}(?:of|from)"
+    r"|\bkilomet(?:re|er)s?\s+(?:\w+\s+){0,2}(?:of|from)"
+    r"|(?:شمال|جنوب|شرق|غرب)ي?(?:\s+(?:شرق|غرب)ي?)?"
+    r"|بالقرب\s+من|قرب|على\s+بعد\s+[^،.\n]{0,25}\s+من)"
+    r"\s+(?:the\s+)?(?:(?:town|city|village)\s+of\s+)?(?:مدينة\s+|بلدة\s+|قرية\s+)?"
+    r"(?:(?:al|el|ad|ed|an|en|ar|er|as|es|ash|esh|at|et)[- ])?$",
+    re.IGNORECASE,
+)
+
+
+def only_a_landmark(name: str, arabic: str | None, text: str) -> bool:
+    """Whether every place the text writes the name, it writes it as a
+    landmark ("40 km from Nyala", "غرب مدينة الأبيض"). Mentions are found
+    with the spelling rules of ``text_spelling`` ("Nyalla" is "Nyala"). False
+    when the text also names it as a site, or no mention is found."""
+    starts = _mentions(name, text)
+    if arabic:
+        starts += [m.start() for m in re.finditer(re.escape(arabic), text)]
+    if not starts:
+        return False
+    return all(_LANDMARK_BEFORE.search(text[max(0, i - 60):i]) for i in starts)
+
+
+def _mentions(name: str, text: str) -> list[int]:
+    """Where the text writes a Latin name: the start of each run of words
+    that matches the name word for word up to spelling, with an optional
+    leading article."""
+    keys = [geoparser.latin_name_key(w) for w in _LATIN_WORD.findall(name.casefold()) if w not in _ARTICLES]
+    if not keys:
+        return []
+    words = [(m.start(), geoparser.latin_name_key(m.group())) for m in _LATIN_WORD.finditer(text.casefold())]
+    return [words[k][0] for k in range(len(words) - len(keys) + 1)
+            if [w for _, w in words[k:k + len(keys)]] == keys]
 
 
 def _whole_text(title: str | None, description: str | None) -> str:
