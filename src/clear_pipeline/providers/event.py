@@ -897,8 +897,23 @@ def _match_and_act(
             rewrite.start_date if rewrite else None,
             reference_ts=ts,
         )
-        if onset is not None and onset != target.get("startedAt"):
+        stored_onset = target.get("startedAt")
+        if onset is not None and onset != stored_onset:
             final_update["startedAt"] = onset
+        elif onset is None and stored_onset:
+            # Every candidate was implausible, the stored one included — so the
+            # event is carrying an onset this code would now refuse to write.
+            # Clear it rather than leave it: a rejected date is worse than an
+            # unknown one, because clear-api's alert gate reads `startedAt` and
+            # suppresses an event whose onset is older than the bound. A recent
+            # event with an invented 424-day onset would never alert at all,
+            # while a null onset falls back to signal recency, which is the
+            # honest answer when we do not know (clear #1732).
+            logger.info(
+                "[GROUPING] Clearing event %s's implausible stored onset %s",
+                target_id, stored_onset,
+            )
+            final_update["startedAt"] = None
 
         updated = update_event(target_id, final_update) if final_update else target
         _invalidate_events_cache()
