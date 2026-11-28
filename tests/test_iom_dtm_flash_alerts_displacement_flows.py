@@ -384,11 +384,12 @@ def test_assign_flow_ids_raises_with_both_quotes_when_two_rows_share_an_id():
     assert '"5,000 fled A and B"' in str(e.value) and '"up from 3,000 who fled B and A"' in str(e.value)
 
 
-def test_silver_places_carry_the_flash_alert_country(tmp_path):
+def test_silver_rows_carry_the_flash_alert_country_and_their_places_only_names(tmp_path):
     rows = _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows())
 
     places = [p for r in rows for p in r["origin_locations"] + r["destination_locations"]]
-    assert places and {p["country_name_raw"] for p in places} == {"Sudan"}
+    assert {r["country_raw"] for r in rows} == {"Sudan"}
+    assert places and {tuple(p) for p in places} == {("location_name_raw",)}
 
 
 def test_silver_rows_are_idp_displacement_flows_with_their_undecided_columns_null(tmp_path):

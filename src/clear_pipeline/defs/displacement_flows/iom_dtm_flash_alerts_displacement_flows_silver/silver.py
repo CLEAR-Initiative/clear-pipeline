@@ -44,8 +44,8 @@ def assign_flow_ids(external_id: str, rows: list[dict]) -> None:
         row["parent_flow_id"] = parent["flow_id"] if parent else None
 
 
-def _places(names: list[str], country: str) -> list[dict]:
-    return [{"location_name_raw": n, "country_name_raw": country} for n in names]
+def _places(names: list[str]) -> list[dict]:
+    return [{"location_name_raw": n} for n in names]
 
 
 def _date(stated: str | None, parent: dict | None, side: str) -> tuple[date | None, str | None]:
@@ -82,8 +82,8 @@ def convert_extracted_flows_to_silver_rows(extracted: SavedExtractedFlowList) ->
             "start_date_accuracy": start_accuracy,
             "end_date": end_date,
             "end_date_accuracy": end_accuracy,
-            "origin_locations": _places(origins, extracted.country_name_raw),
-            "destination_locations": _places(f.destinations, extracted.country_name_raw),
+            "origin_locations": _places(origins),
+            "destination_locations": _places(f.destinations),
             "parent": parent,
             "relevant_text": f.quote,
             "gender": f.gender,
@@ -95,11 +95,8 @@ def convert_extracted_flows_to_silver_rows(extracted: SavedExtractedFlowList) ->
     return rows
 
 
-def _place_list(field_id: int, name: str, country_field_id: int) -> NestedField:
-    place = StructType(
-        NestedField(field_id + 2, "location_name_raw", StringType(), required=False),
-        NestedField(country_field_id, "country_name_raw", StringType(), required=False),
-    )
+def _place_list(field_id: int, name: str) -> NestedField:
+    place = StructType(NestedField(field_id + 2, "location_name_raw", StringType(), required=False))
     return NestedField(field_id, name, ListType(field_id + 1, place, element_required=False), required=False)
 
 
@@ -113,8 +110,8 @@ SCHEMA = Schema(
     NestedField(7, "start_date_accuracy", StringType(), required=False),
     NestedField(8, "end_date", DateType(), required=False),
     NestedField(9, "end_date_accuracy", StringType(), required=False),
-    _place_list(10, "origin_locations", 30),
-    _place_list(13, "destination_locations", 31),
+    _place_list(10, "origin_locations"),
+    _place_list(13, "destination_locations"),
     NestedField(16, "is_latest", BooleanType(), required=False),
     NestedField(17, "signal_id", StringType(), required=False),
     NestedField(18, "relevant_text", StringType(), required=False),
@@ -133,6 +130,7 @@ SCHEMA = Schema(
     NestedField(33, "created_at", TimestamptzType(), required=False),
     NestedField(34, "updated_at", TimestamptzType(), required=False),
     NestedField(35, "value_people", LongType(), required=False),
+    NestedField(36, "country_raw", StringType(), required=False),
 )
 
 
@@ -163,6 +161,7 @@ def iom_dtm_flash_alerts_displacement_flows_silver() -> dg.MaterializeResult:
             **row,
             "is_latest": is_latest,
             "signal_id": saved.signal_id,
+            "country_raw": saved.country_name_raw,
             "source_provider": settings.iom_dtm_flash_alerts_source_name,
             "recording_date": date.fromisoformat(saved.published_at[:10]),
             "extractor_version": version,
