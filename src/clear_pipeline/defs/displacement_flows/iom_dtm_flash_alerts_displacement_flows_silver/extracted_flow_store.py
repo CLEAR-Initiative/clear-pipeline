@@ -74,6 +74,7 @@ class SavedExtractedFlowList(ExtractedFlowList):
     published_at: str
     model: str
     country_name_raw: str
+    title: str
 
 
 def _logic(model: str) -> dict:

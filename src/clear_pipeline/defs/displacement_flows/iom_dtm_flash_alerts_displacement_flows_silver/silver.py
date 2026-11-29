@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import UTC, date, datetime
 from operator import itemgetter
 
@@ -18,6 +19,11 @@ from clear_pipeline.defs.iceberg_catalog import ensure_table, overwrite
 from clear_pipeline.defs.signals import lake
 from clear_pipeline.providers.llm import get_llm_environment_variable
 from clear_pipeline.signals.config import settings
+
+# A title's update number: "(Update 005)", "(13)", or a bare trailing "2".
+_UPDATE_NUMBER = re.compile(r"\s*(\((Update\s*)?\d+\)|\d+)$")
+# Everything before the series in a title ends with the alert's kind or a ":" or "," between places.
+_BEFORE_SERIES = re.compile(r"[:,]|Flash Alert|Flash Report")
 
 SCHEMA = Schema(
     NestedField(1, "flow_id", StringType(), required=False),
@@ -63,7 +69,17 @@ SCHEMA = Schema(
         NestedField(41, "base_quote", StringType(), required=False),
         NestedField(42, "rounding", StringType(), required=False),
     ), required=False),
+    NestedField(43, "signal_series", StringType(), required=False),
 )
+
+
+def signal_series(title: str) -> str | None:
+    """The state or region a flash alert's title follows, e.g. "North Darfur"; None for an all-Sudan overview."""
+    if "Overview" in title:
+        return None
+    series = _BEFORE_SERIES.split(_UPDATE_NUMBER.sub("", title.strip()))[-1].strip()
+    # Update 005 drops the comma of "Al Fasher, North Darfur".
+    return series.removeprefix("Al Fasher ")
 
 
 def assign_flow_ids(external_id: str, rows: list[dict]) -> None:
@@ -181,6 +197,7 @@ def iom_dtm_flash_alerts_displacement_flows_silver() -> dg.MaterializeResult:
             "is_latest": is_latest,
             "signal_id": saved.signal_id,
             "country_raw": saved.country_name_raw,
+            "signal_series": signal_series(saved.title),
             "source_provider": settings.iom_dtm_flash_alerts_source_name,
             "recording_date": date.fromisoformat(saved.published_at[:10]),
             "extractor_version": version,

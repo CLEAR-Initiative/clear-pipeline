@@ -93,7 +93,7 @@ def iom_dtm_flash_alerts_displacement_flows_extracted(context: dg.AssetExecution
         extracted, model = extracted_flow_store.ask(llm, title=alert.title, text=alert.text)
         saved = SavedExtractedFlowList(
             external_id=alert.external_id, signal_id=alert.signal_id, published_at=alert.published_at,
-            model=model, country_name_raw=alert.country_name_raw, flows=extracted.flows,
+            model=model, country_name_raw=alert.country_name_raw, title=alert.title, flows=extracted.flows,
         )
         try:
             check_extracted_flows(alert, extracted)

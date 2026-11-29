@@ -156,8 +156,8 @@ def test_extracted_asset_saves_the_answer_of_each_flash_alert():
     s3 = _al_fasher_14_s3()
     _extract_al_fasher_14(s3, "m")
     [(saved, _, _)] = extracted_flow_store.read_all(s3, "b", "m")
-    assert (saved.external_id, saved.model, saved.country_name_raw, saved.flows) == (
-        _AL_FASHER_14.external_id, "m", "Sudan", _flows().flows)
+    assert (saved.external_id, saved.model, saved.country_name_raw, saved.title, saved.flows) == (
+        _AL_FASHER_14.external_id, "m", "Sudan", _AL_FASHER_14.title, _flows().flows)
 
 
 def test_extracted_asset_skips_a_flash_alert_with_a_valid_answer_under_the_primary_model():
@@ -295,7 +295,7 @@ def _silver_rows(tmp_path, external_id: str, extracted: ExtractedFlowList, prima
     s3 = _FakeS3({})
     extracted_flow_store.save(s3, "b", SavedExtractedFlowList(
         external_id=external_id, signal_id=signal_id(external_id), published_at="2026-04-30T00:00:00Z", model="m",
-        country_name_raw="Sudan", flows=extracted.flows,
+        country_name_raw="Sudan", title=_AL_FASHER_14.title, flows=extracted.flows,
     ))
     with (
         patch("clear_pipeline.defs.signals.lake.s3_client", return_value=s3),
@@ -418,6 +418,59 @@ def test_silver_rows_carry_the_flash_alert_country_and_their_places_only_names(t
     places = [p for r in rows for p in r["origin_locations"] + r["destination_locations"]]
     assert {r["country_raw"] for r in rows} == {"Sudan"}
     assert places and {tuple(p) for p in places} == {("location_name_raw",)}
+
+
+def test_silver_rows_carry_the_signal_series_of_their_flash_alert_title(tmp_path):
+    rows = _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows())
+
+    assert {r["signal_series"] for r in rows} == {"North Darfur"}
+
+
+# Every Sudan flash alert title in IOM's export as of 2026-11-29, by the series it belongs to.
+_TITLES_BY_SERIES = {
+    "South Darfur": ["Sudan — Emergency Event Tracking Flash Report Tulus and Gereida, South Darfur 2"],
+    "Aj Jazirah": [
+        "DTM Sudan Focused Flash Alert Aj Jazirah (001)",
+        *(f"DTM Sudan Focused Flash Alert: Aj Jazirah (Update 00{n})" for n in (2, 3, 4)),
+    ],
+    "North Darfur": [
+        *(f"DTM Sudan Focused Flash Alert North Darfur (Update 00{n})" for n in (1, 2, 3)),
+        "DTM Sudan - Focused Flash Alert North Darfur (Update 004)",
+        "DTM Sudan Focused Flash Alert: Al Fasher North Darfur (Update 005)",
+        "DTM Sudan Focused Flash Alert: North Darfur (Update 006)",
+        "DTM Sudan Focused Flash Alert: Al Fasher (Zamzam IDP Camp), North Darfur (Update 007)",
+        "DTM Sudan Focused Flash Alert: Al Fasher (Zamzam IDP Camp), North Darfur (Update 008)",
+        *(f"DTM Sudan Focused Flash Alert: Al Fasher, North Darfur (Update {n})" for n in ("009", "010", "011", "012")),
+        "DTM Sudan Focused Flash Alert: Al Fasher, North Darfur (13)",
+        "DTM Focused Flash Alert: Al Fasher, North Darfur (Update 14)",
+    ],
+    "Sennar": ["DTM Sudan Focused Flash Alert Sennar (Update 001)"],
+    "West Kordofan": [f"DTM Sudan Focused Flash Alert: West Kordofan (Update 00{n})" for n in (1, 2)],
+    "North Kordofan": ["Sudan — Focused Flash Alert: North Kordofan (Update 1) "],
+    "Kordofan Region": [
+        *(f"DTM Sudan Focused Flash Alert: Kordofan Region ({n})" for n in (1, 2, 3, 4, 6)),
+        "DTM Sudan Focused Flash Alert: Kordofan Region (5) ",
+    ],
+    "Blue Nile State": [
+        "DTM Focused Flash Alert: Blue Nile State (1) ",
+        *(f"DTM Focused Flash Alert: Blue Nile State (Update 00{n})" for n in (2, 3)),
+    ],
+    # Overviews cover all of Sudan and repeat the states' figures, so they belong to no series.
+    None: [
+        "DTM Sudan — Flash Alert Overview (April-May 2024)",
+        "DTM Sudan — Flash Alert Overview (June-July 2024)",
+        "DTM Sudan - Flash Alert Overview (August - September 2024)",
+        "DTM Sudan - Flash Alert Overview (October - November 2024)",
+        "DTM Sudan - Flash Alert Overview (December 2024 - January 2025)",
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("title", "series"), [(t, s) for s, titles in _TITLES_BY_SERIES.items() for t in titles],
+)
+def test_signal_series_of_each_sudan_flash_alert_title(title, series):
+    assert silver.signal_series(title) == series
 
 
 def test_silver_rows_are_idp_displacement_flows_with_their_undecided_columns_null(tmp_path):
