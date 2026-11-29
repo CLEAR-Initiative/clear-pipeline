@@ -20,6 +20,7 @@ from clear_pipeline.providers.clear_api import (
     get_location_with_geometry,
     get_locations,
     get_locations_by_level,
+    location_placement,
 )
 from clear_pipeline.providers.geoparser import (
     GeocodeTrace,
@@ -612,12 +613,17 @@ def _post_names_district(
     False on any failure but an LLM outage: an unconfirmed district falls
     back to its state, which is the safe side."""
     name = _district_core_name(district.get("name") or "")
-    if not text or len(latin_name_key(name)) < 3:
+    if not text or not latin_name_key(name):
         return False
     shared = _names_country_or_state(name, country)
     folded = text.casefold()
     latin = re.escape(name.casefold())
-    if shared:
+    if len(latin_name_key(name)) < 3:
+        # A short name ("Yassin" → "sn", Beliel, Baw) is too weak for a word
+        # match in Latin text. The Arabic path below still needs the
+        # gazetteer's exact match inside the district, so it stays open (#1751).
+        pass
+    elif shared:
         if re.search(rf"(?<![a-z]){latin}\s+{_DISTRICT_MARK_LATIN}(?![a-z])", folded) or re.search(
             rf"(?<![a-z]){_DISTRICT_MARK_LATIN}\s+of\s+{latin}(?![a-z])", folded
         ):
@@ -637,15 +643,21 @@ def _post_names_district(
         hit = exact_gazetteer_match(
             name, country_code, arabic_name=arabic_name, within_location_id=district["id"]
         )
+        if hit is None:
+            return False
+        if hit.location_id is None or hit.location_id == district["id"]:
+            return True
+        # An alias is returned whatever area was asked about. One that points at
+        # a town counts when the town lies in this district: the district's own
+        # town carries the district's name ("أم دخن" → Um Dukhun town, #1709),
+        # and the post that writes that name with a village means the district (#1751).
+        placed = location_placement(hit.lat, hit.lng) or {}
     except LLMUnavailableError:
         raise
     except Exception as exc:  # noqa: BLE001 — a failed lookup confirms nothing
         logger.info("[locate] checking that the post names %r failed: %s", name, exc)
         return False
-    if hit is None:
-        return False
-    # An alias is returned whatever area was asked about: it must be this district's.
-    return hit.location_id is None or hit.location_id == district["id"]
+    return placed.get("level") == 2 and placed.get("id") == district["id"]
 
 
 # The most names tried for one post: the answer's own, plus these.
