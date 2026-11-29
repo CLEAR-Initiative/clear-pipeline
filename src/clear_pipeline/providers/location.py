@@ -613,12 +613,17 @@ def _post_names_district(
     False on any failure but an LLM outage: an unconfirmed district falls
     back to its state, which is the safe side."""
     name = _district_core_name(district.get("name") or "")
-    if not text or len(latin_name_key(name)) < 3:
+    if not text or not latin_name_key(name):
         return False
     shared = _names_country_or_state(name, country)
     folded = text.casefold()
     latin = re.escape(name.casefold())
-    if shared:
+    if len(latin_name_key(name)) < 3:
+        # A short name ("Yassin" → "sn", Beliel, Baw) is too weak for a word
+        # match in Latin text. The Arabic path below still needs the
+        # gazetteer's exact match inside the district, so it stays open (#1751).
+        pass
+    elif shared:
         if re.search(rf"(?<![a-z]){latin}\s+{_DISTRICT_MARK_LATIN}(?![a-z])", folded) or re.search(
             rf"(?<![a-z]){_DISTRICT_MARK_LATIN}\s+of\s+{latin}(?![a-z])", folded
         ):
