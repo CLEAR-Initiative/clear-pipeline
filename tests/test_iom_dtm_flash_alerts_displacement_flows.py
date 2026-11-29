@@ -464,6 +464,27 @@ def test_silver_percentage_of_a_percentage_child_counts_from_its_parents_value(t
     assert got == [(300, 1200), (1200, 2000), (2000, None)]
 
 
+def test_silver_percentage_row_carries_its_derivation_and_figure_rows_none(tmp_path):
+    rows = _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows())
+
+    got = sorted(((r["value"], r["derivation"]) for r in rows), key=lambda vd: -vd[0])
+    # flows.csv derivation of Al Fasher Update 14's 66%, with "half_up" naming the rounding silver applies.
+    derivation = {"percentage": 66.0, "base_figure": 138194, "base_unit": "people", "base_quote": _Q_TOTAL,
+                  "rounding": "half_up"}
+    assert got == [(138194, None), (91208, derivation), (66169, None), (30159, None), (11491, None)]
+
+
+def test_silver_percentage_of_a_parent_in_other_units_and_its_percentage_children_have_no_value(tmp_path):
+    # 66% of people taken from the households row, then a percentage of that row.
+    extracted = _flows({}, {}, {"parent": 2}, {"figure": None, "percentage": 66, "qualifier": None})
+
+    rows = _silver_rows(tmp_path, _AL_FASHER_14.external_id, extracted)
+
+    got = sorted((r["value"] or 0, r["value_people"], r["derivation"]) for r in rows)
+    assert got == [(0, None, None), (0, None, None), (11491, 11491, None), (30159, None, None),
+                   (138194, 138194, None)]
+
+
 def _stamps(rows: list[dict]) -> dict:
     return {r["flow_id"]: (r["created_at"], r["updated_at"]) for r in rows}
 

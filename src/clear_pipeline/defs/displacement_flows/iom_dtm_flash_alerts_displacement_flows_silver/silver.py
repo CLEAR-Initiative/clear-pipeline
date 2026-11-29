@@ -55,6 +55,14 @@ SCHEMA = Schema(
     NestedField(34, "updated_at", TimestamptzType(), required=False),
     NestedField(35, "value_people", LongType(), required=False),
     NestedField(36, "country_raw", StringType(), required=False),
+    # Set only on a row computed from a percentage of its parent row.
+    NestedField(37, "derivation", StructType(
+        NestedField(38, "percentage", DoubleType(), required=False),
+        NestedField(39, "base_figure", LongType(), required=False),
+        NestedField(40, "base_unit", StringType(), required=False),
+        NestedField(41, "base_quote", StringType(), required=False),
+        NestedField(42, "rounding", StringType(), required=False),
+    ), required=False),
 )
 
 
@@ -97,7 +105,7 @@ def _date(stated: str | None, parent: dict | None, side: str) -> tuple[date | No
 
 def convert_extracted_flows_to_silver_rows(extracted: SavedExtractedFlowList) -> list[dict]:
     """One row per extracted flow; a child takes its parent's origins and any date it doesn't state
-    more precisely, and a percentage becomes a figure of its parent."""
+    more precisely, and a percentage becomes a figure of its parent when the parent has one in the same unit."""
     rows: list[dict] = []
     origins_by_row: list[list[str]] = []
     for f in extracted.flows:
@@ -106,10 +114,23 @@ def convert_extracted_flows_to_silver_rows(extracted: SavedExtractedFlowList) ->
         origins_by_row.append(origins)
         start_date, start_accuracy = _date(f.start, parent, "start")
         end_date, end_accuracy = _date(f.end, parent, "end")
-        # Halves round up; round() would send them to the even number.
-        value = f.figure if f.figure is not None else int(parent["value"] * f.percentage / 100 + 0.5)
+        if f.figure is not None:
+            value, derivation = f.figure, None
+        elif parent["value"] is None or parent["unit_type"] != f.unit:
+            value, derivation = None, None
+        else:
+            # Halves round up; round() would send them to the even number.
+            value = int(parent["value"] * f.percentage / 100 + 0.5)
+            derivation = {
+                "percentage": f.percentage,
+                "base_figure": parent["value"],
+                "base_unit": parent["unit_type"],
+                "base_quote": parent["relevant_text"],
+                "rounding": "half_up",
+            }
         rows.append({
             "value": value,
+            "derivation": derivation,
             # Households count value × household_size people, and household_size is null for flash alerts.
             "value_people": value if f.unit == "people" else None,
             "unit_type": f.unit,
