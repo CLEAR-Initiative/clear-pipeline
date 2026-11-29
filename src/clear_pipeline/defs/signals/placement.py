@@ -589,9 +589,12 @@ def _first_site_over_a_state(placed: Placement, country: str, country_code: str)
         return placed
     if placed.location_type == "displacement" or _levels().get(placed.location_id or "") != 1:
         return placed
-    first, *rest = placed.other_sites
-    if _names_a_state(first.name, country, country_code):
+    # A state's own name is skipped, not the end: a camp or a town after it
+    # is still the place the text gives (Greptile, PR #263).
+    first = next((s for s in placed.other_sites if not _names_a_state(s.name, country, country_code)), None)
+    if first is None:
         return placed
+    rest = [s for s in placed.other_sites if s is not first]
     logger.info("[place] %r is a place inside the state: it is the location", first.name)
     if first.location_id:
         return replace(placed, location_id=first.location_id, placed_by=PlacedBy.ALIAS,
