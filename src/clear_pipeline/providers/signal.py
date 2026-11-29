@@ -653,6 +653,12 @@ def build_signal_input(signal: DataminrSignal, source_id: str, *, promote: bool 
             "Country-only signal (%r): locationId=%s", dataminr_location_name, country_location_id
         )
     elif has_coords:
+        if dataminr_location_name and input_data.get("pointName", "").endswith(" (unresolved)"):
+            # The point is Dataminr's, for the place it names: "Barbar", not
+            # the first post's "Al-Sidr Island (unresolved)", which every
+            # later Berber alert reused, since clear-api reuses a point at the
+            # same coordinates (dev, 28 Nov 2026).
+            input_data["pointName"] = dataminr_location_name.split(",")[0].strip()
         # Source coords only — let the API's PostGIS geo-resolution handle it.
         # Skip the Claude displacement check: origin/destination aren't used
         # downstream yet, so the LLM call is wasted credits.

@@ -208,7 +208,8 @@ def _place_in_flow(view: SignalView, created: dict) -> dict:
     location, and the drain writes it before grouping. Returns the row with
     ``generalLocation`` as clear-api saved it. Every other signal passes
     through untouched (the setting empty: the drain as before)."""
-    placement = place_drained_signal(created, view.title, view.full_text or view.description)
+    placement = place_drained_signal(created, view.title, view.full_text or view.description,
+                                     source_name=view.location_name)
     if placement is None:
         return created
     current = (created.get("generalLocation") or {}).get("id")

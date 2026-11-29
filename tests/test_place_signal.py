@@ -665,3 +665,74 @@ def test_an_arabic_post_tells_the_locality_from_the_town(text, placed_by):
     assert placed.placed_by is placed_by
     if placed_by is PlacedBy.DISTRICT_KEPT:
         assert placed.location_id == "sd-sdr-beliel"
+
+
+# ── 10. Area names and Arabic spellings (dev, 28 Nov 2026) ─────────────────
+
+
+def test_a_source_label_that_names_a_state_makes_its_point_an_area():
+    # Dataminr's "South Kordofan, Sudan" at a point not in AREA_POINTS.
+    with world(area=None):
+        placed = place_signal("Report", "Eight fire hotspots detected.", "Sudan", country_code="sd",
+                              source_point=(12.3, 25.2), source_location_id="sd-source-point",
+                              source_name="South Darfur, Sudan", plan=False)
+    assert placed.placed_by is PlacedBy.AREA_CHOSEN and placed.location_id == "sd-sdr"
+
+
+def test_a_source_label_that_names_a_town_keeps_its_point():
+    with world(names=[]):
+        placed = place_signal("Report", "Gunfire heard overnight.", "Sudan", country_code="sd",
+                              source_point=SOURCE, source_location_id="sd-source-point",
+                              source_name="Nyala, Sudan", plan=True)
+    assert placed.placed_by is PlacedBy.SOURCE_KEPT
+
+
+def test_without_a_source_point_a_region_named_in_the_text_is_not_a_point():
+    area = {"location_id": "sd-ndr", "place_name": "Darfur"}
+    with patch.dict(GAZETTEER, {"darfur": [_hit("Darfur", 13.8, 25.0)]}):
+        placed, promoted = _text_only("Militia leaders killed. #Darfur", area, plan=False)
+    assert placed.placed_by is PlacedBy.AREA_CHOSEN and placed.location_id == "sd-ndr"
+    assert promoted == []
+
+
+def test_without_a_source_point_a_town_the_post_does_not_spell_is_not_a_point():
+    # The post's كيكل is a commander; the model wrote it "Keilak", a real town (كيلك).
+    area = {"location_id": "sd-ndr", "place_name": "Keilak"}
+    post = "قوات تنشر مشاهد من داخل القرية 11 بعد طرد كيكل وقواته"
+    with patch.dict(GAZETTEER, {"keilak": [_hit("Keilak", 14.0, 25.5)]}):
+        placed, promoted = _text_only(post, area, arabic={"Keilak": "كيكل"}, plan=False)
+    assert placed.placed_by is PlacedBy.AREA_CHOSEN and placed.location_id == "sd-ndr"
+    assert promoted == []
+
+
+def test_without_a_source_point_a_town_the_post_spells_is_still_a_point():
+    area = {"location_id": "sd-ndr", "place_name": "Kutum"}
+    placed, _ = _text_only("قصف بالمسيرات على مدينة كتم", area, arabic={"Kutum": "كتم"})
+    assert placed.placed_by is PlacedBy.POINT and placed.resolved_name == "Kutum"
+
+
+@pytest.mark.parametrize(("latin", "arabic", "agree"), [
+    ("Keilak", "كيكل", False),
+    ("Keilak", "كيلك", True),
+    ("Nyala", "نيالا", True),
+    ("El Fasher", "الفاشر", True),
+    ("Kadugli", "كادقلي", True),
+    ("Port Sudan", "بورتسودان", True),
+    ("Ed Damazine", "الدمازين", True),
+    ("Dumayyah camp", "معسكر الضمية", True),
+    ("Hai al-Matar", "حي المطار", True),
+])
+def test_spellings_agree(latin, arabic, agree):
+    from clear_pipeline.defs.signals.spelling import spellings_agree
+
+    assert spellings_agree(latin, arabic) is agree
+
+
+@pytest.mark.parametrize(("name", "area"), [
+    ("South Kordofan, Sudan", True), ("Kordofan", True), ("كردفان", True), ("blue-nile", True),
+    ("Khartoum, Sudan", False), ("Nyala", False), (None, False),
+])
+def test_is_area_name(name, area):
+    from clear_pipeline.defs.signals.area_points import is_area_name
+
+    assert is_area_name(name, "sd") is area
