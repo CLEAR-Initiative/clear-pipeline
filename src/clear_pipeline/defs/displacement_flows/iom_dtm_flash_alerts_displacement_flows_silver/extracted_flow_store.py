@@ -13,6 +13,11 @@ S3_PREFIX = "extracted/iom_dtm_flash_alerts_displacement_flows/"
 QUARANTINE_PREFIX = "quarantine/iom_dtm_flash_alerts_displacement_flows/"
 _MANIFEST = "_logic_version.json"
 _DATE = re.compile(r"(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?")
+SYSTEM = (
+    "You read one IOM DTM flash alert and list every displacement flow it states, in the order stated,"
+    " following the field descriptions. A past figure given only for comparison, such as \"up from Y recorded on"
+    " <date>\", is not a flow. Return an empty list when it states none."
+)
 
 
 class ExtractedFlow(BaseModel):
@@ -66,13 +71,6 @@ class SavedExtractedFlowList(ExtractedFlowList):
     published_at: str
     model: str
     country_name_raw: str
-
-
-SYSTEM = (
-    "You read one IOM DTM flash alert and list every displacement flow it states, in the order stated,"
-    " following the field descriptions. A past figure given only for comparison, such as \"up from Y recorded on"
-    " <date>\", is not a flow. Return an empty list when it states none."
-)
 
 
 def _logic(model: str) -> dict:

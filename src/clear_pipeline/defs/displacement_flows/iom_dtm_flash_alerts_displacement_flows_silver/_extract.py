@@ -17,6 +17,8 @@ from clear_pipeline.providers.observability import capture_message
 from clear_pipeline.signals.config import settings
 
 S3_PREFIX = "silver/iom_dtm_flash_alerts/"
+_NUMBER = re.compile(r"\d[\d,]*")
+_PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s?(?:%|per ?cent)")
 
 
 @dataclass(frozen=True)
@@ -47,10 +49,6 @@ def load_flash_alerts(s3, bucket: str) -> list[FlashAlert]:
 
 class ExtractedFlowError(ValueError):
     pass
-
-
-_NUMBER = re.compile(r"\d[\d,]*")
-_PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s?(?:%|per ?cent)")
 
 
 def check_extracted_flows(alert: FlashAlert, extracted: ExtractedFlowList) -> None:
