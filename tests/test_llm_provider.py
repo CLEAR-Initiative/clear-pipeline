@@ -235,3 +235,36 @@ class TestFallbackProvider:
         assert fb.model == "claude"                # provenance = the model that produced it
         fb.complete_text(system="", user="")       # primary recovers
         assert fb.model == "cheap"
+
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+from pydantic import BaseModel
+
+from clear_pipeline.providers.llm import AnthropicProvider, TruncatedResponseError, _pydantic_to_anthropic_tool
+
+
+class _AllDefaults(BaseModel):
+    items: list[str] = []
+
+
+class TestTruncatedStructuredReply:
+    def test_anthropic_raises_when_the_tool_call_is_cut_off(self):
+        # `{}` validates against an all-defaults schema, so without the check a
+        # cut-off reply would read as "nothing found".
+        p = AnthropicProvider(role="extraction", model="claude-sonnet-5-5", api_key="k")
+        p._client = MagicMock()
+        p._client.messages.create.return_value = SimpleNamespace(
+            content=[SimpleNamespace(type="tool_use", name=_pydantic_to_anthropic_tool(_AllDefaults)["name"], input={})],
+            usage=SimpleNamespace(input_tokens=100, output_tokens=4096),
+            stop_reason="max_tokens",
+        )
+        with pytest.raises(TruncatedResponseError, match="max_tokens=4096"):
+            p.complete_structured(system="s", user="u", schema=_AllDefaults, max_tokens=4096)
+        assert p.last_stop_reason == "length"
+
+    def test_truncation_falls_back(self):
+        p = _FakeProvider("p", fail_times=1, raises=TruncatedResponseError)
+        f = _FakeProvider("f", tag="F")
+        assert FallbackProvider(p, f).complete_structured(system="", user="") == "F"

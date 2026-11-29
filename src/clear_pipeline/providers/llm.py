@@ -170,6 +170,10 @@ class UnusableResponseError(RuntimeError):
     """
 
 
+class TruncatedResponseError(RuntimeError):
+    """A structured reply hit max_tokens before its tool call was complete."""
+
+
 def _require_json(text: str, model: str, expects_json: bool, stop_reason: str | None) -> None:
     """Raise `UnusableResponseError` when a caller asked for JSON and `text`
     holds none. Runs AFTER the empty check, so an empty body still reads as
@@ -207,6 +211,7 @@ _FALLBACK_ERRORS: tuple[type[BaseException], ...] = (
     json.JSONDecodeError,
     EmptyResponseError,
     UnusableResponseError,
+    TruncatedResponseError,
 )
 
 # Transient provider/transport failures that survive the built-in per-call retry
@@ -493,6 +498,12 @@ class AnthropicProvider:
             messages=[{"role": "user", "content": _anthropic_user_content(user, images)}],
         )
         self._note_usage(response)
+        self.last_stop_reason = _normalise_stop_reason(getattr(response, "stop_reason", None))
+        # A cut-off tool call arrives as `{}`, which an all-defaults schema would accept as "nothing found".
+        if self.last_stop_reason == STOP_LENGTH:
+            raise TruncatedResponseError(
+                f"{self.model} stopped at max_tokens={max_tokens} before finishing the tool call",
+            )
 
         for block in response.content:
             if block.type == "tool_use" and block.name == tool["name"]:
