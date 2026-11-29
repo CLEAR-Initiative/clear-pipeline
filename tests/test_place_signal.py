@@ -736,3 +736,19 @@ def test_is_area_name(name, area):
     from clear_pipeline.defs.signals.area_points import is_area_name
 
     assert is_area_name(name, "sd") is area
+
+
+def test_a_name_the_post_does_not_spell_is_not_an_other_site_either():
+    # Greptile, PR #262: the named-places prompt also returns "Keilak" for كيكل.
+    area = {"location_id": "sd-ndr", "place_name": "Keilak"}
+    post = "قوات تنشر مشاهد من داخل القرية 11 بعد طرد كيكل وقواته"
+    with patch.dict(GAZETTEER, {"keilak": [_hit("Keilak", 14.0, 25.5)]}):
+        placed, promoted = _text_only(post, area, names=["Keilak"], arabic={"Keilak": "كيكل"}, plan=False)
+    assert placed.other_sites == () and promoted == []
+
+
+def test_a_region_is_not_an_other_site_either():
+    area = {"location_id": "sd-ndr", "place_name": "Darfur"}
+    with patch.dict(GAZETTEER, {"darfur": [_hit("Darfur", 13.8, 25.0)]}):
+        placed, promoted = _text_only("Militia leaders killed. #Darfur", area, names=["Darfur"], plan=False)
+    assert placed.other_sites == () and promoted == []

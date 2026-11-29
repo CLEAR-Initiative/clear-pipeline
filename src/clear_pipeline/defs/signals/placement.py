@@ -609,6 +609,12 @@ def _with_other_sites_from_text(
             if miss is not None and name.casefold() not in known_misses:
                 misses.append(miss)
             continue
+        if not hit.location_id and (
+            is_area_name(name, country_code) or (arabic and not spellings_agree(name, arabic))
+        ):
+            # The same rules as for the location: a region, or a name the post
+            # does not spell, is no site. A place alias is a person's answer.
+            continue
         raw = hit.raw if isinstance(hit.raw, dict) else {}
         if is_district_record(raw):
             continue
