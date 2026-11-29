@@ -752,3 +752,37 @@ def test_a_region_is_not_an_other_site_either():
     with patch.dict(GAZETTEER, {"darfur": [_hit("Darfur", 13.8, 25.0)]}):
         placed, promoted = _text_only("Militia leaders killed. #Darfur", area, names=["Darfur"], plan=False)
     assert placed.other_sites == () and promoted == []
+
+
+def test_an_arabic_post_keeps_its_airport_as_an_other_site():
+    # Greptile, PR #262: "airport" / المطار becomes "Nyala Airport", which is
+    # not a spelling of المطار; a facility word is a translation.
+    area = {"location_id": "sd-sdr", "place_name": "Nyala"}
+    post = "قصف بالمسيرات على المطار في نيالا"
+    placed, _ = _text_only(post, area, names=["Nyala", "airport"],
+                           arabic={"Nyala": "نيالا", "airport": "المطار"})
+    assert placed.resolved_name == "Nyala"
+    assert [s.name for s in placed.other_sites] == ["Nyala Airport"]
+
+
+def test_an_arabic_post_with_a_bare_airport_and_no_town_link_gets_no_airport():
+    # Greptile, PR #264: two towns, no link: "airport" stays bare and must
+    # not take whatever airport the state holds.
+    area = {"location_id": "sd-sdr", "place_name": "Nyala"}
+    post = "قصف على المطار وعلى نيالا وكاس"
+    real = geoparser.geocode_place_name
+
+    def geocode(name, **kw):
+        # An external geocoder that answers a bare "airport" with an airport in the state.
+        if name.casefold() == "airport":
+            return geoparser.GeoparseResult(
+                candidate=name, kind="landmark", field="body", lat=12.054, lng=24.956, country_code="sd",
+                osm_class="aeroway", osm_type="aerodrome", importance=0.4, display_name="Nyala Airport", raw={},
+            )
+        return real(name, **kw)
+
+    with patch.object(geoparser, "geocode_place_name", side_effect=geocode):
+        placed, _ = _text_only(post, area, names=["Nyala", "Kass", "airport"],
+                               arabic={"Nyala": "نيالا", "Kass": "كاس", "airport": "المطار"})
+    assert "Nyala Airport" not in [s.name for s in placed.other_sites]
+    assert "airport" not in [s.name for s in placed.other_sites]
