@@ -661,6 +661,13 @@ def _with_other_sites_from_text(
             # The same rules as for the location: a region, or a name the post
             # does not spell, is no site. A place alias is a person's answer.
             continue
+        if not hit.location_id and location._may_share_an_areas_name(hit) and geoparser.gazetteer_names_area(
+            name, country_code, arabic_name=arabic,
+        ):
+            # The locator's rule (`resolve_and_promote`): "Jabal Marrah" inside
+            # a state finds a peak or a village, but the name is the range's.
+            # Not a site, so never the location either.
+            continue
         raw = hit.raw if isinstance(hit.raw, dict) else {}
         if is_district_record(raw):
             continue

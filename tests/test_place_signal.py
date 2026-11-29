@@ -814,3 +814,26 @@ def test_a_failed_state_name_lookup_keeps_the_state():
     with world(), patch.object(clear_api, "resolve_gazetteer_location", side_effect=RuntimeError("down")):
         placement = _at_state(KUTUM_SITE)
         assert _first_site_over_a_state(placement, "Sudan", "sd") is placement
+
+
+@pytest.mark.parametrize("names_area", [True, False])
+def test_a_range_found_as_a_peak_inside_the_state_is_not_a_site(names_area):
+    # Greptile, PR #263: "Jabal Marrah" inside the state finds a peak, but the
+    # name is the range's (the country-wide match). The locator refuses it;
+    # the sites step must too, or the promotion pins a range-wide report.
+    GAZETTEER["jabal marrah"] = [_hit("Jabal Marrah", 14.0, 25.0, fc="T", code="PK")]
+    area = {"location_id": "sd-ndr", "place_name": "Jabal Marrah"}
+    try:
+        with (
+            world(area=area, names=["Jabal Marrah"]),
+            patch.object(location, "gazetteer_names_area", return_value=True),
+            patch.object(geoparser, "gazetteer_names_area", return_value=names_area),
+        ):
+            placed = place_signal("Report", "Fighting across Jabal Marrah.", "Sudan", country_code="sd", plan=True)
+    finally:
+        del GAZETTEER["jabal marrah"]
+    if names_area:
+        assert (placed.location_id, placed.placed_by, placed.other_sites) == ("sd-ndr", PlacedBy.AREA_CHOSEN, ())
+    else:
+        # Without the check the peak would be a site, and so the location.
+        assert placed.placed_by is PlacedBy.POINT and placed.resolved_name == "Jabal Marrah"
