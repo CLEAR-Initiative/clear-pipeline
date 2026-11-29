@@ -2453,7 +2453,53 @@ def test_a_district_the_post_names_through_a_place_alias_is_kept():
     assert _locate_named(match="sd-wn-tendalti")[0] == "sd-wn-tendalti"
     # An alias is returned whatever area was asked about: one that points at
     # another location says nothing about this district.
-    assert _locate_named(match="sd-nk-sheikan")[0] == "sd-wn"
+    with patch.object(location, "location_placement", return_value={"id": "sd-nk-sheikan", "level": 2}):
+        assert _locate_named(match="sd-nk-sheikan")[0] == "sd-wn"
+
+
+def test_a_district_the_post_names_through_its_seeded_town_is_kept():
+    # #1751: the #1709 seed gave the district's own town an alias with the
+    # district's name ("أم دخن" → the town Um Dukhun, inside Um Dukhun district).
+    # The alias points at the town, not the district, and must still confirm it.
+    with patch.object(location, "location_placement",
+                      return_value={"id": "sd-wn-tendalti", "level": 2}) as placement:
+        assert _locate_named(match="l4-tendalti-town")[0] == "sd-wn-tendalti"
+    placement.assert_called_once_with(13.1, 32.0)
+
+
+def test_a_town_alias_outside_the_district_does_not_confirm_it():
+    for placed in ({"id": "sd-wn-kosti", "level": 2}, {"id": "sd-wn", "level": 1}, None):
+        with patch.object(location, "location_placement", return_value=placed):
+            assert _locate_named(match="l4-other-town")[0] == "sd-wn"
+
+
+def test_a_short_district_name_is_checked_in_arabic_but_not_matched_in_latin():
+    # "Yassin" keeps two consonants ("sn"): too weak for a word match in Latin
+    # text, but the Arabic path still asks the gazetteer inside the district.
+    yassin = {"id": "sd-ed-yassin", "name": "Yassin", "level": 2}
+    hit = _hit(11.5, 25.5)
+    hit.location_id = None
+    with (
+        patch.object(geoparser.settings, "geoparser_use_gazetteer", True),
+        patch.object(location, "_names_country_or_state", return_value=False),
+        patch.object(location, "arabic_spelling", return_value="ياسين"),
+        patch.object(location, "exact_gazetteer_match", return_value=hit) as exact,
+    ):
+        assert location._post_names_district(yassin, "حرق قرى لمحلية ياسين", "Sudan", "sd", {})
+        assert exact.call_args.kwargs["within_location_id"] == "sd-ed-yassin"
+    with (
+        patch.object(geoparser.settings, "geoparser_use_gazetteer", True),
+        patch.object(location, "_names_country_or_state", return_value=False),
+        patch.object(location, "arabic_spelling", return_value=None),
+        patch.object(location, "exact_gazetteer_match") as exact,
+    ):
+        assert not location._post_names_district(yassin, "Clashes in Yassin.", "Sudan", "sd", {})
+        exact.assert_not_called()
+
+
+def test_a_failed_placement_lookup_confirms_nothing():
+    with patch.object(location, "location_placement", side_effect=RuntimeError("timed out")):
+        assert _locate_named(match="l4-tendalti-town")[0] == "sd-wn"
 
 
 @pytest.mark.parametrize("named", [
