@@ -100,3 +100,29 @@ def test_sub_national_alert_keeps_source_coords():
     assert "locationId" not in out
     assert (out["lat"], out["lng"]) == (15.5974, 32.5356)
     assert geoparse.call_args.kwargs["expected_country_codes"] == {"sd"}
+
+
+def test_a_point_alert_names_its_point_after_dataminrs_label_not_the_post():
+    out, *_ = _build(_alert("Barbar, Sudan", [18.2047171, 33.7070619]), candidate="Al-Sidr Island")
+
+    assert out["lat"] == 18.2047171
+    assert out["pointName"] == "Barbar"
+
+
+def test_a_point_alert_without_a_label_keeps_the_unresolved_name():
+    out, *_ = _build(_alert(None, [18.2047171, 33.7070619]), candidate="Al-Sidr Island")
+
+    assert out["pointName"] == "Al-Sidr Island (unresolved)"
+
+
+def test_a_point_alert_with_a_found_but_unpromoted_name_still_takes_dataminrs_label():
+    # Greptile, PR #262: the geoparser found a name, but V6 does not promote it.
+    geo = GeoparseResult(
+        candidate="al-Fariqa", kind="admin", field="title", lat=15.6, lng=32.5,
+        country_code="sd", osm_class=None, osm_type=None, importance=0.25,
+        display_name="Al-Imam Al-Mahdi", raw={},
+    )
+    out, *_ = _build(_alert("Barbar, Sudan", [18.2047171, 33.7070619]), geo_result=geo)
+
+    assert "locationId" not in out
+    assert out["pointName"] == "Barbar"
