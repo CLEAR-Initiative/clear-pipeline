@@ -590,9 +590,11 @@ def _with_other_sites_from_text(
         [n for n in location.named_places(title, description, country) if n.casefold() not in taken], text,
     )[: location.MAX_OTHER_PLACE_NAMES]
     # A facility word ("airport" / المطار) is a translation, not a spelling:
-    # the spelling check below skips it, before and after it takes its town.
-    facilities = {i for i, (name, _) in enumerate(spelled) if _is_bare_facility(name)}
+    # the spelling check below skips it once it took its town ("Nyala
+    # Airport"). A word left bare stays checked: no town ties it to the post.
+    bare = [name for name, _ in spelled]
     spelled = _qualify_facilities(spelled, town=placed.resolved_name, text=text)
+    facilities = {i for i, (name, _) in enumerate(spelled) if _is_bare_facility(bare[i]) and name != bare[i]}
     names = [name for name, _ in spelled]
     area = SourceArea(district_id=None, state_id=state_id, country_id=None)
     sites, misses = [], list(placed.misses)
