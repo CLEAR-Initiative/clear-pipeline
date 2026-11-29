@@ -645,7 +645,23 @@ def _post_names_district(
     if hit is None:
         return False
     # An alias is returned whatever area was asked about: it must be this district's.
-    return hit.location_id is None or hit.location_id == district["id"]
+    if hit.location_id is None or hit.location_id == district["id"]:
+        return True
+    return _is_districts_town(hit, district)
+
+
+def _is_districts_town(hit: GeoparseResult, district: dict) -> bool:
+    """Whether an alias hit is the district's own town: a point inside the
+    district, found for the district's name. The #1709 seed gave towns such as
+    Um Dukhun and Yassin an alias with the district's Arabic name, so the
+    post's "محلية أم دخن" now finds the town, not the district. The district's
+    name still names the district. An alias for a place outside it does not."""
+    shape = _area_shape(district["id"])
+    if shape is None:
+        return False
+    from shapely.geometry import Point
+
+    return shape.contains(Point(hit.lng, hit.lat))
 
 
 # The most names tried for one post: the answer's own, plus these.
