@@ -20,6 +20,7 @@ from clear_pipeline.providers.clear_api import (
     get_location_with_geometry,
     get_locations,
     get_locations_by_level,
+    location_placement,
 )
 from clear_pipeline.providers.geoparser import (
     GeocodeTrace,
@@ -637,15 +638,21 @@ def _post_names_district(
         hit = exact_gazetteer_match(
             name, country_code, arabic_name=arabic_name, within_location_id=district["id"]
         )
+        if hit is None:
+            return False
+        if hit.location_id is None or hit.location_id == district["id"]:
+            return True
+        # An alias is returned whatever area was asked about. One that points at
+        # a town counts when the town lies in this district: the district's own
+        # town carries the district's name ("أم دخن" → Um Dukhun town, #1709),
+        # and the post that writes that name with a village means the district (#1751).
+        placed = location_placement(hit.lat, hit.lng) or {}
     except LLMUnavailableError:
         raise
     except Exception as exc:  # noqa: BLE001 — a failed lookup confirms nothing
         logger.info("[locate] checking that the post names %r failed: %s", name, exc)
         return False
-    if hit is None:
-        return False
-    # An alias is returned whatever area was asked about: it must be this district's.
-    return hit.location_id is None or hit.location_id == district["id"]
+    return placed.get("level") == 2 and placed.get("id") == district["id"]
 
 
 # The most names tried for one post: the answer's own, plus these.
