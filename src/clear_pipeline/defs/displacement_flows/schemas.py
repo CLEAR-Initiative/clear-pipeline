@@ -1,0 +1,53 @@
+"""Iceberg schemas of the displacement flows tables."""
+
+from pyiceberg.schema import Schema
+from pyiceberg.types import (
+    BooleanType, DateType, DoubleType, ListType, LongType, NestedField, StringType, StructType, TimestamptzType,
+)
+
+SCHEMA = Schema(
+    NestedField(1, "flow_id", StringType(), required=False),
+    NestedField(2, "parent_flow_id", StringType(), required=False),
+    NestedField(3, "value", LongType(), required=False),
+    NestedField(4, "unit_type", StringType(), required=False),
+    NestedField(5, "value_qualifier", StringType(), required=False),
+    NestedField(6, "start_date", DateType(), required=False),
+    NestedField(7, "start_date_accuracy", StringType(), required=False),
+    NestedField(8, "end_date", DateType(), required=False),
+    NestedField(9, "end_date_accuracy", StringType(), required=False),
+    # Each holds the places as written, e.g. [{"location_name_raw": "El Fasher"}, {"location_name_raw": "Tawila"}].
+    NestedField(10, "origin_locations", ListType(11, StructType(
+        NestedField(12, "location_name_raw", StringType(), required=False),
+    ), element_required=False), required=False),
+    NestedField(13, "destination_locations", ListType(14, StructType(
+        NestedField(15, "location_name_raw", StringType(), required=False),
+    ), element_required=False), required=False),
+    NestedField(16, "is_latest", BooleanType(), required=False),
+    NestedField(17, "signal_id", StringType(), required=False),
+    NestedField(18, "relevant_text", StringType(), required=False),
+    NestedField(19, "source_provider", StringType(), required=False),
+    NestedField(20, "recording_date", DateType(), required=False),
+    NestedField(21, "extractor_version", StringType(), required=False),
+    NestedField(22, "measure_kind", StringType(), required=False),
+    NestedField(23, "movement_type", StringType(), required=False),
+    NestedField(24, "population_type", StringType(), required=False),
+    NestedField(25, "report_id", StringType(), required=False),
+    NestedField(26, "household_size", DoubleType(), required=False),
+    NestedField(27, "gender", StringType(), required=False),
+    NestedField(28, "age_group", StringType(), required=False),
+    NestedField(29, "aggregation_level", StringType(), required=False),
+    NestedField(32, "displacement_scope", StringType(), required=False),
+    NestedField(33, "created_at", TimestamptzType(), required=False),
+    NestedField(34, "updated_at", TimestamptzType(), required=False),
+    NestedField(35, "value_people", LongType(), required=False),
+    NestedField(36, "country_raw", StringType(), required=False),
+    # Set only on a row computed from a percentage of its parent row.
+    NestedField(37, "derivation", StructType(
+        NestedField(38, "percentage", DoubleType(), required=False),
+        NestedField(39, "base_figure", LongType(), required=False),
+        NestedField(40, "base_unit", StringType(), required=False),
+        NestedField(41, "base_quote", StringType(), required=False),
+        NestedField(42, "rounding", StringType(), required=False),
+    ), required=False),
+    NestedField(43, "signal_series", StringType(), required=False),
+)

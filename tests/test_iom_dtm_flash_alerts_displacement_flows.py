@@ -9,6 +9,7 @@ import dagster as dg
 import pytest
 from botocore.exceptions import ClientError
 
+from clear_pipeline.defs.displacement_flows import displacement_flows_silver
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import (
     _extract,
     extracted_flow_store,
@@ -326,6 +327,17 @@ def _silver_run(
         result = dg.materialize([silver.iom_dtm_flash_alerts_displacement_flows_silver])
         assert result.success
         return result, catalog().load_table("silver.iom_dtm_flash_alerts_displacement_flows").scan().to_arrow().to_pylist()
+
+
+def test_displacement_flows_silver_holds_the_rows_of_every_source_table(tmp_path):
+    _, iom_rows = _silver_run(tmp_path, _AL_FASHER_14.external_id, _flows())
+    with (
+        patch.object(settings, "iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch.object(settings, "iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+    ):
+        assert dg.materialize([displacement_flows_silver.displacement_flows_silver]).success
+        rows = catalog().load_table("silver.displacement_flows").scan().to_arrow().to_pylist()
+    assert rows == iom_rows
 
 
 def test_silver_reports_the_parts_it_drops_by_signal_id(tmp_path):
