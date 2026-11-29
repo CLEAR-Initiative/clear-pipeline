@@ -810,6 +810,15 @@ def test_a_site_that_is_a_states_name_does_not_become_the_location():
         del GAZETTEER["جنوب دارفور"]
 
 
+def test_a_site_after_a_states_name_still_becomes_the_location():
+    # Greptile, PR #263: a state's name first must not hide the camp after it.
+    state_site = OtherSite(name="North Darfur", location_id="loc-x")
+    with world():
+        placed = _first_site_over_a_state(_at_state(state_site, KUTUM_SITE, TAWILA_SITE), "Sudan", "sd")
+    assert (placed.location_id, placed.placed_by) == ("loc-kutum", PlacedBy.ALIAS)
+    assert placed.other_sites == (state_site, TAWILA_SITE)
+
+
 def test_a_failed_state_name_lookup_keeps_the_state():
     with world(), patch.object(clear_api, "resolve_gazetteer_location", side_effect=RuntimeError("down")):
         placement = _at_state(KUTUM_SITE)
