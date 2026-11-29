@@ -8,6 +8,7 @@ Requires `exponential-cli` **>= 1.6.0** — earlier versions lack the `tickets`,
 
 - **Workspace**: `clear` (`cmown5nfc0001l704yrpo0efz`)
 - **Product**: `clear` (`cmppd9hd10003l804t36m0471`)
+- **Label rubric**: Exponential page `cmx1xdbcr000wl208qi4ft6ou` ([CLEAR label rubric](https://www.exponential.im/w/clear/pages/cmx1xdbcr000wl208qi4ft6ou)). Give every new ticket the labels it asks for.
 - **Default feature**: _(none)_ — this repo's tickets roll up under several features; attach `--feature` per ticket.
 
 The `clear` product spans every CLEAR repo, not just this one. Filter by feature or label when you need repo-scoped views.
