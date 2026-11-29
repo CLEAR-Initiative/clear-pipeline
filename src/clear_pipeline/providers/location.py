@@ -403,6 +403,7 @@ def locate_in_country(
             names_in_text=tuple(names_tried) or ((place_name,) if place_name else ()),
             selected_name=place_name, resolved_name=resolved_name,
             misses=tuple(misses), planned_landmark=planned,
+            location_type=resolved.get("location_type"),
         )
 
     district = _scoped_location(matched_id, country, level=2)
@@ -1315,6 +1316,9 @@ class Placement:
     other_sites: tuple[OtherSite, ...] = ()
     #: The Location challenge to file, or None (``place_signal`` only).
     challenge: ChallengeProposal | None = None
+    #: The model's ``location_type`` ("general", "displacement", ...), when
+    #: the locator asked it. A displacement report is pinned to its origin.
+    location_type: str | None = None
 
     @property
     def located(self) -> bool:

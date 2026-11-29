@@ -665,3 +665,65 @@ def test_an_arabic_post_tells_the_locality_from_the_town(text, placed_by):
     assert placed.placed_by is placed_by
     if placed_by is PlacedBy.DISTRICT_KEPT:
         assert placed.location_id == "sd-sdr-beliel"
+
+
+# ── A text-only signal left at its state takes its first site ────────────────
+
+from clear_pipeline.defs.signals.placement import _first_site_over_a_state  # noqa: E402
+from clear_pipeline.providers.location import OtherSite, Placement, PlannedLandmark  # noqa: E402
+
+
+def _at_state(*sites, state="sd-ndr", location_type="general", placed_by=PlacedBy.AREA_CHOSEN):
+    return Placement(location_id=state, placed_by=placed_by, area_id=state,
+                     other_sites=tuple(sites), location_type=location_type)
+
+
+KUTUM_SITE = OtherSite(name="كتم", location_id="loc-kutum")
+TAWILA_SITE = OtherSite(name="Tawila", planned_landmark=PlannedLandmark(
+    name="Tawila", lat=13.5, lng=24.9, kind="town", area_id="sd-ndr"))
+
+
+def test_a_state_takes_the_first_site_as_its_location():
+    # Dev, 29 Nov 2026: "families reached Kurma from Kutum" stayed at North
+    # Darfur with Kutum recorded as a site.
+    with world():
+        placed = _first_site_over_a_state(_at_state(KUTUM_SITE, TAWILA_SITE), "Sudan", "sd")
+    assert (placed.location_id, placed.placed_by, placed.resolved_name) == ("loc-kutum", PlacedBy.ALIAS, "كتم")
+    assert placed.other_sites == (TAWILA_SITE,)
+
+
+def test_a_planned_site_becomes_the_planned_location():
+    with world():
+        placed = _first_site_over_a_state(_at_state(TAWILA_SITE), "Sudan", "sd")
+    assert placed.placed_by is PlacedBy.POINT and placed.planned_landmark == TAWILA_SITE.planned_landmark
+    assert placed.location_id.startswith(location.PLANNED_POINT_PREFIX) and placed.other_sites == ()
+
+
+@pytest.mark.parametrize("placement", [
+    _at_state(KUTUM_SITE, location_type="displacement"),       # pinned to its origin
+    _at_state(KUTUM_SITE, state="sd-ndr-fasher"),              # already a district
+    _at_state(KUTUM_SITE, placed_by=PlacedBy.DISTRICT_KEPT),   # not left at the area
+    _at_state(),                                               # no site
+], ids=["displacement", "district", "district-kept", "no-site"])
+def test_the_location_stays_when_the_rule_does_not_apply(placement):
+    with world():
+        assert _first_site_over_a_state(placement, "Sudan", "sd") is placement
+
+
+def test_a_site_that_is_a_states_name_does_not_become_the_location():
+    # "حدود القضارف": the borders of the state, not its capital.
+    GAZETTEER["جنوب دارفور"] = [_hit("South Darfur", 12.0, 25.0, fc="A", code="ADM1")]
+    try:
+        for site in (OtherSite(name="North Darfur", location_id="loc-x"),
+                     OtherSite(name="جنوب دارفور", location_id="loc-y")):
+            with world():
+                placement = _at_state(site)
+                assert _first_site_over_a_state(placement, "Sudan", "sd") is placement
+    finally:
+        del GAZETTEER["جنوب دارفور"]
+
+
+def test_a_failed_state_name_lookup_keeps_the_state():
+    with world(), patch.object(clear_api, "resolve_gazetteer_location", side_effect=RuntimeError("down")):
+        placement = _at_state(KUTUM_SITE)
+        assert _first_site_over_a_state(placement, "Sudan", "sd") is placement

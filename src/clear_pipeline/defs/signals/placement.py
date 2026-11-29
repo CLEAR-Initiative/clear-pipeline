@@ -544,7 +544,53 @@ def _place_from_text(
             # The town the district stands for is not an other site of it.
             town = before.location_id if before.planned_landmark is None else (
                 round(before.planned_landmark.lat, 5), round(before.planned_landmark.lng, 5))
-    return _with_other_sites_from_text(placed, title, description, country, country_code, text, not_a_site=town)
+    placed = _with_other_sites_from_text(placed, title, description, country, country_code, text, not_a_site=town)
+    return _first_site_over_a_state(placed, country, country_code)
+
+
+def _first_site_over_a_state(placed: Placement, country: str, country_code: str) -> Placement:
+    """A text-only signal left at its state takes the first other site as its
+    location: a place the text names, found inside that state. This is the
+    locator's own rule ("the first name that geocodes inside the state places
+    the signal"); the named-places call of the sites step can find a place
+    that the locator's call missed (Kutum, Al Salam camp, Al Amarat square on
+    dev, 29 Nov 2026). A district is never a site (#1718, D-0288), so the
+    location is a town, a camp or a landmark the text gives.
+
+    Not for a displacement report: the locator pins it to the origin, and a
+    site in the same state can be where people fled to. Not for a site that
+    is a state's own name ("حدود القضارف", the borders of Gedaref state): the
+    state's capital shares it, and its point would be false precision."""
+    if placed.placed_by is not PlacedBy.AREA_CHOSEN or not placed.other_sites:
+        return placed
+    if placed.location_type == "displacement" or _levels().get(placed.location_id or "") != 1:
+        return placed
+    first, *rest = placed.other_sites
+    if _names_a_state(first.name, country, country_code):
+        return placed
+    logger.info("[place] %r is a place inside the state: it is the location", first.name)
+    if first.location_id:
+        return replace(placed, location_id=first.location_id, placed_by=PlacedBy.ALIAS,
+                       resolved_name=first.name, planned_landmark=None, other_sites=tuple(rest))
+    return replace(placed, location_id=f"{location.PLANNED_POINT_PREFIX}{_slug(first.name)}",
+                   placed_by=PlacedBy.POINT, resolved_name=first.name,
+                   planned_landmark=first.planned_landmark, other_sites=tuple(rest))
+
+
+def _names_a_state(name: str, country: str, country_code: str) -> bool:
+    """Whether a name is the country's or a state's own name: in Latin script
+    by its spelling, in Arabic by the Latin name of the gazetteer's exact
+    match for it. True when the lookup fails: the state is the safe side."""
+    if location._names_country_or_state(name, country):
+        return True
+    if geoparser.latin_name_key(name):
+        return False
+    try:
+        hit = clear_api.resolve_gazetteer_location(name, country_code=country_code.upper()) or {}
+    except Exception as exc:  # noqa: BLE001 — an unanswered lookup keeps the state
+        logger.info("[place] state-name check for %r failed: %s", name, exc)
+        return True
+    return bool(hit.get("exact")) and location._names_country_or_state(hit.get("name") or "", country)
 
 
 def _with_other_sites_from_text(
