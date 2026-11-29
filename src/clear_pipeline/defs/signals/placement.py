@@ -589,6 +589,9 @@ def _with_other_sites_from_text(
     spelled = _names_the_text_gives(
         [n for n in location.named_places(title, description, country) if n.casefold() not in taken], text,
     )[: location.MAX_OTHER_PLACE_NAMES]
+    # A facility word ("airport" / المطار) is a translation, not a spelling:
+    # the spelling check below skips it, before and after it takes its town.
+    facilities = {i for i, (name, _) in enumerate(spelled) if _is_bare_facility(name)}
     spelled = _qualify_facilities(spelled, town=placed.resolved_name, text=text)
     names = [name for name, _ in spelled]
     area = SourceArea(district_id=None, state_id=state_id, country_id=None)
@@ -597,7 +600,7 @@ def _with_other_sites_from_text(
     if placed.planned_landmark is not None:
         seen.add((round(placed.planned_landmark.lat, 5), round(placed.planned_landmark.lng, 5)))
     known_misses = {m.name.casefold() for m in misses}
-    for name, arabic in spelled:
+    for i, (name, arabic) in enumerate(spelled):
         trace = geoparser.GeocodeTrace()
         hit = geoparser.geocode_place_name(
             name, expected_country_codes={country_code.lower()},
@@ -610,7 +613,8 @@ def _with_other_sites_from_text(
                 misses.append(miss)
             continue
         if not hit.location_id and (
-            is_area_name(name, country_code) or (arabic and not spellings_agree(name, arabic))
+            is_area_name(name, country_code)
+            or (arabic and i not in facilities and not spellings_agree(name, arabic))
         ):
             # The same rules as for the location: a region, or a name the post
             # does not spell, is no site. A place alias is a person's answer.

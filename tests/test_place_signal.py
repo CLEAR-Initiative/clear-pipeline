@@ -752,3 +752,14 @@ def test_a_region_is_not_an_other_site_either():
     with patch.dict(GAZETTEER, {"darfur": [_hit("Darfur", 13.8, 25.0)]}):
         placed, promoted = _text_only("Militia leaders killed. #Darfur", area, names=["Darfur"], plan=False)
     assert placed.other_sites == () and promoted == []
+
+
+def test_an_arabic_post_keeps_its_airport_as_an_other_site():
+    # Greptile, PR #262: "airport" / المطار becomes "Nyala Airport", which is
+    # not a spelling of المطار; a facility word is a translation.
+    area = {"location_id": "sd-sdr", "place_name": "Nyala"}
+    post = "قصف بالمسيرات على المطار في نيالا"
+    placed, _ = _text_only(post, area, names=["Nyala", "airport"],
+                           arabic={"Nyala": "نيالا", "airport": "المطار"})
+    assert placed.resolved_name == "Nyala"
+    assert [s.name for s in placed.other_sites] == ["Nyala Airport"]
