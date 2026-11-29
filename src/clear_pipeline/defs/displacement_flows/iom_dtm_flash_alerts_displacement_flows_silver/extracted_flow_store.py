@@ -8,16 +8,19 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from clear_pipeline.defs.signals import lake
+from clear_pipeline.providers.llm import LLMProvider
 
 S3_PREFIX = "extracted/iom_dtm_flash_alerts_displacement_flows/"
 QUARANTINE_PREFIX = "quarantine/iom_dtm_flash_alerts_displacement_flows/"
 _MANIFEST = "_logic_version.json"
 _DATE = re.compile(r"(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?")
-SYSTEM = (
+SYSTEM_PROMPT = (
     "You read one IOM DTM flash alert and list every displacement flow it states, in the order stated,"
     " following the field descriptions. A past figure given only for comparison, such as \"up from Y recorded on"
     " <date>\", is not a flow. Return an empty list when it states none."
 )
+USER_PROMPT = "{title}\n\n{text}"
+MAX_TOKENS = 4096
 
 
 class ExtractedFlow(BaseModel):
@@ -74,11 +77,24 @@ class SavedExtractedFlowList(ExtractedFlowList):
 
 
 def _logic(model: str) -> dict:
-    return {"model": model, "system_prompt": SYSTEM, "answer_schema": ExtractedFlowList.model_json_schema()}
+    return {
+        "model": model, "system_prompt": SYSTEM_PROMPT, "user_prompt": USER_PROMPT,
+        "answer_schema": ExtractedFlowList.model_json_schema(), "max_tokens": MAX_TOKENS,
+    }
 
 
 def _logic_version(model: str) -> str:
     return hashlib.sha256(json.dumps(_logic(model), sort_keys=True).encode()).hexdigest()[:12]
+
+
+def ask(llm: LLMProvider, *, title: str, text: str) -> tuple[ExtractedFlowList, str]:
+    """The flows `llm` reads in one flash alert, and the model that answered."""
+    extracted = llm.complete_structured(
+        system=SYSTEM_PROMPT, user=USER_PROMPT.format(title=title, text=text), schema=ExtractedFlowList,
+        max_tokens=MAX_TOKENS,
+    )
+    # Read after the call: a fallback provider reports the model that served the last call.
+    return extracted, llm.model
 
 
 def save(s3, bucket: str, saved: SavedExtractedFlowList) -> str:

@@ -90,14 +90,10 @@ def iom_dtm_flash_alerts_displacement_flows_extracted(context: dg.AssetExecution
     versions = set()
     quarantined: list[str] = []
     for alert in [a for a in alerts if a.external_id not in valid_ids]:
-        extracted = llm.complete_structured(
-            system=extracted_flow_store.SYSTEM, user=f"{alert.title}\n\n{alert.text}", schema=ExtractedFlowList,
-            max_tokens=4096,
-        )
-        # The model is read after the call: a fallback provider may have answered with another one.
+        extracted, model = extracted_flow_store.ask(llm, title=alert.title, text=alert.text)
         saved = SavedExtractedFlowList(
             external_id=alert.external_id, signal_id=alert.signal_id, published_at=alert.published_at,
-            model=llm.model, country_name_raw=alert.country_name_raw, flows=extracted.flows,
+            model=model, country_name_raw=alert.country_name_raw, flows=extracted.flows,
         )
         try:
             check_extracted_flows(alert, extracted)

@@ -46,6 +46,17 @@ class _FakeS3:
         return _P()
 
 
+class _FakeLLM:
+    def __init__(self, answer: ExtractedFlowList, model: str = "m", answered_by: str | None = None):
+        self.answer, self.model, self.answered_by = answer, model, answered_by or model
+        self.requests: list[dict] = []
+
+    def complete_structured(self, *, system: str, user: str, schema: type, max_tokens: int) -> ExtractedFlowList:
+        self.requests.append({"system": system, "user": user, "schema": schema, "max_tokens": max_tokens})
+        self.model = self.answered_by
+        return self.answer
+
+
 def _silver(ext: str, day: str, title: str) -> dict:
     return {
         "externalId": ext, "id": f"sig-{ext}", "publishedAt": f"{day}T00:00:00Z",
@@ -155,11 +166,28 @@ def test_extracted_asset_skips_a_flash_alert_with_a_valid_answer_under_the_prima
     assert _extract_al_fasher_14(s3, "m") == 0
 
 
-def test_extracted_asset_asks_again_for_every_flash_alert_when_the_prompt_changes():
+@pytest.mark.parametrize(("constant", "value"), [
+    ("SYSTEM_PROMPT", "another prompt"), ("USER_PROMPT", "{text}\n\n{title}"), ("MAX_TOKENS", 8192),
+])
+def test_extracted_asset_asks_again_for_every_flash_alert_when_the_request_changes(constant, value):
     s3 = _al_fasher_14_s3()
     _extract_al_fasher_14(s3, "m")
-    with patch.object(extracted_flow_store, "SYSTEM", "another prompt"):
+    with patch.object(extracted_flow_store, constant, value):
         assert _extract_al_fasher_14(s3, "m") == 1
+
+
+def test_ask_sends_the_system_prompt_the_flash_alert_the_schema_and_the_token_cap():
+    llm = _FakeLLM(_flows())
+    extracted_flow_store.ask(llm, title="Kadugli (Update 3)", text="1,200 people fled.")
+    assert llm.requests == [{
+        "system": extracted_flow_store.SYSTEM_PROMPT, "user": "Kadugli (Update 3)\n\n1,200 people fled.",
+        "schema": ExtractedFlowList, "max_tokens": 4096,
+    }]
+
+
+def test_ask_returns_the_answer_and_the_model_that_answered_it():
+    llm = _FakeLLM(_flows(), model="primary", answered_by="fallback")
+    assert extracted_flow_store.ask(llm, title="T", text="x") == (_flows(), "fallback")
 
 
 def test_extracted_asset_asks_again_for_a_quarantined_flash_alert():
