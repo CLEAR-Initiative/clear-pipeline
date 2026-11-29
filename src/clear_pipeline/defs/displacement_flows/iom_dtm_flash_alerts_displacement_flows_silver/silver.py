@@ -23,13 +23,15 @@ from clear_pipeline.signals.config import settings
 def assign_flow_ids(external_id: str, rows: list[dict]) -> None:
     """Set each row's `flow_id` from its identity columns and turn its `parent` row into `parent_flow_id`;
     raise ValueError when two rows share a `flow_id`."""
-    def names(places: list[dict]) -> str:
-        return json.dumps(sorted({p["location_name_raw"] for p in places}), ensure_ascii=False)
-
     quotes_by_id: dict[str, list[str]] = {}
     for row in rows:
+        # Each side's place names, deduplicated and sorted, as JSON.
+        origins, destinations = (
+            json.dumps(sorted({p["location_name_raw"] for p in row[side]}), ensure_ascii=False)
+            for side in ("origin_locations", "destination_locations")
+        )
         row["flow_id"] = (
-            f"{external_id}|o={names(row['origin_locations'])}|d={names(row['destination_locations'])}"
+            f"{external_id}|o={origins}|d={destinations}"
             f"|u={row['unit_type']}|g={row['gender'] or ''}|a={row['age_group'] or ''}"
         )
         quotes_by_id.setdefault(row["flow_id"], []).append(row["relevant_text"])
@@ -42,10 +44,6 @@ def assign_flow_ids(external_id: str, rows: list[dict]) -> None:
     for row in rows:
         parent = row.pop("parent")
         row["parent_flow_id"] = parent["flow_id"] if parent else None
-
-
-def _places(names: list[str]) -> list[dict]:
-    return [{"location_name_raw": n} for n in names]
 
 
 def _date(stated: str | None, parent: dict | None, side: str) -> tuple[date | None, str | None]:
@@ -82,8 +80,9 @@ def convert_extracted_flows_to_silver_rows(extracted: SavedExtractedFlowList) ->
             "start_date_accuracy": start_accuracy,
             "end_date": end_date,
             "end_date_accuracy": end_accuracy,
-            "origin_locations": _places(origins),
-            "destination_locations": _places(f.destinations),
+            # One place struct per place name.
+            "origin_locations": [{"location_name_raw": n} for n in origins],
+            "destination_locations": [{"location_name_raw": n} for n in f.destinations],
             "parent": parent,
             "relevant_text": f.quote,
             "gender": f.gender,
