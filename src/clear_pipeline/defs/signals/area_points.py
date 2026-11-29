@@ -8,6 +8,12 @@ signal about it. Kept as a source point, it puts a pin where nothing happened.
 ``place_signal`` treats a point in this list as no point: the text decides,
 inside the state that holds the point, and the state is the fallback.
 
+A source may also say in words that its point is an area: Dataminr names
+each point ("South Kordofan, Sudan"), and moves its point for an area from
+time to time (South Kordofan, 28 Nov 2026: 11.25392, 30.87895, not the listed
+point). ``AREA_NAMES`` catches those by name. The same names in a post's text
+are no point either: "Kordofan" is three states, not a pin (dev, 28 Nov 2026).
+
 How the list was made (clear-grouping-lab day files, 20 Oct to 22 Nov 2026):
 count Dataminr signals per exact point, read the titles of each point used
 four or more times, and keep the points whose signals are about a state or
@@ -35,6 +41,41 @@ AREA_POINTS: dict[tuple[float, float], str] = {
 #: How close a source point must be to a listed point to count as it, in
 #: degrees (about 11 m). Dataminr repeats its points to four decimals.
 _TOLERANCE = 1e-4
+
+
+#: Country (ISO2) -> names that stand for a whole area: a state whose name
+#: is no town's, a region, or a river area. A state that shares its name with
+#: its capital (Khartoum, Kassala, Gedaref, Sennar) or a town (Abyei) is left
+#: out: Dataminr uses those names for the town. Spellings: Dataminr's
+#: ``estimatedEventLocation.name`` (20 Oct-29 Nov 2026) and CLEAR's states.
+AREA_NAMES: dict[str, frozenset[str]] = {
+    "sd": frozenset({
+        "Kordofan", "Darfur", "Bahr Al Arab",
+        "North Kordofan", "South Kordofan", "West Kordofan",
+        "North Darfur", "South Darfur", "East Darfur", "West Darfur", "Central Darfur",
+        "Blue Nile", "White Nile", "River Nile", "Red Sea", "Northern",
+        "Gezira", "Al Jazirah", "Al Gezira",
+        "كردفان", "دارفور", "شمال كردفان", "جنوب كردفان", "غرب كردفان",
+        "شمال دارفور", "جنوب دارفور", "شرق دارفور", "غرب دارفور", "وسط دارفور",
+        "النيل الأزرق", "النيل الابيض", "النيل الأبيض", "نهر النيل", "البحر الأحمر", "الجزيرة",
+    }),
+}
+
+
+def _name_key(name: str) -> str:
+    return " ".join(name.replace("-", " ").casefold().split())
+
+
+_AREA_KEYS = {cc: {_name_key(n) for n in names} for cc, names in AREA_NAMES.items()}
+
+
+def is_area_name(name: str | None, country_code: str | None) -> bool:
+    """Whether ``name`` stands for a whole area of the country, not a place.
+    A source's label "South Kordofan, Sudan" counts by its first part."""
+    if not name or not country_code:
+        return False
+    first = name.split(",")[0]
+    return _name_key(first) in _AREA_KEYS.get(country_code.lower(), set())
 
 
 def area_of_point(lat: float, lng: float) -> str | None:
