@@ -292,7 +292,9 @@ def plan_signal(signal_id: str, index: LocationIndex) -> dict:
 
     if flow:
         # The same rules as the drain: place_signal with the source point.
-        placed = placement.place_drained_signal(row, view.title, view.full_text or view.description, plan=True)
+        placed = placement.place_drained_signal(
+            row, view.title, view.full_text or view.description, source_name=view.location_name, plan=True,
+        )
     else:
         placed = connector.locate(view, plan=True)
     outcome, proposed = decide(entry["current"], placed, index, flow=flow)

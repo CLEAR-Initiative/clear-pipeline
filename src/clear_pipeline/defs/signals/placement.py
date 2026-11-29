@@ -28,7 +28,8 @@ from dataclasses import dataclass, field, replace
 
 import httpx
 
-from clear_pipeline.defs.signals.area_points import area_of_point
+from clear_pipeline.defs.signals.area_points import area_of_point, is_area_name
+from clear_pipeline.defs.signals.spelling import spellings_agree
 from clear_pipeline.providers import clear_api, geoparser, location
 from clear_pipeline.signals.config import placement_flow_countries
 from clear_pipeline.providers.location import (
@@ -107,6 +108,7 @@ def place_signal(
     country_code: str | None = None,
     source_point: tuple[float, float] | None = None,
     source_location_id: str | None = None,
+    source_name: str | None = None,
     plan: bool = False,
 ) -> Placement:
     """Where to place a signal, as a :class:`Placement`.
@@ -116,10 +118,16 @@ def place_signal(
     (the level-4 point ``createSignal`` made). A Placement that keeps the
     source's coordinates (``PlacedBy.SOURCE_KEPT``) returns that id.
 
+    ``source_name`` is the source's own label for its point (Dataminr's
+    "South Kordofan, Sudan"): a label that names a whole area makes the point
+    an area point, like a listed one.
+
     ``plan=True`` writes nothing: a point that would be created comes back as
     a ``planned_landmark``.
     """
-    if source_point is not None and country_code and area_of_point(*source_point):
+    if source_point is not None and country_code and (
+        area_of_point(*source_point) or is_area_name(source_name, country_code)
+    ):
         return _place_at_area_point(
             title, description, country, country_code=country_code,
             source_point=source_point, source_location_id=source_location_id, plan=plan,
@@ -158,7 +166,8 @@ def _place_at_area_point(
     text decides, as for a text-only signal. When the text gives no place, the
     signal goes to the state that holds the point, not to the point."""
     lat, lng = source_point
-    logger.info("[place] source point %s,%s is %s, not a place: reading the text", lat, lng, area_of_point(lat, lng))
+    logger.info("[place] source point %s,%s is %s, not a place: reading the text",
+                lat, lng, area_of_point(lat, lng) or "a whole area by its name")
     state_id = None
     try:
         state_id = _state_at(lat, lng)
@@ -219,7 +228,7 @@ def flow_source_point(created: dict) -> tuple[float, float, str] | None:
 
 
 def place_drained_signal(
-    created: dict, title: str | None, text: str | None, *, plan: bool = False,
+    created: dict, title: str | None, text: str | None, *, source_name: str | None = None, plan: bool = False,
 ) -> Placement | None:
     """The Placement of a drained signal with source coordinates in a country
     of ``placement_flow_country_codes``, or None when the one flow does not
@@ -258,7 +267,8 @@ def place_drained_signal(
     if not country:
         return None
     return place_signal(title, text, country, country_code=country_code,
-                        source_point=(lat, lng), source_location_id=location_id, plan=plan)
+                        source_point=(lat, lng), source_location_id=location_id,
+                        source_name=source_name, plan=plan)
 
 
 def locate_from_text(
@@ -527,8 +537,22 @@ def _place_from_text(
         logger.info("[place] %r is not in the text: keeping the area", placed.resolved_name)
         placed = replace(placed, location_id=placed.area_id, placed_by=PlacedBy.AREA_CHOSEN,
                          planned_landmark=None, resolved_name=None)
+    if placed.placed_by is PlacedBy.POINT and is_area_name(placed.resolved_name, country_code):
+        # "#كردفان": a region is three states, not a place a point can stand for.
+        logger.info("[place] %r is a whole area, not a place: keeping the area", placed.resolved_name)
+        placed = replace(placed, location_id=placed.area_id, placed_by=PlacedBy.AREA_CHOSEN,
+                         planned_landmark=None, resolved_name=None)
+    arabic = None
+    if placed.placed_by in (PlacedBy.POINT, PlacedBy.ALIAS):
+        arabic = location.arabic_spelling(text, placed.resolved_name or "")
+    if placed.placed_by is PlacedBy.POINT and arabic and not spellings_agree(placed.resolved_name or "", arabic):
+        # The post's كيكل (a commander) came back as "Keilak", a real town
+        # whose name it is not. A place alias is a person's answer: kept.
+        logger.info("[place] %r is not a spelling of the post's %r: keeping the area", placed.resolved_name, arabic)
+        placed = replace(placed, location_id=placed.area_id, placed_by=PlacedBy.AREA_CHOSEN,
+                         planned_landmark=None, resolved_name=None)
     if placed.placed_by in (PlacedBy.POINT, PlacedBy.ALIAS) and only_a_landmark(
-        placed.resolved_name or "", location.arabic_spelling(text, placed.resolved_name or ""), text,
+        placed.resolved_name or "", arabic, text,
     ):
         # "A village 40 km from Nyala": the point would sit on the landmark (#1711).
         logger.info("[place] %r is only a landmark in the text: keeping the area", placed.resolved_name)
@@ -584,6 +608,12 @@ def _with_other_sites_from_text(
             miss = _miss(name, arabic, area, country_code, trace)
             if miss is not None and name.casefold() not in known_misses:
                 misses.append(miss)
+            continue
+        if not hit.location_id and (
+            is_area_name(name, country_code) or (arabic and not spellings_agree(name, arabic))
+        ):
+            # The same rules as for the location: a region, or a name the post
+            # does not spell, is no site. A place alias is a person's answer.
             continue
         raw = hit.raw if isinstance(hit.raw, dict) else {}
         if is_district_record(raw):
