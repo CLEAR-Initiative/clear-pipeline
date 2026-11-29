@@ -20,7 +20,7 @@ SYSTEM_PROMPT = (
     " <date>\", is not a flow. Return an empty list when it states none."
 )
 USER_PROMPT = "{title}\n\n{text}"
-MAX_TOKENS = 4096
+MAX_TOKENS = 8192
 
 
 class ExtractedFlow(BaseModel):
@@ -39,7 +39,9 @@ class ExtractedFlow(BaseModel):
         "Start of the period figure covers, as YYYY-MM-DD, YYYY-MM or YYYY: from quote, else from where the flash alert"
         " states the period of these same movements; null when it states none."))
     end: str | None = Field(None, description="End of that period, same format and sources as start; null when not stated.")
-    parent: int | None = Field(None, description="Position (1-based) of an earlier flow in this list that this figure is a part of; else null.")
+    parent: int | None = Field(None, description=(
+        "Position (1-based) of an earlier flow in this list that this figure is a part of, split out by origins,"
+        " destinations, gender or age_group; else null. List a part only when it has such a split."))
     gender: Literal["M", "F", "Both"] | None = Field(
         None, description="Who figure counts by sex as written: M (men/boys), F (women/girls), Both (stated as both); null when not stated.")
     age_group: Literal["<5", "5-17", "18-59", "60+"] | None = Field(

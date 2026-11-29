@@ -51,6 +51,16 @@ class ExtractedFlowError(ValueError):
     pass
 
 
+def keep_counted_flows(extracted: ExtractedFlowList) -> ExtractedFlowList:
+    """The flows with a figure or a percentage; a flow with both keeps only its figure."""
+    kept = {pos: f for pos, f in enumerate(extracted.flows, 1) if f.figure is not None or f.percentage is not None}
+    # Old position → new position, so parents still point at the same flow
+    new_pos = {old: new for new, old in enumerate(kept, 1)}
+    return ExtractedFlowList(flows=[
+        f.model_copy(update={"percentage": None if f.figure is not None else f.percentage, "parent": new_pos.get(f.parent)})
+        for f in kept.values()])
+
+
 def check_extracted_flows(alert: FlashAlert, extracted: ExtractedFlowList) -> None:
     """Raise `ExtractedFlowError` when a flow's quote, figure, parent or dates don't hold
     against the flash alert's text; the message is the quarantine reason."""
@@ -91,6 +101,7 @@ def iom_dtm_flash_alerts_displacement_flows_extracted(context: dg.AssetExecution
     quarantined: list[str] = []
     for alert in [a for a in alerts if a.external_id not in valid_ids]:
         extracted, model = extracted_flow_store.ask(llm, title=alert.title, text=alert.text)
+        extracted = keep_counted_flows(extracted)
         saved = SavedExtractedFlowList(
             external_id=alert.external_id, signal_id=alert.signal_id, published_at=alert.published_at,
             model=model, country_name_raw=alert.country_name_raw, title=alert.title, flows=extracted.flows,

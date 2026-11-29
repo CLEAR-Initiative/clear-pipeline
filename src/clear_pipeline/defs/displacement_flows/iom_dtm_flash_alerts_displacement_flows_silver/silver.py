@@ -82,10 +82,9 @@ def signal_series(title: str) -> str | None:
     return series.removeprefix("Al Fasher ")
 
 
-def assign_flow_ids(external_id: str, rows: list[dict]) -> None:
-    """Set each row's `flow_id` from its identity columns and turn its `parent` row into `parent_flow_id`;
-    raise ValueError when two rows share a `flow_id`."""
-    quotes_by_id: dict[str, list[str]] = {}
+def assign_flow_ids(external_id: str, rows: list[dict]) -> list[dict]:
+    """Set each row's `flow_id` and `parent_flow_id`; return the rows minus any child sharing its parent's
+    `flow_id` (e.g. "among them, X were already displaced"), and raise ValueError when two others share one."""
     for row in rows:
         # Each side's place names, deduplicated and sorted, as JSON.
         origins, destinations = (
@@ -96,6 +95,9 @@ def assign_flow_ids(external_id: str, rows: list[dict]) -> None:
             f"{external_id}|o={origins}|d={destinations}"
             f"|u={row['unit_type']}|g={row['gender'] or ''}|a={row['age_group'] or ''}"
         )
+    kept = [r for r in rows if not (r["parent"] and r["parent"]["flow_id"] == r["flow_id"])]
+    quotes_by_id: dict[str, list[str]] = {}
+    for row in kept:
         quotes_by_id.setdefault(row["flow_id"], []).append(row["relevant_text"])
     # Deliberately fails the run instead of quarantining at extraction: these assets run only by hand,
     # so a person sees the quotes and fixes the saved answer or the prompt.
@@ -103,9 +105,10 @@ def assign_flow_ids(external_id: str, rows: list[dict]) -> None:
         if len(quotes) > 1:
             listed = "\n".join(f'  - "{q}"' for q in quotes)
             raise ValueError(f'{external_id}: {len(quotes)} rows share flow_id "{flow_id}"\n{listed}')
-    for row in rows:
+    for row in kept:
         parent = row.pop("parent")
         row["parent_flow_id"] = parent["flow_id"] if parent else None
+    return kept
 
 
 def _date(stated: str | None, parent: dict | None, side: str) -> tuple[date | None, str | None]:
@@ -120,7 +123,7 @@ def _date(stated: str | None, parent: dict | None, side: str) -> tuple[date | No
 
 
 def convert_extracted_flows_to_silver_rows(extracted: SavedExtractedFlowList) -> list[dict]:
-    """One row per extracted flow; a child takes its parent's origins and any date it doesn't state
+    """One row per extracted flow kept by `assign_flow_ids`; a child takes its parent's origins and any date it doesn't state
     more precisely, and a percentage becomes a figure of its parent when the parent has one in the same unit."""
     rows: list[dict] = []
     origins_by_row: list[list[str]] = []
@@ -165,8 +168,7 @@ def convert_extracted_flows_to_silver_rows(extracted: SavedExtractedFlowList) ->
             # Both sexes with no age band is everyone, so it adds up with other totals.
             "aggregation_level": "disaggregated" if f.gender in ("M", "F") or f.age_group else "total",
         })
-    assign_flow_ids(extracted.external_id, rows)
-    return rows
+    return assign_flow_ids(extracted.external_id, rows)
 
 
 def stamp_rows(table: Table, rows: list[dict]) -> list[dict]:
@@ -191,8 +193,14 @@ def stamp_rows(table: Table, rows: list[dict]) -> list[dict]:
 def iom_dtm_flash_alerts_displacement_flows_silver() -> dg.MaterializeResult:
     """Displacement flows of every saved IOM DTM flash alert answer, rebuilt in full; no LLM call."""
     primary = get_llm_environment_variable("extraction", "MODEL", required=True)
-    rows = [
-        {
+    rows: list[dict] = []
+    parts_dropped: dict[str, int] = {}
+    for saved, version, is_latest in extracted_flow_store.read_all(lake.s3_client(), settings.s3_bucket, primary):
+        converted = convert_extracted_flows_to_silver_rows(saved)
+        # Only the current version's answers tell whether today's prompt still yields such parts.
+        if is_latest and len(converted) < len(saved.flows):
+            parts_dropped[saved.signal_id] = len(saved.flows) - len(converted)
+        rows += [{
             **row,
             "is_latest": is_latest,
             "signal_id": saved.signal_id,
@@ -207,10 +215,7 @@ def iom_dtm_flash_alerts_displacement_flows_silver() -> dg.MaterializeResult:
             "displacement_scope": "internal",
             "report_id": None,
             "household_size": None,
-        }
-        for saved, version, is_latest in extracted_flow_store.read_all(lake.s3_client(), settings.s3_bucket, primary)
-        for row in convert_extracted_flows_to_silver_rows(saved)
-    ]
+        } for row in converted]
     table = ensure_table("silver", "iom_dtm_flash_alerts_displacement_flows", SCHEMA)
     overwrite(table, stamp_rows(table, rows))
-    return dg.MaterializeResult(metadata={"rows": len(rows)})
+    return dg.MaterializeResult(metadata={"rows": len(rows), "parts_dropped": dg.MetadataValue.json(parts_dropped)})

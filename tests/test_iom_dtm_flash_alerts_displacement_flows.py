@@ -16,6 +16,7 @@ from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_fl
 )
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver._extract import FlashAlert, ExtractedFlowError, check_extracted_flows
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.extracted_flow_store import (
+    ExtractedFlow,
     ExtractedFlowList,
     SavedExtractedFlowList,
 )
@@ -167,7 +168,7 @@ def test_extracted_asset_skips_a_flash_alert_with_a_valid_answer_under_the_prima
 
 
 @pytest.mark.parametrize(("constant", "value"), [
-    ("SYSTEM_PROMPT", "another prompt"), ("USER_PROMPT", "{text}\n\n{title}"), ("MAX_TOKENS", 8192),
+    ("SYSTEM_PROMPT", "another prompt"), ("USER_PROMPT", "{text}\n\n{title}"), ("MAX_TOKENS", 1024),
 ])
 def test_extracted_asset_asks_again_for_every_flash_alert_when_the_request_changes(constant, value):
     s3 = _al_fasher_14_s3()
@@ -181,7 +182,7 @@ def test_ask_sends_the_system_prompt_the_flash_alert_the_schema_and_the_token_ca
     extracted_flow_store.ask(llm, title="Kadugli (Update 3)", text="1,200 people fled.")
     assert llm.requests == [{
         "system": extracted_flow_store.SYSTEM_PROMPT, "user": "Kadugli (Update 3)\n\n1,200 people fled.",
-        "schema": ExtractedFlowList, "max_tokens": 4096,
+        "schema": ExtractedFlowList, "max_tokens": 8192,
     }]
 
 
@@ -290,8 +291,25 @@ def test_check_extracted_flows_rejects_percentage_flow(override, reason):
         check_extracted_flows(_AL_FASHER_14, _flows({}, {}, override))
 
 
+def test_keep_counted_flows_keeps_only_the_figure_of_a_flow_with_both():
+    flow = _extract.keep_counted_flows(_flows({}, {}, {}, {"percentage": 66})).flows[3]
+    assert (flow.figure, flow.percentage) == (66169, None)
+
+
+def test_keep_counted_flows_drops_a_flow_with_neither_and_renumbers_later_parents():
+    flows = _extract.keep_counted_flows(_flows({}, {"figure": None})).flows
+    assert [(f.figure, f.percentage, f.parent) for f in flows] == [
+        (138194, None, None), (None, 66, 1), (66169, None, 2), (11491, None, 2)]
+
+
 def _silver_rows(tmp_path, external_id: str, extracted: ExtractedFlowList, primary: str = "m") -> list[dict]:
     """Materialize the silver asset over one answer saved by model "m" and return the table's rows."""
+    return _silver_run(tmp_path, external_id, extracted, primary)[1]
+
+
+def _silver_run(
+    tmp_path, external_id: str, extracted: ExtractedFlowList, primary: str = "m",
+) -> tuple[dg.ExecuteInProcessResult, list[dict]]:
     s3 = _FakeS3({})
     extracted_flow_store.save(s3, "b", SavedExtractedFlowList(
         external_id=external_id, signal_id=signal_id(external_id), published_at="2026-04-30T00:00:00Z", model="m",
@@ -305,8 +323,22 @@ def _silver_rows(tmp_path, external_id: str, extracted: ExtractedFlowList, prima
         patch.dict(os.environ, {"LLM_EXTRACTION_MODEL": primary}),
     ):
         os.environ.pop("LLM_EXTRACTION_API_KEY", None)
-        assert dg.materialize([silver.iom_dtm_flash_alerts_displacement_flows_silver]).success
-        return catalog().load_table("silver.iom_dtm_flash_alerts_displacement_flows").scan().to_arrow().to_pylist()
+        result = dg.materialize([silver.iom_dtm_flash_alerts_displacement_flows_silver])
+        assert result.success
+        return result, catalog().load_table("silver.iom_dtm_flash_alerts_displacement_flows").scan().to_arrow().to_pylist()
+
+
+def test_silver_reports_the_parts_it_drops_by_signal_id(tmp_path):
+    extracted = ExtractedFlowList(flows=[
+        ExtractedFlow(quote="343,473 displaced from Aj Jazirah state", figure=343473, unit="people",
+                      origins=["Aj Jazirah state"]),
+        ExtractedFlow(quote="an estimated 15,129 IDPs were already displaced", figure=15129, unit="people", parent=1),
+    ])
+
+    result, _ = _silver_run(tmp_path, "iom_dtm_flash_alert:45376", extracted)
+
+    [materialization] = result.asset_materializations_for_node("iom_dtm_flash_alerts_displacement_flows_silver")
+    assert materialization.metadata["parts_dropped"].value == {"dd94782d-a69e-5ab1-97ac-1d96a5064035": 1}
 
 
 def test_silver_rows_are_latest_only_under_the_primary_model(tmp_path):
@@ -410,6 +442,15 @@ def test_assign_flow_ids_raises_with_both_quotes_when_two_rows_share_an_id():
     with pytest.raises(ValueError, match="a:1: 2 rows share flow_id") as e:
         silver.assign_flow_ids("a:1", rows)
     assert '"5,000 fled A and B"' in str(e.value) and '"up from 3,000 who fled B and A"' in str(e.value)
+
+
+def test_assign_flow_ids_drops_a_child_that_shares_its_parent_id():
+    total = _row("343,473 displaced from Aj Jazirah state", ["Aj Jazirah"])
+    already = _row("among them 15,129 were already displaced (secondary displacement)", ["Aj Jazirah"], total)
+
+    kept = silver.assign_flow_ids("iom_dtm_flash_alert:45376", [total, already])
+
+    assert [r["relevant_text"] for r in kept] == ["343,473 displaced from Aj Jazirah state"]
 
 
 def test_silver_rows_carry_the_flash_alert_country_and_their_places_only_names(tmp_path):
