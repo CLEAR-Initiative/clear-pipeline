@@ -2410,16 +2410,16 @@ TENDALTI_POST = "اشتباكات في قرية أم صفيفة بمحلية ت�
 
 
 @contextmanager
-def _district_named(*, arabic="تندلتي", match="geonames", lookup_error=None):
+def _district_named(*, arabic="تندلتي", match="geonames", lookup_error=None, point=(13.1, 32.0)):
     """The post's Arabic spelling of the district, and what the gazetteer
     holds for it inside the district: a GeoNames match, a place alias (the id
-    of the location it points at), or nothing."""
+    of the location it points at, with its ``point``), or nothing."""
     def exact(name, country_code, *, arabic_name=None, within_location_id, **_):
         if lookup_error:
             raise lookup_error
         if match is None or arabic_name != arabic:
             return None
-        hit = _hit(13.1, 32.0)
+        hit = _hit(*point)
         hit.location_id = None if match == "geonames" else match
         return hit
 
@@ -2453,7 +2453,17 @@ def test_a_district_the_post_names_through_a_place_alias_is_kept():
     assert _locate_named(match="sd-wn-tendalti")[0] == "sd-wn-tendalti"
     # An alias is returned whatever area was asked about: one that points at
     # another location says nothing about this district.
-    assert _locate_named(match="sd-nk-sheikan")[0] == "sd-wn"
+    assert _locate_named(match="sd-nk-sheikan", point=(13.2, 30.2))[0] == "sd-wn"
+
+
+def test_a_district_the_post_names_through_its_towns_alias_is_kept():
+    # The #1709 seed gave the town of a district an alias with the district's
+    # Arabic name (Um Dukhun, Yassin): "محلية أم دخن" then finds the town.
+    # A town inside the district still says the post names the district.
+    with patch.dict(SHAPES, {"sd-wn-tendalti": TENDALTI_SHAPE}):
+        assert _locate_named(match="l4-tendalti-town", point=(13.1, 32.0))[0] == "sd-wn-tendalti"
+        # The same alias with its point outside the district says nothing.
+        assert _locate_named(match="l4-tendalti-town", point=(14.5, 32.0))[0] == "sd-wn"
 
 
 @pytest.mark.parametrize("named", [
