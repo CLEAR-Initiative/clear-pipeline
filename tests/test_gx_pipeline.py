@@ -1220,7 +1220,7 @@ def test_document_envelope_reaches_context_as_carried_chunks(tmp_path):
     )
     assert len(kb_upserts) == 1                     # two segments, one report upsert
     (up,) = kb_upserts
-    assert up["report_id"] == "fakesrc:rep1"        # #s<i> stripped to report level
+    assert up["report_id"] == "rep1"                # #s<i> + source prefix stripped → bare native id
     texts = [c["chunkText"] for c in up["chunks"]]
     assert texts == ["CARRIED chunk rep1 s0", "CARRIED chunk rep1 s1"]
     assert "PLACEHOLDER LEAD" not in " ".join(texts)  # the lead was NOT embedded
@@ -1251,5 +1251,5 @@ def test_real_router_honors_carried_routes_per_segment(tmp_path):
     assert [c["externalId"] for c in created] == ["fakesrc:rep1#s0"]  # occurrence-only
     assert len(kb_upserts) == 1
     (up,) = kb_upserts
-    assert up["report_id"] == "fakesrc:rep1"
+    assert up["report_id"] == "rep1"
     assert [c["chunkText"] for c in up["chunks"]] == ["CARRIED chunk rep1 s1"]  # analysis-only

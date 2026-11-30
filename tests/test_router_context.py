@@ -294,7 +294,7 @@ def test_document_segment_uses_its_carried_chunks_not_a_reparse():
                                         embedder=_FakeEmbedder(), log=_LOG)
     assert summary == {"records_ingested": 1, "chunks_inserted": 2, "skipped": 0, "failed": 0, "figures_captured": 0}
     (kw,) = calls
-    assert kw["report_id"] == "reliefweb:rw-1"
+    assert kw["report_id"] == "rw-1"
     # The carried chunks are used verbatim — NOT re-chunked from title+lead.
     assert [c["chunkText"] for c in kw["chunks"]] == ["para a", "para b"]
     assert [(c["pageStart"], c["pageEnd"]) for c in kw["chunks"]] == [(1, 1), (2, 2)]
@@ -310,25 +310,28 @@ def test_a_reports_segments_are_upserted_together_with_contiguous_indices():
     # One report → ONE upsert (not one-per-segment, which would overwrite).
     assert len(calls) == 1
     kw = calls[0]
-    assert kw["report_id"] == "reliefweb:rw-1"
+    assert kw["report_id"] == "rw-1"
     assert [c["chunkText"] for c in kw["chunks"]] == ["a", "b", "c"]
     assert [c["chunkIndex"] for c in kw["chunks"]] == [0, 1, 2]  # renumbered across segments
     assert [c["pageStart"] for c in kw["chunks"]] == [1, 2, 3]
     assert summary == {"records_ingested": 2, "chunks_inserted": 3, "skipped": 0, "failed": 0, "figures_captured": 0}
 
 
-def test_absorber_shape_record_gets_the_same_source_qualified_key():
-    # A record STRAIGHT from the absorber / from_segment carries the BARE report id
-    # (no `reliefweb:` prefix, no `#s` suffix), yet it must key the same report-level
-    # KB id as the factory-prefixed shape — not a bare `rw-5` (Greptile P2).
-    patcher, calls = _capture_upsert()
-    bare = IntakeRecord(
-        external_id="rw-5", source="reliefweb", published_at="2026-11-01", title="t",
-        lead="x", chunks=[_chunk(0, "x", 1, 1)], segment_index=0, occurrence=True, analysis=False,
-    )
-    with patcher:
-        ingest_intake_records([bare], embedder=_FakeEmbedder(), log=_LOG)
-    assert calls[0]["report_id"] == "reliefweb:rw-5"
+def test_both_segment_shapes_key_the_bare_native_report_id():
+    # Both the factory shape (external_id `reliefweb:rw-5#s0`) and the absorber /
+    # from_segment shape (bare `rw-5`) must key the SAME report-level KB id — the
+    # bare native id `rw-5`, which matches the weekly path's existing rows so the
+    # routed upsert REPLACES them (C-1661 cutover; reverses #268's source-qualified
+    # key now that we align to the weekly path).
+    for ext_id in ("rw-5", "reliefweb:rw-5#s0"):
+        patcher, calls = _capture_upsert()
+        rec = IntakeRecord(
+            external_id=ext_id, source="reliefweb", published_at="2026-11-01", title="t",
+            lead="x", chunks=[_chunk(0, "x", 1, 1)], segment_index=0, occurrence=True, analysis=False,
+        )
+        with patcher:
+            ingest_intake_records([rec], embedder=_FakeEmbedder(), log=_LOG)
+        assert calls[0]["report_id"] == "rw-5"
 
 
 def test_signals_and_document_reports_upsert_separately():
@@ -339,7 +342,7 @@ def test_signals_and_document_reports_upsert_separately():
     with patcher:
         ingest_intake_records([signal, seg0, seg1], embedder=_FakeEmbedder(), log=_LOG)
     report_ids = sorted(c["report_id"] for c in calls)
-    assert report_ids == ["reliefweb:rw-9", "sudan_witness:e1"]  # two reports, two upserts
+    assert report_ids == ["rw-9", "sudan_witness:e1"]  # reliefweb bare id, signal source-qualified
 
 
 # ── figure capture (back-half) wiring ─────────────────────────────────────────
@@ -384,7 +387,7 @@ def test_figures_captured_per_report_when_gate_on(monkeypatch):
     # One capture call for the report, images collected across both segments.
     assert len(seen) == 1
     report_id, hashes, deps = seen[0]
-    assert report_id == "reliefweb:rw-1" and hashes == ["h0", "h1"] and deps == "DEPS"
+    assert report_id == "rw-1" and hashes == ["h0", "h1"] and deps == "DEPS"
     assert summary["figures_captured"] == 2
 
 
