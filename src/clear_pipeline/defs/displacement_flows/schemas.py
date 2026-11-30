@@ -1,9 +1,18 @@
 """Iceberg schemas of the displacement flows tables."""
 
+from enum import StrEnum
+
 from pyiceberg.schema import Schema
 from pyiceberg.types import (
     BooleanType, DateType, DoubleType, ListType, LongType, NestedField, StringType, StructType, TimestamptzType,
 )
+
+
+class LocationList(StrEnum):
+    """The two place-list columns of a flow row."""
+    ORIGIN = "origin_locations"
+    DESTINATION = "destination_locations"
+
 
 SCHEMA = Schema(
     NestedField(1, "flow_id", StringType(), required=False),
@@ -16,10 +25,10 @@ SCHEMA = Schema(
     NestedField(8, "end_date", DateType(), required=False),
     NestedField(9, "end_date_accuracy", StringType(), required=False),
     # Each holds the places as written, e.g. [{"location_name_raw": "El Fasher"}, {"location_name_raw": "Tawila"}].
-    NestedField(10, "origin_locations", ListType(11, StructType(
+    NestedField(10, LocationList.ORIGIN, ListType(11, StructType(
         NestedField(12, "location_name_raw", StringType(), required=False),
     ), element_required=False), required=False),
-    NestedField(13, "destination_locations", ListType(14, StructType(
+    NestedField(13, LocationList.DESTINATION, ListType(14, StructType(
         NestedField(15, "location_name_raw", StringType(), required=False),
     ), element_required=False), required=False),
     NestedField(16, "uses_latest_extractor", BooleanType(), required=False),
@@ -52,7 +61,7 @@ SCHEMA = Schema(
     NestedField(43, "signal_series", StringType(), required=False),
 )
 FLOWS_PUSH_SCHEMA = Schema(
-    *(f for f in SCHEMA.fields if f.name not in ("origin_locations", "destination_locations")),
+    *(f for f in SCHEMA.fields if f.name not in set(LocationList)),
 )
 FLOW_LOCATIONS_PUSH_SCHEMA = Schema(
     NestedField(1, "flow_id", StringType(), required=False),

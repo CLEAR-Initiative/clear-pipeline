@@ -2,7 +2,7 @@
 
 import dagster as dg
 
-from clear_pipeline.defs.displacement_flows.schemas import FLOWS_PUSH_SCHEMA
+from clear_pipeline.defs.displacement_flows.schemas import FLOWS_PUSH_SCHEMA, LocationList
 from clear_pipeline.defs.iceberg_catalog import catalog, ensure_table, overwrite
 
 
@@ -11,7 +11,7 @@ def displacement_flows_push() -> dg.MaterializeResult:
     """Gold without its place lists; the places are in push.displacement_flow_locations."""
     flows = (
         catalog().load_table("gold.displacement_flows").to_polars()
-        .drop("origin_locations", "destination_locations")
+        .drop(*LocationList)
         .collect()
     )
     overwrite(ensure_table("push", "displacement_flows", FLOWS_PUSH_SCHEMA), flows.to_dicts())

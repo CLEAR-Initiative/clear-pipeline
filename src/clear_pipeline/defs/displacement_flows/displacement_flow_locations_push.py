@@ -2,7 +2,7 @@
 
 import dagster as dg
 
-from clear_pipeline.defs.displacement_flows.schemas import FLOW_LOCATIONS_PUSH_SCHEMA
+from clear_pipeline.defs.displacement_flows.schemas import FLOW_LOCATIONS_PUSH_SCHEMA, LocationList
 from clear_pipeline.defs.iceberg_catalog import catalog, ensure_table, overwrite
 
 
@@ -12,7 +12,7 @@ def displacement_flow_locations_push() -> dg.MaterializeResult:
     a flow is one figure with any number of origins and destinations."""
     locations = (
         catalog().load_table("gold.displacement_flows").to_polars()
-        .select("flow_id", origin="origin_locations", destination="destination_locations")
+        .select("flow_id", **{m.name.lower(): m for m in LocationList})
         .unpivot(index="flow_id", variable_name="role", value_name="place")
         .explode("place").unnest("place").drop_nulls("location_name_raw").unique()
         .collect()

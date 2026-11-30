@@ -7,7 +7,7 @@ import dagster as dg
 from pyiceberg.table import Table
 
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import extracted_flow_store
-from clear_pipeline.defs.displacement_flows.schemas import SCHEMA
+from clear_pipeline.defs.displacement_flows.schemas import SCHEMA, LocationList
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.extracted_flow_store import (
     SavedExtractedFlowList,
     stated_range,
@@ -39,7 +39,7 @@ def assign_flow_ids(external_id: str, rows: list[dict]) -> list[dict]:
         # Each side's place names, deduplicated and sorted, as JSON.
         origins, destinations = (
             json.dumps(sorted({p["location_name_raw"] for p in row[side]}), ensure_ascii=False)
-            for side in ("origin_locations", "destination_locations")
+            for side in LocationList
         )
         row["flow_id"] = (
             f"{external_id}|o={origins}|d={destinations}"
@@ -109,8 +109,8 @@ def convert_extracted_flows_to_silver_rows(extracted: SavedExtractedFlowList) ->
             "end_date": end_date,
             "end_date_accuracy": end_accuracy,
             # One place struct per place name.
-            "origin_locations": [{"location_name_raw": n} for n in origins],
-            "destination_locations": [{"location_name_raw": n} for n in f.destinations],
+            LocationList.ORIGIN: [{"location_name_raw": n} for n in origins],
+            LocationList.DESTINATION: [{"location_name_raw": n} for n in f.destinations],
             "parent": parent,
             "relevant_text": f.quote,
             "gender": f.gender,
