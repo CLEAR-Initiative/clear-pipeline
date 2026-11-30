@@ -37,6 +37,7 @@ def test_registered_sources_conform_to_protocol():
     sources = {s.source: s for s in GX_SOURCES}
     assert sources.keys() == {
         "dataminr", "acled", "darfur24", "idmc", "sudan_witness", "iom_dtm_flash_alerts", "inso",
+        "reliefweb",
     }
     assert all(isinstance(s, GXSource) for s in sources.values())
 
@@ -51,6 +52,9 @@ def test_only_gx_only_jobs_are_polled():
     assert {src: len(v) for src, v in sensors.items()} == {
         "dataminr": 0, "acled": 0, "darfur24": 0, "idmc": 1, "sudan_witness": 1,
         "iom_dtm_flash_alerts": 1, "inso": 1,
+        # reliefweb sets no poll_interval_minutes → no poll sensor → nothing
+        # auto-runs on deploy; the dev-run validation materializes it by hand.
+        "reliefweb": 0,
     }
     for src in ("idmc", "sudan_witness", "iom_dtm_flash_alerts", "inso"):
         (sensor,) = sensors[src]
@@ -1104,3 +1108,110 @@ def test_geo_check_does_not_warn_for_a_source_that_never_resolves_districts():
     result = _geo_check(NonGeoparsingFakeSource())(_geo_df(None, None, None))
     assert result.passed
     assert result.metadata["skipped"].value == "source does not resolve districts"
+
+
+# ── document source: envelope survival through the factory (C-1661) ───────────
+class DocFakeSource(FakeSource):
+    """A *document* source: one report fans out into two pre-routed segments, each
+    carrying its own chunks in an ``_envelope`` inside its silver signalInput. No
+    ``extract`` hook, so the factory calls the 2-arg ``to_silver_inputs`` directly
+    (the extraction-key machinery is a separate concern). Reuses ``source =
+    'fakesrc'`` so the existing ROUTER_SOURCES patch + asset keys apply."""
+
+    def __init__(self):
+        super().__init__()
+        self._records = [{"id": "rep1", "ts": "2026-09-01T00:00:00Z", "title": "Report One"}]
+
+    def _segment(self, source_id, rid, i):
+        return {
+            "sourceId": source_id,
+            "externalId": f"fakesrc:{rid}#s{i}",
+            "title": f"{rid} seg {i}",
+            # A lead that must NOT be used: a document segment embeds its CARRIED
+            # chunks, not a re-chunk of title+lead. The assertion keys off this.
+            "description": "PLACEHOLDER LEAD — should never be embedded",
+            "severity": 3,
+            "casualties": 1,
+            "publishedAt": "2026-09-01T00:00:00Z",
+            "geoparsedData": {"display_name": "Testville, Test State, Testland"},
+            "_envelope": {
+                "chunks": [{"chunk_index": 0, "page_start": i + 1, "page_end": i + 1,
+                            "text": f"CARRIED chunk {rid} s{i}"}],
+                "images": [],
+                "occurrence": True, "analysis": True, "segment_index": i,
+            },
+        }
+
+    def to_silver_inputs(self, record, source_id):
+        rid = record["id"]
+        return [self._segment(source_id, rid, 0), self._segment(source_id, rid, 1)]
+
+
+def _run_doc_with_context(tmp_path, route_fn, *, context_active, gate_active=False):
+    """Like `_run_with_context` but for DocFakeSource (the fan-out document source)."""
+    fake_s3 = FakeS3()
+    created, kb_upserts = [], []
+
+    def fake_create_signal(input_data):
+        row = {**input_data, "id": f"sig-{len(created)}",
+               "generalLocation": {"id": "loc-1", "level": 2, "ancestorIds": []}}
+        created.append(row)
+        return row
+
+    def fake_upsert(**kwargs):
+        kb_upserts.append(kwargs)
+        return {"reportId": kwargs["report_id"], "chunksDeleted": 0,
+                "chunksInserted": len(kwargs["chunks"])}
+
+    with patch("clear_pipeline.defs.gx_pipeline.factory.ROUTER_SOURCES", frozenset({"fakesrc"})):
+        defs_list = build_gx_source_assets(DocFakeSource())
+    assets = [d for d in defs_list if isinstance(d, dg.AssetsDefinition)]
+    checks = [d for d in defs_list if isinstance(d, dg.AssetChecksDefinition)]
+    with (
+        patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+        patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
+        patch("clear_pipeline.defs.gx_pipeline.factory.route", side_effect=route_fn),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_gate_active", gate_active),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_context_active", context_active),
+        patch("clear_pipeline.providers.embedding.make_embedding_provider", return_value=_FakeEmbedder()),
+        patch("clear_pipeline.providers.clear_api.upsert_knowledgebase_chunks", side_effect=fake_upsert),
+        patch("clear_pipeline.providers.nominatim.reverse", return_value=None),
+        patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
+    ):
+        mock_classify.return_value.relevance = 0.9
+        mock_classify.return_value.type_level_2 = "conflict"
+        mock_classify.return_value.disaster_types = ["cv"]
+        result = dg.materialize(assets + checks)
+    assert result.success
+    return created, kb_upserts
+
+
+def test_document_envelope_reaches_context_as_carried_chunks(tmp_path):
+    # The envelope rides a SEPARATE `envelope` column through silver → classify →
+    # route → context; `_context` restores it, so the KB embeds the CARRIED chunks
+    # (not a re-chunk of title+lead). Both segments share one report-level key.
+    created, kb_upserts = _run_doc_with_context(
+        tmp_path, lambda *a, **k: _BOTH, context_active=True,
+    )
+    assert len(kb_upserts) == 1                     # two segments, one report upsert
+    (up,) = kb_upserts
+    assert up["report_id"] == "fakesrc:rep1"        # #s<i> stripped to report level
+    texts = [c["chunkText"] for c in up["chunks"]]
+    assert texts == ["CARRIED chunk rep1 s0", "CARRIED chunk rep1 s1"]
+    assert "PLACEHOLDER LEAD" not in " ".join(texts)  # the lead was NOT embedded
+
+
+def test_document_envelope_never_leaks_into_pushed_signals(tmp_path):
+    # The envelope is OFF the clear-api/gold/push path: a `both` segment materializes
+    # a Signal whose signalInput carries no `_envelope` key.
+    created, _ = _run_doc_with_context(
+        tmp_path, lambda *a, **k: _BOTH, context_active=True, gate_active=True,
+    )
+    assert len(created) == 2                         # both segments → event branch
+    for sig in created:
+        assert "_envelope" not in sig
+        # also not hidden one level down (the input dict itself is the signal row)
+        assert not any(k == "_envelope" for k in sig)
