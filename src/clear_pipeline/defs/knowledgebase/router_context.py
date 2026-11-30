@@ -55,7 +55,11 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Callable, Protocol, TypeVar
 
-from clear_pipeline.defs.knowledgebase import document_datapoints, figure_capture
+from clear_pipeline.defs.knowledgebase import (
+    document_datapoints,
+    document_enrich,
+    figure_capture,
+)
 from clear_pipeline.defs.knowledgebase.chunks import (
     CHUNK_OVERLAP_TOKENS,
     CHUNK_TOKENS,
@@ -163,29 +167,48 @@ def _location_ids(rec: "IntakeRecord", log: "Logger") -> list[str]:
 
 def _chunk_input(rec: "IntakeRecord", chunk: dict, chunk_index: int, embedding: list[float],
                  embedder: _Embedder, location_ids: list[str]) -> dict:
-    """One ``upsertKnowledgebaseChunks`` chunk row, built from the intake record's
-    EXISTING fields (no LLM). ``chunk_index`` is passed in (not read from the
-    chunk) because a document report's segments merge into one report-level upsert
-    and their per-segment indices are renumbered contiguously. ``contextPrefix`` is
-    empty and ``embeddedText`` == ``chunkText``: a routed signal has no document to
-    contextualize against (report enrichment is a later, gated step). Figure keys
-    are omitted (text row), matching the shape ``process_manual_document`` sends."""
+    """One ``upsertKnowledgebaseChunks`` chunk row. ``chunk_index`` is passed in
+    (not read from the chunk) because a document report's segments merge into one
+    report-level upsert and their per-segment indices are renumbered contiguously.
+
+    Two chunk shapes feed this. A **document** chunk that was enriched
+    (``document_enrich``) carries its ``context_prefix`` / ``embedded_text`` and an
+    ``enriched`` block (the extracted locations / time / event types / need
+    sectors) — the same treatment the weekly ``kb_enriched_chunks`` gave it. A
+    light **signal** chunk has none of that (no document to contextualize): its
+    ``contextPrefix`` is empty, ``embeddedText`` == ``chunkText``, and it falls back
+    to the record's existing fields. Figure keys are omitted (text row)."""
+    enriched = chunk.get("enriched")
+    if enriched is not None:
+        location_ids = list(enriched["location_ids"])
+        for cid in rec.country_ids or []:  # keep country anchors so country search still hits
+            if cid not in location_ids:
+                location_ids.append(cid)
+        location_pcodes = enriched["location_pcodes"]
+        time_start, time_end = enriched["time_range_start"], enriched["time_range_end"]
+        event_types = enriched["event_types"]
+        need_sectors = enriched["need_sectors"]
+    else:
+        location_pcodes = []
+        time_start, time_end = rec.start_date, rec.end_date
+        event_types = [rec.event_type] if rec.event_type else []
+        need_sectors = []
     return {
         "chunkIndex": chunk_index,
         "pageStart": chunk["page_start"],
         "pageEnd": chunk["page_end"],
         "chunkText": chunk["text"],
-        "contextPrefix": "",
-        "embeddedText": chunk["text"],
+        "contextPrefix": chunk.get("context_prefix", ""),
+        "embeddedText": chunk.get("embedded_text") or chunk["text"],
         "embeddingProvider": embedder.provider_name,
         "embeddingModel": embedder.model,
         "embedding": embedding,
         "locationIds": location_ids,
-        "locationPcodes": [],
-        "timeRangeStart": rec.start_date,
-        "timeRangeEnd": rec.end_date,
-        "eventTypes": [rec.event_type] if rec.event_type else [],
-        "needSectors": [],
+        "locationPcodes": location_pcodes,
+        "timeRangeStart": time_start,
+        "timeRangeEnd": time_end,
+        "eventTypes": event_types,
+        "needSectors": need_sectors,
     }
 
 
@@ -274,6 +297,22 @@ def ingest_intake_records(
         return {"records_ingested": 0, "chunks_inserted": 0, "skipped": skipped,
                 "failed": 0, "figures_captured": 0, "datapoints_extracted": 0}
 
+    # Enrich a DOCUMENT report's chunks (context prefix + extracted params), reusing
+    # the weekly enrich functions over the carried chunks — so the context branch
+    # embeds the contextualized ``embedded_text`` and tags the same params the
+    # weekly ``kb_enriched_chunks`` did. Build the (context/extraction) deps ONCE
+    # and only when the batch has a document; a routed-signal-only batch keeps the
+    # light title+lead chunks untouched.
+    has_documents = any(r.doc_text for r, _, _ in prepared)
+    enrich_deps = document_enrich.build_enrich_deps(log) if has_documents else None
+    if enrich_deps is not None:
+        prepared = [
+            (rec, rid, document_enrich.enrich_chunks(rec.doc_text, chunks, report_id=rid,
+                                                     deps=enrich_deps, log=log))
+            if rec.doc_text else (rec, rid, chunks)
+            for rec, rid, chunks in prepared
+        ]
+
     # Group by report_id (first-seen order). A routed signal's external_id is
     # unique, so its group is a singleton and the flow is byte-identical to before;
     # a document's segments collect under one report_id.
@@ -285,9 +324,14 @@ def ingest_intake_records(
             order.append(report_id)
         groups[report_id].append((rec, chunks))
 
-    # Embed every chunk's text in order (groups → members → chunks), batched;
-    # the upsert loop consumes the embeddings in the same order.
-    flat_texts = [c["text"] for rid in order for _, chunks in groups[rid] for c in chunks]
+    # Embed every chunk in order (groups → members → chunks), batched; the upsert
+    # loop consumes the embeddings in the same order. A document chunk embeds its
+    # CONTEXTUALIZED ``embedded_text`` (context prefix + chunk) when enriched; a
+    # light (signal) chunk embeds its raw text.
+    flat_texts = [
+        c.get("embedded_text") or c["text"]
+        for rid in order for _, chunks in groups[rid] for c in chunks
+    ]
     embeddings: list[list[float]] = []
     for i in range(0, len(flat_texts), EMBED_BATCH_SIZE):
         batch = flat_texts[i : i + EMBED_BATCH_SIZE]
@@ -307,11 +351,9 @@ def ingest_intake_records(
     figure_deps = figure_capture.build_figure_deps(log) if figure_capture.figures_enabled() else None
 
     # Datapoint extraction (reused 6-domain weekly extractor) runs for DOCUMENT
-    # reports only — a report that carries ``doc_text``. Build the deps (the
-    # datapoints LLM provider) ONCE, and only when the batch actually has a
-    # document (a routed-signal-only batch, e.g. sudan_witness, never touches the
-    # datapoint stack). Aggregation stays the separate country-level rollup asset.
-    has_documents = any(r.doc_text for r, _, _ in prepared)
+    # reports only (``has_documents``, computed above). Build the deps (the
+    # datapoints LLM provider) ONCE; a routed-signal-only batch never touches the
+    # datapoint stack. Aggregation stays the separate country-level rollup asset.
     datapoint_deps = (
         document_datapoints.build_datapoint_deps(log)
         if has_documents and document_datapoints.datapoints_enabled()
