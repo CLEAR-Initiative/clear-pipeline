@@ -60,6 +60,8 @@ def serialize_segments(records: list[IntakeRecord]) -> list[dict]:
             "analysis": r.analysis,
             "chunks": [dict(c) for c in r.chunks],
             "images": [asdict(im) for im in r.images],
+            "doc_text": r.doc_text,
+            "country_iso3": r.country_iso3,
         }
         for r in records
     ]
@@ -87,6 +89,8 @@ def build_segment_signal_inputs(report_id: str, segments: list[dict], source_id:
                 "occurrence": seg["occurrence"],
                 "analysis": seg["analysis"],
                 "segment_index": seg["segment_index"],
+                "doc_text": seg.get("doc_text"),
+                "country_iso3": seg.get("country_iso3"),
             },
         }
         for seg in segments
