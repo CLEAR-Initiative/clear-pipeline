@@ -26,7 +26,7 @@ JOB_NAME = "source_scorecard"
 # The Pushgateway group. Not JOB_NAME: the run-metrics sensors push each run's
 # status under its job name, and a push replaces the group it names.
 PUSH_GROUP = "clear_source_scorecard"
-STATUSES = ("NEVER_SEEN", "NO_CADENCE_SET", "ON_SCHEDULE", "LATE")
+STATUSES = ("NEVER_SEEN", "NO_CADENCE_SET", "NOT_MEASURED", "ON_SCHEDULE", "LATE")
 
 
 def build_scorecard_registry(card: dict[str, Any], pushed_at: float | None = None):
