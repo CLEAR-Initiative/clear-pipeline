@@ -29,12 +29,29 @@ instead of retaining it) is deliberately left to a later slice; the per-source
 ``event_type`` / ``relevance`` / ``glide_code`` are populated by the
 ``classify`` stage, which still runs after silver in V0; they are ``None`` on a
 freshly absorbed record until classification folds onto the record (slice 3).
+
+**Document segments (C-1661 slice 3).** A document source (ReliefWeb, manual
+uploads) does not reduce to one item — a report fans out into **segments**
+(runs of chunks sharing one occurrence/analysis label; see
+``providers.document``). Each segment becomes one intake record via
+:meth:`IntakeRecord.from_segment`, which — unlike ``from_signal_input`` — builds
+the record *from* the parsed envelope rather than from a retained clear-api dict
+(the "invert ownership" this module defers for signal sources). Such a record
+**carries its envelope**: the segment's ``chunks`` and figure ``images``, so the
+context branch embeds them without re-parsing the PDF, and the event branch has
+the images too. It also classifies *at intake* (per chunk), so it carries its
+own ``occurrence`` / ``analysis`` route rather than leaving the gate cascade to
+decide — ``pre_routed`` is True. Building its ``signal_input`` for the event
+branch is slice 4 (the absorber), so ``to_signal_input`` is empty until then.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from clear_pipeline.providers.document import ImageRef, Segment
 
 
 @dataclass
@@ -81,6 +98,22 @@ class IntakeRecord:
     event_type: str | None = None      # clear-api `eventType` / type_level_2
     relevance: float | None = None     # 0-1 relevance gate
     glide_code: str | None = None      # PRIMARY disaster type
+
+    # ── document envelope (C-1661: present only on a document segment) ────
+    # A segment carries its parsed chunks + figure crops so the context branch
+    # embeds them with no re-parse and the event branch has the images too;
+    # ``segment_index`` is its position within the fanned-out document (the
+    # document's own id stays ``external_id``, so the KB dedup key is still
+    # ``<source>:<external_id>`` at document granularity).
+    chunks: list[dict] = field(default_factory=list)
+    images: list["ImageRef"] = field(default_factory=list)
+    segment_index: int | None = None
+
+    # A document segment classifies at intake (per chunk), so it carries its own
+    # route; gate-routed sources leave these None and the router decides. See
+    # ``pre_routed``.
+    occurrence: bool | None = None
+    analysis: bool | None = None
 
     # ── retained clear-api input (V0: the event branch's materialization) ─
     # Kept verbatim so `to_signal_input()` is byte-identical to pre-router
@@ -133,11 +166,64 @@ class IntakeRecord:
             signal_input=si,
         )
 
+    @classmethod
+    def from_segment(
+        cls,
+        segment: "Segment",
+        *,
+        source: str,
+        external_id: str,
+        segment_index: int,
+        published_at: str | None = None,
+        url: str | None = None,
+        title: str | None = None,
+        lead: str | None = None,
+        country_ids: list[str] | None = None,
+    ) -> "IntakeRecord":
+        """Build an intake record from one document :class:`~document.Segment`.
+
+        The record **owns** the segment's envelope — its ``chunks`` and figure
+        ``images`` travel on the record, so the context branch embeds them with
+        no re-parse and the event branch has the images too. The segment is
+        already labelled (per-chunk classifier), so its ``occurrence`` /
+        ``analysis`` route is carried here rather than re-derived by the gate
+        cascade (``pre_routed`` is True).
+
+        ``external_id`` is the **document's** id, shared by all its segments, so
+        the KB dedup key stays ``<source>:<external_id>`` at document
+        granularity; ``segment_index`` disambiguates the segments within.
+        ``lead`` defaults to the segment's text (its routable/readable summary);
+        the authoritative payload is ``chunks``. ``signal_input`` is left empty —
+        the event-branch materialization is slice 4."""
+        return cls(
+            external_id=external_id,
+            source=source,
+            published_at=published_at,
+            title=title,
+            lead=lead if lead is not None else segment.text,
+            url=url,
+            country_ids=country_ids or [],
+            chunks=list(segment.chunks),
+            images=list(segment.images),
+            segment_index=segment_index,
+            occurrence=segment.occurrence,
+            analysis=segment.analysis,
+        )
+
+    @property
+    def pre_routed(self) -> bool:
+        """True when the record carries its own route (a document segment
+        classified at intake), so the fork reads ``occurrence`` / ``analysis``
+        instead of running the gate cascade."""
+        return self.occurrence is not None or self.analysis is not None
+
     def to_signal_input(self) -> dict:
         """The clear-api ``CreateSignalInput`` the event branch materializes.
 
         V0: the retained source dict, unchanged — so the event path is
-        byte-for-byte identical to pre-router silver."""
+        byte-for-byte identical to pre-router silver. A document segment has no
+        retained dict (``signal_input`` is empty) — building one from the segment
+        is slice 4."""
         return self.signal_input
 
     @property
