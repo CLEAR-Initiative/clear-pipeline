@@ -212,6 +212,29 @@ def _chunk_input(rec: "IntakeRecord", chunk: dict, chunk_index: int, embedding: 
     }
 
 
+def _cap_report_chunks(
+    prepared: list[tuple["IntakeRecord", str, list[dict]]], limit: int, log: "Logger",
+) -> list[tuple["IntakeRecord", str, list[dict]]]:
+    """Truncate each report's chunks to ``limit`` ACROSS its segments (the weekly
+    ``KB_MAX_CHUNKS_PER_REPORT`` guard, applied report-level). The report's segments
+    appear as separate ``prepared`` entries sharing one report_id; keep the first
+    ``limit`` chunks in document order and drop the rest, so a huge report can't fan
+    out into unbounded enrich/embed calls. Signals (one chunk) never hit it."""
+    used: dict[str, int] = {}
+    out: list[tuple[IntakeRecord, str, list[dict]]] = []
+    for rec, rid, chunks in prepared:
+        remaining = limit - used.get(rid, 0)
+        capped = chunks[:remaining] if remaining < len(chunks) else chunks
+        if len(capped) < len(chunks):
+            log.warning(
+                "[context] report %s exceeds KB_MAX_CHUNKS_PER_REPORT (%d) — truncating",
+                rid, limit,
+            )
+        used[rid] = used.get(rid, 0) + len(capped)
+        out.append((rec, rid, capped))
+    return out
+
+
 _SEGMENT_SUFFIX = "#s"
 
 
@@ -304,6 +327,13 @@ def ingest_intake_records(
     # and only when the batch has a document; a routed-signal-only batch keeps the
     # light title+lead chunks untouched.
     has_documents = any(r.doc_text for r, _, _ in prepared)
+    if has_documents:
+        # Cap each report's chunks (across its segments) to KB_MAX_CHUNKS_PER_REPORT
+        # BEFORE enrich + embed — the same cost guard the weekly enrich applies, so a
+        # huge report (or a lowered ceiling) can't fan out into unbounded model calls.
+        from clear_pipeline.providers.guardrails import load_guardrails
+
+        prepared = _cap_report_chunks(prepared, load_guardrails().max_chunks_per_report, log)
     enrich_deps = document_enrich.build_enrich_deps(log) if has_documents else None
     if enrich_deps is not None:
         prepared = [

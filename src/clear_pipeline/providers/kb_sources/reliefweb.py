@@ -36,7 +36,12 @@ SOURCE = "reliefweb"
 # report level (``router_context._report_id``).
 ID_PREFIX = f"{SOURCE}:"
 # Bumped when the absorb/classify contract changes, so a rerun re-extracts.
-EXTRACTION_VERSION = "reliefweb-absorb-v1"
+# v2: the absorber now carries doc_text / country_iso3 / publisher on the envelope
+# (for the context branch's reused enrich + datapoint extraction). Bumping the
+# version busts `_extract`'s cache so a report extracted under v1 (no such fields)
+# is re-absorbed with them, instead of reusing the field-less blob and silently
+# skipping enrich/datapoints.
+EXTRACTION_VERSION = "reliefweb-absorb-v2"
 
 
 def segment_external_id(report_id: str, segment_index: int) -> str:
@@ -62,6 +67,8 @@ def serialize_segments(records: list[IntakeRecord]) -> list[dict]:
             "images": [asdict(im) for im in r.images],
             "doc_text": r.doc_text,
             "country_iso3": r.country_iso3,
+            "publisher_name": r.publisher_name,
+            "publisher_homepage": r.publisher_homepage,
         }
         for r in records
     ]
@@ -91,6 +98,8 @@ def build_segment_signal_inputs(report_id: str, segments: list[dict], source_id:
                 "segment_index": seg["segment_index"],
                 "doc_text": seg.get("doc_text"),
                 "country_iso3": seg.get("country_iso3"),
+                "publisher_name": seg.get("publisher_name"),
+                "publisher_homepage": seg.get("publisher_homepage"),
             },
         }
         for seg in segments

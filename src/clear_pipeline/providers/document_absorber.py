@@ -129,6 +129,8 @@ def absorb_report(
     # datapoint crisis-brief + storage scope (the gx poll is global, no partition).
     doc_text = "\n\n".join(f"[page {p['page_num']}]\n{p['text']}" for p in all_pages)
     country_iso3 = getattr(head, "country_iso3", None)
+    publisher_name = getattr(head, "publisher_name", None)
+    publisher_homepage = getattr(head, "publisher_homepage", None)
     return [
         IntakeRecord.from_segment(
             seg,
@@ -140,6 +142,8 @@ def absorb_report(
             title=head.title,
             doc_text=doc_text,
             country_iso3=country_iso3,
+            publisher_name=publisher_name,
+            publisher_homepage=publisher_homepage,
         )
         for i, seg in enumerate(segments)
     ]

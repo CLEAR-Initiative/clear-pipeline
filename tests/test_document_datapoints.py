@@ -82,3 +82,13 @@ def test_datapoints_enabled_honors_the_kill_switch(monkeypatch):
         lambda: types.SimpleNamespace(skip_contextualization=True),
     )
     assert dp.datapoints_enabled() is False
+
+
+def test_passes_publisher_attribution_to_the_extractor():
+    # The weekly extractor resolves source attribution from the publisher; carry it.
+    sink: list = []
+    extract_report_datapoints(
+        _rec(publisher_name="OCHA", publisher_homepage="https://ocha.org"),
+        report_id="rw-1", deps=_deps(sink), log=log,
+    )
+    assert sink[0]["publisher_name"] == "OCHA" and sink[0]["publisher_homepage"] == "https://ocha.org"
