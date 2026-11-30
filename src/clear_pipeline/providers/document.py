@@ -228,6 +228,29 @@ def crop_figures(
     return refs, n_nonempty
 
 
+def crop_pdf_bytes(
+    pdf_bytes: bytes,
+    *,
+    store: FigureStore,
+    page_offset: int = 0,
+    seen_hashes: set[str] | None = None,
+    limit: int | None = None,
+    log: "Logger | None" = None,
+) -> tuple[list[ImageRef], int]:
+    """Open a PDF's bytes and crop its figures (:func:`crop_figures`). The thin
+    I/O adapter the absorber calls per attachment; pdfplumber is imported lazily
+    so merely importing this module stays cheap for the chunk-only consumers."""
+    import io
+
+    import pdfplumber
+
+    with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+        return crop_figures(
+            pdf.pages, store=store, page_offset=page_offset,
+            seen_hashes=seen_hashes, limit=limit, log=log,
+        )
+
+
 # ── Chunks (+ images) → Segments ──────────────────────────────────────────────
 @dataclass(frozen=True)
 class Segment:
