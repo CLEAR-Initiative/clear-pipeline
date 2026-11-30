@@ -51,3 +51,11 @@ SCHEMA = Schema(
     ), required=False),
     NestedField(43, "signal_series", StringType(), required=False),
 )
+FLOWS_PUSH_SCHEMA = Schema(
+    *(f for f in SCHEMA.fields if f.name not in ("origin_locations", "destination_locations")),
+)
+FLOW_LOCATIONS_PUSH_SCHEMA = Schema(
+    NestedField(1, "flow_id", StringType(), required=False),
+    NestedField(2, "role", StringType(), required=False),
+    NestedField(3, "location_name_raw", StringType(), required=False),
+)
