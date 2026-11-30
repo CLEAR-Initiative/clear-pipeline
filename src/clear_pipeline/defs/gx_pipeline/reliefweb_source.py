@@ -15,20 +15,24 @@ It reuses the proven per-country ``ReliefWebConnector.fetch`` (the PDFs are stag
 to S3 by fetch; the absorber reads them back in ``extract`` with its own S3
 client, since ``extract`` gets only the parsed record).
 
-**Not yet wired.** This class is NOT in ``GX_SOURCES`` and ``"reliefweb"`` is NOT
-in ``ROUTER_SOURCES`` — activating it also needs the factory to carry the document
-envelope as a separate column through ``_silver`` → ``_classify`` → ``_route`` →
-``_context`` (``IntakeRecord.apply_envelope``), kept OFF the gold/iceberg write;
-that is the one piece that needs a live Dagster run (and an Inès check on the gold
-schema) to land safely, so it is deliberately deferred to the cutover step.
+**Wired (C-1661 activation).** Registered in ``GX_SOURCES`` with ``"reliefweb"``
+in ``ROUTER_SOURCES``. The factory now carries the document envelope as a separate
+``envelope`` column through ``_silver`` → ``_classify`` → ``_route`` → ``_context``
+(``IntakeRecord.apply_envelope``), kept OFF the gold/iceberg write (``_match``
+selects explicit columns, so the extra column never reaches ``_gold``/``_push``).
+This source defines **no** ``poll_interval_minutes``, so the factory builds **no
+poll sensor** — the assets exist but nothing auto-runs on deploy; the SHADOW/active
+rollout is governed by the global ``router_context_active`` / ``router_gate_active``
+flags (infra-managed per environment), and the first run is the dev-run validation
+(materialize ``reliefweb_bronze … _context`` for one country by hand).
 
 V0 simplifications (flagged): a fixed lookback window stands in for a persisted
 poll watermark (idempotent — dedup on report_id / externalId); figure capture is
 implemented on the context branch (``figure_capture`` — transcribe + upsert
-``report_figures``) but stays **gated off** behind ``KB_CAPTURE_FIGURES`` and, like
-the rest, dormant until the envelope column is plumbed; per-document location
-resolution is deferred; in-process PDF text extraction (no spawn-isolated worker
-yet).
+``report_figures``), gated off behind ``KB_CAPTURE_FIGURES``; per-document location
+resolution is deferred (``country_ids`` is empty on a segment record — the gx poll
+is global, no country partition); in-process PDF text extraction (no spawn-isolated
+worker yet).
 """
 
 from __future__ import annotations
