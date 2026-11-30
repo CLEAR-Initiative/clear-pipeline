@@ -37,10 +37,15 @@ would close that; the retry loop handles the common (transient) case.
   * a *document segment* (ReliefWeb, manual — C-1661 slice 5) that carries its own
     parsed chunks, so the PDF is never re-parsed here; a report's segments share
     one ``report_id`` and are upserted together (see :func:`ingest_intake_records`).
-Still deferred: transcribing the figure crops a segment carries (``rec.images``) —
-the vision back-half of ``figures`` (gated by ``KB_CAPTURE_FIGURES``) — and
-per-document location resolution (the gx ``_context`` asset supplies the report's
-country from its partition key). The gx ``_context`` asset calls
+**Figures.** A document segment also carries its figure crops (``rec.images`` —
+already cropped + stored upstream by the absorber). When ``KB_CAPTURE_FIGURES`` is
+set, after a report's text upsert this module transcribes those crops and upserts
+the report's ``report_figures`` under the SAME source-qualified ``report_id`` the
+chunks use (``figure_capture.capture_report_figures``), so the two stay joinable
+for the figure→KB merge. Off (the default), capture is skipped and no vision/LLM
+cost is paid. Still deferred: per-document location resolution (the gx ``_context``
+asset supplies the report's country from its partition key). The gx ``_context``
+asset calls
 :func:`ingest_intake_records`; it is SHADOW by default
 (``settings.router_context_active``), so landing this is behavior-neutral.
 """
@@ -50,6 +55,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Callable, Protocol, TypeVar
 
+from clear_pipeline.defs.knowledgebase import figure_capture
 from clear_pipeline.defs.knowledgebase.chunks import (
     CHUNK_OVERLAP_TOKENS,
     CHUNK_TOKENS,
@@ -224,9 +230,11 @@ def ingest_intake_records(
     failures are isolated and counted. Returns a summary:
     ``{records_ingested, chunks_inserted, skipped, failed}``.
 
-    Figure crops a document segment carries (``rec.images``) are not transcribed
-    here yet — the vision back-half of ``figures`` (gated by ``KB_CAPTURE_FIGURES``)
-    is a follow-on; this slice lands the text/chunk context path.
+    Figure crops a document segment carries (``rec.images``) are transcribed and
+    upserted to ``report_figures`` after a report's text upsert, **only** when
+    ``KB_CAPTURE_FIGURES`` is set (``figure_capture``); the summary's
+    ``figures_captured`` counts them. Off (the default), capture is skipped — the
+    returned summary is unchanged but for ``figures_captured: 0``.
     """
     # Build chunks per record first; skip items with nothing to ingest.
     prepared: list[tuple[IntakeRecord, str, list[dict]]] = []
@@ -253,7 +261,8 @@ def ingest_intake_records(
         prepared.append((rec, _report_id(rec), chunks))
 
     if not prepared:
-        return {"records_ingested": 0, "chunks_inserted": 0, "skipped": skipped, "failed": 0}
+        return {"records_ingested": 0, "chunks_inserted": 0, "skipped": skipped,
+                "failed": 0, "figures_captured": 0}
 
     # Group by report_id (first-seen order). A routed signal's external_id is
     # unique, so its group is a singleton and the flow is byte-identical to before;
@@ -282,11 +291,17 @@ def ingest_intake_records(
             f"context embedding count mismatch: got {len(embeddings)} for {len(flat_texts)} chunks",
         )
 
+    # Figure capture is opt-in (KB_CAPTURE_FIGURES): build the vision/enrichment/S3
+    # deps ONCE for the whole batch, only when enabled, so the shadow/text path
+    # never touches that stack.
+    figure_deps = figure_capture.build_figure_deps(log) if figure_capture.figures_enabled() else None
+
     # Upsert per report (replace-all per report_id). Isolate per-report failures.
     emb = iter(embeddings)
     records_ingested = 0
     chunks_inserted = 0
     failed = 0
+    figures_captured = 0
     for report_id in order:
         members = groups[report_id]
         head = members[0][0]
@@ -321,9 +336,26 @@ def ingest_intake_records(
         records_ingested += len(members)
         chunks_inserted += int(result["chunksInserted"])
 
+        # Figure back-half: transcribe + upsert this report's crops under the SAME
+        # report_id the chunks just used (so figures and chunks stay joinable).
+        # Only after the text upsert succeeded, and only when enabled. A capture
+        # failure is isolated inside capture_report_figures (returns 0).
+        if figure_deps is not None:
+            images = [img for rec, _ in members for img in rec.images]
+            if images:
+                figures_captured += figure_capture.capture_report_figures(
+                    report_id=report_id,
+                    report_title=head.title or f"{head.source} {head.external_id}",
+                    source_url=head.url or "",
+                    images=images,
+                    deps=figure_deps,
+                    log=log,
+                )
+
     return {
         "records_ingested": records_ingested,
         "chunks_inserted": chunks_inserted,
         "skipped": skipped,
         "failed": failed,
+        "figures_captured": figures_captured,
     }
