@@ -136,6 +136,10 @@ class IntakeRecord:
     # re-reading the PDF. Empty / None for a routed signal (no document body).
     doc_text: str | None = None
     country_iso3: str | None = None
+    # The report's publisher (from the connector) — carried so datapoint extraction
+    # can resolve the figure/report source attribution, as the weekly path does.
+    publisher_name: str | None = None
+    publisher_homepage: str | None = None
 
     # A document segment classifies at intake (per chunk), so it carries its own
     # route; gate-routed sources leave these None and the router decides. See
@@ -182,6 +186,7 @@ class IntakeRecord:
         segment_index = None
         doc_text = None
         country_iso3 = None
+        publisher_name = publisher_homepage = None
         if env:
             si = {k: v for k, v in si.items() if k != _ENVELOPE_KEY}
             chunks = list(env.get("chunks") or [])
@@ -191,6 +196,8 @@ class IntakeRecord:
             segment_index = env.get("segment_index")
             doc_text = env.get("doc_text")
             country_iso3 = env.get("country_iso3")
+            publisher_name = env.get("publisher_name")
+            publisher_homepage = env.get("publisher_homepage")
         return cls(
             external_id=external_id,
             source=source,
@@ -220,6 +227,8 @@ class IntakeRecord:
             segment_index=segment_index,
             doc_text=doc_text,
             country_iso3=country_iso3,
+            publisher_name=publisher_name,
+            publisher_homepage=publisher_homepage,
             signal_input=si,
         )
 
@@ -238,6 +247,8 @@ class IntakeRecord:
         country_ids: list[str] | None = None,
         doc_text: str | None = None,
         country_iso3: str | None = None,
+        publisher_name: str | None = None,
+        publisher_homepage: str | None = None,
     ) -> "IntakeRecord":
         """Build an intake record from one document :class:`~document.Segment`.
 
@@ -269,6 +280,8 @@ class IntakeRecord:
             analysis=segment.analysis,
             doc_text=doc_text,
             country_iso3=country_iso3,
+            publisher_name=publisher_name,
+            publisher_homepage=publisher_homepage,
         )
 
     @property
@@ -292,6 +305,8 @@ class IntakeRecord:
             "segment_index": self.segment_index,
             "doc_text": self.doc_text,
             "country_iso3": self.country_iso3,
+            "publisher_name": self.publisher_name,
+            "publisher_homepage": self.publisher_homepage,
         }
 
     def apply_envelope(self, payload: dict | None) -> None:
@@ -310,6 +325,8 @@ class IntakeRecord:
         self.segment_index = payload.get("segment_index")
         self.doc_text = payload.get("doc_text")
         self.country_iso3 = payload.get("country_iso3")
+        self.publisher_name = payload.get("publisher_name")
+        self.publisher_homepage = payload.get("publisher_homepage")
 
     def to_signal_input(self) -> dict:
         """The clear-api ``CreateSignalInput`` the event branch materializes.

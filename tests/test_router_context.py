@@ -489,3 +489,17 @@ def test_enrich_flows_context_and_params_into_the_kb_row(monkeypatch):
     assert row["locationIds"] == ["loc-1", "SD"]  # extracted id + country anchor kept
     assert row["timeRangeStart"] == "2024-01-01"
     assert embedded_inputs == ["CTX\n\nflooding in gezira"]  # the contextualized text was embedded
+
+
+def test_cap_report_chunks_truncates_across_a_reports_segments():
+    from clear_pipeline.defs.knowledgebase.router_context import _cap_report_chunks
+
+    def ch(n):
+        return [_chunk(i, f"c{i}", 1, 1) for i in range(n)]
+
+    # One report, two segments (3 + 2 chunks), limit 4 → keep 3 then 1 (report-level).
+    capped = _cap_report_chunks([(_record(), "rw-1", ch(3)), (_record(), "rw-1", ch(2))], 4, _LOG)
+    assert [len(c) for _, _, c in capped] == [3, 1]
+    # A different report resets the budget.
+    capped2 = _cap_report_chunks([(_record(), "rw-9", ch(5))], 4, _LOG)
+    assert [len(c) for _, _, c in capped2] == [4]

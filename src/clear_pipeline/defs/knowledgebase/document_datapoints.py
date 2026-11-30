@@ -100,6 +100,8 @@ def extract_report_datapoints(
             llm=deps.llm,
             country_iso3=rec.country_iso3,
             storage_iso3=rec.country_iso3 or "sdn",
+            publisher_name=rec.publisher_name,
+            publisher_homepage=rec.publisher_homepage,
             log_context=log,
         )
         return True
