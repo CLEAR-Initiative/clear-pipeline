@@ -72,7 +72,7 @@ def test_maps_record_fields_into_a_kb_chunk():
     with patcher:
         summary = ingest_intake_records([_record()], embedder=emb, log=_LOG)
 
-    assert summary == {"records_ingested": 1, "chunks_inserted": 1, "skipped": 0, "failed": 0}
+    assert summary == {"records_ingested": 1, "chunks_inserted": 1, "skipped": 0, "failed": 0, "figures_captured": 0}
     assert len(calls) == 1
     kw = calls[0]
     # Report-level: dedup key is <source>:<externalId>; provenance is the bronze key.
@@ -262,5 +262,140 @@ def test_empty_input_is_a_noop():
     patcher, calls = _capture_upsert()
     with patcher:
         summary = ingest_intake_records([], embedder=_FakeEmbedder(), log=_LOG)
-    assert summary == {"records_ingested": 0, "chunks_inserted": 0, "skipped": 0, "failed": 0}
+    assert summary == {"records_ingested": 0, "chunks_inserted": 0, "skipped": 0, "failed": 0, "figures_captured": 0}
     assert calls == []
+
+
+# ── Document segments (C-1661 slice 5) ───────────────────────────────────────
+def _chunk(i, text, p0, p1):
+    return {"chunk_index": i, "page_start": p0, "page_end": p1, "text": text}
+
+
+def _segment_record(report_id, seg_index, chunks, *, occ=True, ana=False, **ov):
+    # The factory reconstructs a document record with external_id = the prefixed,
+    # PER-SEGMENT Signal id (`reliefweb:<report_id>#s<i>`); the KB key strips the
+    # `#s<i>` suffix back to report level.
+    base = dict(
+        external_id=f"reliefweb:{report_id}#s{seg_index}", source="reliefweb",
+        published_at="2026-11-01", title="Sudan sitrep",
+        lead="\n\n".join(c["text"] for c in chunks),
+        url="https://reliefweb.int/report/x", chunks=chunks, segment_index=seg_index,
+        occurrence=occ, analysis=ana,
+    )
+    base.update(ov)
+    return IntakeRecord(**base)
+
+
+def test_document_segment_uses_its_carried_chunks_not_a_reparse():
+    patcher, calls = _capture_upsert()
+    chunks = [_chunk(0, "para a", 1, 1), _chunk(1, "para b", 2, 2)]
+    with patcher:
+        summary = ingest_intake_records([_segment_record("rw-1", 0, chunks)],
+                                        embedder=_FakeEmbedder(), log=_LOG)
+    assert summary == {"records_ingested": 1, "chunks_inserted": 2, "skipped": 0, "failed": 0, "figures_captured": 0}
+    (kw,) = calls
+    assert kw["report_id"] == "reliefweb:rw-1"
+    # The carried chunks are used verbatim — NOT re-chunked from title+lead.
+    assert [c["chunkText"] for c in kw["chunks"]] == ["para a", "para b"]
+    assert [(c["pageStart"], c["pageEnd"]) for c in kw["chunks"]] == [(1, 1), (2, 2)]
+    assert [c["chunkIndex"] for c in kw["chunks"]] == [0, 1]
+
+
+def test_a_reports_segments_are_upserted_together_with_contiguous_indices():
+    patcher, calls = _capture_upsert()
+    seg0 = _segment_record("rw-1", 0, [_chunk(0, "a", 1, 1), _chunk(1, "b", 2, 2)], occ=True, ana=False)
+    seg1 = _segment_record("rw-1", 1, [_chunk(0, "c", 3, 3)], occ=False, ana=True)
+    with patcher:
+        summary = ingest_intake_records([seg0, seg1], embedder=_FakeEmbedder(), log=_LOG)
+    # One report → ONE upsert (not one-per-segment, which would overwrite).
+    assert len(calls) == 1
+    kw = calls[0]
+    assert kw["report_id"] == "reliefweb:rw-1"
+    assert [c["chunkText"] for c in kw["chunks"]] == ["a", "b", "c"]
+    assert [c["chunkIndex"] for c in kw["chunks"]] == [0, 1, 2]  # renumbered across segments
+    assert [c["pageStart"] for c in kw["chunks"]] == [1, 2, 3]
+    assert summary == {"records_ingested": 2, "chunks_inserted": 3, "skipped": 0, "failed": 0, "figures_captured": 0}
+
+
+def test_absorber_shape_record_gets_the_same_source_qualified_key():
+    # A record STRAIGHT from the absorber / from_segment carries the BARE report id
+    # (no `reliefweb:` prefix, no `#s` suffix), yet it must key the same report-level
+    # KB id as the factory-prefixed shape — not a bare `rw-5` (Greptile P2).
+    patcher, calls = _capture_upsert()
+    bare = IntakeRecord(
+        external_id="rw-5", source="reliefweb", published_at="2026-11-01", title="t",
+        lead="x", chunks=[_chunk(0, "x", 1, 1)], segment_index=0, occurrence=True, analysis=False,
+    )
+    with patcher:
+        ingest_intake_records([bare], embedder=_FakeEmbedder(), log=_LOG)
+    assert calls[0]["report_id"] == "reliefweb:rw-5"
+
+
+def test_signals_and_document_reports_upsert_separately():
+    patcher, calls = _capture_upsert()
+    signal = _record()  # sudan_witness:e1, unique
+    seg0 = _segment_record("rw-9", 0, [_chunk(0, "x", 1, 1)])
+    seg1 = _segment_record("rw-9", 1, [_chunk(0, "y", 2, 2)], occ=False, ana=True)
+    with patcher:
+        ingest_intake_records([signal, seg0, seg1], embedder=_FakeEmbedder(), log=_LOG)
+    report_ids = sorted(c["report_id"] for c in calls)
+    assert report_ids == ["reliefweb:rw-9", "sudan_witness:e1"]  # two reports, two upserts
+
+
+# ── figure capture (back-half) wiring ─────────────────────────────────────────
+def _img(page, h):
+    from clear_pipeline.providers.document import ImageRef
+
+    return ImageRef(page=page, s3_key=f"s3://figs/{page}/{h}.png", content_hash=h,
+                    kind_hint="chart", is_full_page=False, bbox=(0.0, 0.0, 1.0, 1.0))
+
+
+def test_figures_not_captured_when_gate_off(monkeypatch):
+    # Default: KB_CAPTURE_FIGURES off → images are carried but never transcribed,
+    # the LLM/vision deps are never built, figures_captured is 0.
+    monkeypatch.setattr(router_context.figure_capture, "figures_enabled", lambda: False)
+    built = []
+    monkeypatch.setattr(router_context.figure_capture, "build_figure_deps",
+                        lambda log: built.append(1))
+    patcher, _ = _capture_upsert()
+    seg = _segment_record("rw-1", 0, [_chunk(0, "body", 1, 1)], ana=True, images=[_img(1, "a")])
+    with patcher:
+        summary = ingest_intake_records([seg], embedder=_FakeEmbedder(), log=_LOG)
+    assert summary["figures_captured"] == 0
+    assert built == []  # deps never built on the off path
+
+
+def test_figures_captured_per_report_when_gate_on(monkeypatch):
+    monkeypatch.setattr(router_context.figure_capture, "figures_enabled", lambda: True)
+    monkeypatch.setattr(router_context.figure_capture, "build_figure_deps", lambda log: "DEPS")
+    seen = []
+
+    def fake_capture(*, report_id, report_title, source_url, images, deps, log):
+        seen.append((report_id, [i.content_hash for i in images], deps))
+        return len(images)
+
+    monkeypatch.setattr(router_context.figure_capture, "capture_report_figures", fake_capture)
+    patcher, _ = _capture_upsert()
+    # Two segments of one report, each carrying a distinct figure.
+    seg0 = _segment_record("rw-1", 0, [_chunk(0, "a", 1, 1)], ana=True, images=[_img(1, "h0")])
+    seg1 = _segment_record("rw-1", 1, [_chunk(0, "b", 2, 2)], ana=True, images=[_img(2, "h1")])
+    with patcher:
+        summary = ingest_intake_records([seg0, seg1], embedder=_FakeEmbedder(), log=_LOG)
+    # One capture call for the report, images collected across both segments.
+    assert len(seen) == 1
+    report_id, hashes, deps = seen[0]
+    assert report_id == "reliefweb:rw-1" and hashes == ["h0", "h1"] and deps == "DEPS"
+    assert summary["figures_captured"] == 2
+
+
+def test_no_capture_call_when_report_has_no_images(monkeypatch):
+    monkeypatch.setattr(router_context.figure_capture, "figures_enabled", lambda: True)
+    monkeypatch.setattr(router_context.figure_capture, "build_figure_deps", lambda log: "DEPS")
+    called = []
+    monkeypatch.setattr(router_context.figure_capture, "capture_report_figures",
+                        lambda **kw: called.append(kw) or 0)
+    patcher, _ = _capture_upsert()
+    seg = _segment_record("rw-1", 0, [_chunk(0, "a", 1, 1)], ana=True)  # no images
+    with patcher:
+        summary = ingest_intake_records([seg], embedder=_FakeEmbedder(), log=_LOG)
+    assert called == [] and summary["figures_captured"] == 0
