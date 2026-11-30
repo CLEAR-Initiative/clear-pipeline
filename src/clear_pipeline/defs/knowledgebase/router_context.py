@@ -55,7 +55,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Callable, Protocol, TypeVar
 
-from clear_pipeline.defs.knowledgebase import figure_capture
+from clear_pipeline.defs.knowledgebase import document_datapoints, figure_capture
 from clear_pipeline.defs.knowledgebase.chunks import (
     CHUNK_OVERLAP_TOKENS,
     CHUNK_TOKENS,
@@ -272,7 +272,7 @@ def ingest_intake_records(
 
     if not prepared:
         return {"records_ingested": 0, "chunks_inserted": 0, "skipped": skipped,
-                "failed": 0, "figures_captured": 0}
+                "failed": 0, "figures_captured": 0, "datapoints_extracted": 0}
 
     # Group by report_id (first-seen order). A routed signal's external_id is
     # unique, so its group is a singleton and the flow is byte-identical to before;
@@ -306,12 +306,25 @@ def ingest_intake_records(
     # never touches that stack.
     figure_deps = figure_capture.build_figure_deps(log) if figure_capture.figures_enabled() else None
 
+    # Datapoint extraction (reused 6-domain weekly extractor) runs for DOCUMENT
+    # reports only — a report that carries ``doc_text``. Build the deps (the
+    # datapoints LLM provider) ONCE, and only when the batch actually has a
+    # document (a routed-signal-only batch, e.g. sudan_witness, never touches the
+    # datapoint stack). Aggregation stays the separate country-level rollup asset.
+    has_documents = any(r.doc_text for r, _, _ in prepared)
+    datapoint_deps = (
+        document_datapoints.build_datapoint_deps(log)
+        if has_documents and document_datapoints.datapoints_enabled()
+        else None
+    )
+
     # Upsert per report (replace-all per report_id). Isolate per-report failures.
     emb = iter(embeddings)
     records_ingested = 0
     chunks_inserted = 0
     failed = 0
     figures_captured = 0
+    datapoints_extracted = 0
     for report_id in order:
         members = groups[report_id]
         head = members[0][0]
@@ -362,10 +375,22 @@ def ingest_intake_records(
                     log=log,
                 )
 
+        # Datapoint back-half: the reused 6-domain weekly extraction over the
+        # report's carried ``doc_text``, keyed by the SAME bare report_id the chunks
+        # used (so it coincides with the weekly ``report_datapoints`` rows). Only
+        # after the text upsert, only for a document report; best-effort inside the
+        # helper. The country-level aggregation is a separate rollup asset.
+        if datapoint_deps is not None and head.doc_text:
+            if document_datapoints.extract_report_datapoints(
+                head, report_id=report_id, deps=datapoint_deps, log=log,
+            ):
+                datapoints_extracted += 1
+
     return {
         "records_ingested": records_ingested,
         "chunks_inserted": chunks_inserted,
         "skipped": skipped,
         "failed": failed,
         "figures_captured": figures_captured,
+        "datapoints_extracted": datapoints_extracted,
     }

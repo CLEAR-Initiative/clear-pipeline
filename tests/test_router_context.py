@@ -72,7 +72,7 @@ def test_maps_record_fields_into_a_kb_chunk():
     with patcher:
         summary = ingest_intake_records([_record()], embedder=emb, log=_LOG)
 
-    assert summary == {"records_ingested": 1, "chunks_inserted": 1, "skipped": 0, "failed": 0, "figures_captured": 0}
+    assert summary == {"records_ingested": 1, "chunks_inserted": 1, "skipped": 0, "failed": 0, "figures_captured": 0, "datapoints_extracted": 0}
     assert len(calls) == 1
     kw = calls[0]
     # Report-level: dedup key is <source>:<externalId>; provenance is the bronze key.
@@ -262,7 +262,7 @@ def test_empty_input_is_a_noop():
     patcher, calls = _capture_upsert()
     with patcher:
         summary = ingest_intake_records([], embedder=_FakeEmbedder(), log=_LOG)
-    assert summary == {"records_ingested": 0, "chunks_inserted": 0, "skipped": 0, "failed": 0, "figures_captured": 0}
+    assert summary == {"records_ingested": 0, "chunks_inserted": 0, "skipped": 0, "failed": 0, "figures_captured": 0, "datapoints_extracted": 0}
     assert calls == []
 
 
@@ -292,7 +292,7 @@ def test_document_segment_uses_its_carried_chunks_not_a_reparse():
     with patcher:
         summary = ingest_intake_records([_segment_record("rw-1", 0, chunks)],
                                         embedder=_FakeEmbedder(), log=_LOG)
-    assert summary == {"records_ingested": 1, "chunks_inserted": 2, "skipped": 0, "failed": 0, "figures_captured": 0}
+    assert summary == {"records_ingested": 1, "chunks_inserted": 2, "skipped": 0, "failed": 0, "figures_captured": 0, "datapoints_extracted": 0}
     (kw,) = calls
     assert kw["report_id"] == "rw-1"
     # The carried chunks are used verbatim — NOT re-chunked from title+lead.
@@ -314,7 +314,7 @@ def test_a_reports_segments_are_upserted_together_with_contiguous_indices():
     assert [c["chunkText"] for c in kw["chunks"]] == ["a", "b", "c"]
     assert [c["chunkIndex"] for c in kw["chunks"]] == [0, 1, 2]  # renumbered across segments
     assert [c["pageStart"] for c in kw["chunks"]] == [1, 2, 3]
-    assert summary == {"records_ingested": 2, "chunks_inserted": 3, "skipped": 0, "failed": 0, "figures_captured": 0}
+    assert summary == {"records_ingested": 2, "chunks_inserted": 3, "skipped": 0, "failed": 0, "figures_captured": 0, "datapoints_extracted": 0}
 
 
 def test_both_segment_shapes_key_the_bare_native_report_id():
@@ -402,3 +402,48 @@ def test_no_capture_call_when_report_has_no_images(monkeypatch):
     with patcher:
         summary = ingest_intake_records([seg], embedder=_FakeEmbedder(), log=_LOG)
     assert called == [] and summary["figures_captured"] == 0
+
+
+# ── datapoint extraction wiring (C-1661 cutover) ──────────────────────────────
+def test_datapoints_run_for_a_document_report(monkeypatch):
+    monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: True)
+    monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps", lambda log: "DP")
+    seen = []
+
+    def fake_extract(rec, *, report_id, deps, log):
+        seen.append((report_id, rec.doc_text, deps))
+        return True
+
+    monkeypatch.setattr(router_context.document_datapoints, "extract_report_datapoints", fake_extract)
+    patcher, _ = _capture_upsert()
+    seg = _segment_record("rw-1", 0, [_chunk(0, "body", 1, 1)], ana=True,
+                          doc_text="[page 1]\nbody text", country_iso3="sdn")
+    with patcher:
+        summary = ingest_intake_records([seg], embedder=_FakeEmbedder(), log=_LOG)
+    assert summary["datapoints_extracted"] == 1
+    assert seen == [("rw-1", "[page 1]\nbody text", "DP")]  # bare report_id, carried text
+
+
+def test_no_datapoint_stack_for_a_signal_only_batch(monkeypatch):
+    # sudan_witness signals carry no doc_text — the datapoint deps (LLM provider)
+    # must never be built for a signal-only batch.
+    monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: True)
+    built = []
+    monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps",
+                        lambda log: built.append(1))
+    patcher, _ = _capture_upsert()
+    with patcher:
+        summary = ingest_intake_records([_record()], embedder=_FakeEmbedder(), log=_LOG)
+    assert built == [] and summary["datapoints_extracted"] == 0
+
+
+def test_datapoints_skipped_when_disabled(monkeypatch):
+    monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: False)
+    built = []
+    monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps",
+                        lambda log: built.append(1))
+    patcher, _ = _capture_upsert()
+    seg = _segment_record("rw-1", 0, [_chunk(0, "b", 1, 1)], ana=True, doc_text="[page 1]\nb")
+    with patcher:
+        summary = ingest_intake_records([seg], embedder=_FakeEmbedder(), log=_LOG)
+    assert built == [] and summary["datapoints_extracted"] == 0
