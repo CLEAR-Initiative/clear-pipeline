@@ -88,7 +88,14 @@ def required_source_names() -> frozenset[str]:
     from clear_pipeline.defs.signals.connectors import CONNECTORS
 
     return frozenset(
-        src.source for src in (*CONNECTORS, *GX_SOURCES) if hasattr(src, "api_source_id")
+        src.source
+        for src in (*CONNECTORS, *GX_SOURCES)
+        if hasattr(src, "api_source_id")
+        # Skip a source that resolves its signal's data_sources row PER RECORD
+        # rather than from a fixed name: ReliefWeb is an aggregator, so a signal
+        # attributes to the report's publisher (resolveDataSource, create-on-miss),
+        # and there is no (and should be no) "reliefweb" row to require.
+        and getattr(src, "requires_data_source_row", True)
     )
 
 

@@ -187,3 +187,29 @@ def test_extraction_version_is_v2_so_pre_change_reports_reabsorb():
     # extracted under v1 keys a different revision, so `_extract` re-absorbs it with
     # the fields instead of reusing a field-less blob and skipping enrich/datapoints.
     assert reliefweb.EXTRACTION_VERSION == "reliefweb-absorb-v2"
+
+
+# ── publisher-per-report attribution (C-1661; reliefweb is an aggregator) ──────
+def test_to_silver_inputs_attributes_to_the_report_publisher(monkeypatch):
+    seen: dict = {}
+
+    def fake_resolve(*, name, homepage=None, mark_trusted=False):
+        seen.update(name=name, homepage=homepage)
+        return "src-ocha"
+
+    monkeypatch.setattr("clear_pipeline.providers.clear_api.resolve_data_source", fake_resolve)
+    extraction = {"segments": reliefweb.serialize_segments(
+        [_seg_record("rw-7", 0, True, False, [_chunk(0, "occ", 1, 1)])])}
+    record = {"report_id": "rw-7", "published_at": "2026-11-01",
+              "docs": [{"publisher_name": "OCHA", "publisher_homepage": "https://ocha.org"}]}
+    sis = ReliefWebGXSource().to_silver_inputs(record, "unused-factory-id", extraction)
+    assert seen == {"name": "OCHA", "homepage": "https://ocha.org"}  # publisher resolved
+    assert all(si["sourceId"] == "src-ocha" for si in sis)          # not a "reliefweb" id
+
+
+def test_api_source_id_is_empty_and_no_fixed_source_required():
+    # ReliefWeb is an aggregator: no fixed data_sources row, so api_source_id makes
+    # NO clear-api call and the deploy check skips it.
+    src = ReliefWebGXSource()
+    assert src.api_source_id() == ""
+    assert src.requires_data_source_row is False
