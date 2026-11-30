@@ -96,7 +96,13 @@ def absorb_report(
                 log.warning("pdf read failed for %s (%s): %s", att.pdf_s3_key, head.report_id, exc)
             continue
 
-        pages = extract_pages(pdf_bytes)
+        try:
+            pages = extract_pages(pdf_bytes)
+        except Exception as exc:  # noqa: BLE001 — a corrupt PDF must not sink the report
+            if log:
+                log.warning("pdf parse failed for %s (%s): %s", att.pdf_s3_key, head.report_id, exc)
+            continue  # a bad attachment contributes nothing; its siblings still route
+
         for p in pages:
             all_pages.append({"page_num": p["page_num"] + offset, "text": p["text"]})
 

@@ -192,14 +192,16 @@ def _report_id(rec: "IntakeRecord") -> str:
     upserts the gold signal row.
 
     A **routed signal** keys as ``<source>:<externalId>``. A **document segment**
-    carries the factory's per-segment Signal id as its ``external_id`` —
-    ``<prefix>:<report_id>#s<i>`` (prefixed; unique per occurrence segment so the
-    event branch's uuid5 mint doesn't collide). The KB key is *report*-level, so
-    strip the ``#s<i>`` suffix and don't re-prefix (the id already carries one):
-    all of a report's segments collapse to one ``<prefix>:<report_id>`` and are
-    upserted together (see :func:`ingest_intake_records`)."""
+    keys at *report* level, collapsing a report's segments to one key so they
+    upsert together (see :func:`ingest_intake_records`). Two segment shapes reach
+    here and must normalize to the SAME key: the factory rebuilds ``external_id``
+    already source-prefixed and per-segment (``reliefweb:rw-1#s0``), while a record
+    straight from the absorber / :meth:`IntakeRecord.from_segment` carries the bare
+    report id (``rw-1``). So strip any ``#s<i>`` suffix, then source-qualify only
+    if it is not already (never double-prefix)."""
     if rec.segment_index is not None:
-        return rec.external_id.rsplit(_SEGMENT_SUFFIX, 1)[0]
+        base = rec.external_id.rsplit(_SEGMENT_SUFFIX, 1)[0]
+        return base if base.startswith(f"{rec.source}:") else f"{rec.source}:{base}"
     return f"{rec.source}:{rec.external_id}"
 
 

@@ -338,6 +338,14 @@ def label_chunks(
     """Label each chunk occurrence/analysis, in order. ``classify`` is injected in
     tests; the default calls :func:`router.classify_text` (one LLM call per chunk
     — a shared ``llm`` provider is threaded through so a batch reuses one client)."""
+    # Build ONE provider for the whole report when labelling with the default
+    # classifier: otherwise ``classify_text(llm=None)`` would make a fresh provider
+    # per chunk, rebuilding the client and resetting the fallback provider's
+    # circuit breaker between chunks (so repeated primary failures never trip it).
+    if classify is None and llm is None:
+        from clear_pipeline.providers.llm import make_llm_provider
+
+        llm = make_llm_provider("signal")
     cls = classify or (lambda text: classify_text(text, llm=llm))
     return [(chunk, cls(chunk["text"])) for chunk in chunks]
 

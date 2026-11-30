@@ -77,6 +77,25 @@ def test_label_chunks_uses_the_injected_classifier_in_order():
     assert [c["chunk_index"] for c, _ in labelled] == [0, 1]
 
 
+def test_label_chunks_reuses_one_provider_across_chunks(monkeypatch):
+    # The default classifier builds ONE provider for the whole report, not one per
+    # chunk (which would reset the fallback circuit breaker between chunks — P2).
+    import types
+
+    import clear_pipeline.providers.llm as llm_mod
+
+    made = {"n": 0}
+
+    class _FakeProvider:
+        def complete_structured(self, **_kw):
+            return types.SimpleNamespace(occurrence=True, analysis=False)
+
+    monkeypatch.setattr(llm_mod, "make_llm_provider", lambda _kind: (made.__setitem__("n", made["n"] + 1), _FakeProvider())[1])
+    labelled = doc.label_chunks([_chunk(0, "a"), _chunk(1, "b"), _chunk(2, "c")])
+    assert made["n"] == 1  # one provider for three chunks, not three
+    assert all(d.occurrence for _, d in labelled)
+
+
 def test_segments_for_drops_neither_segments_by_default():
     chunks = [_chunk(0, "keep-occ"), _chunk(1, "drop"), _chunk(2, "keep-ana")]
     label = {"keep-occ": OCC, "drop": NEITHER, "keep-ana": ANA}
