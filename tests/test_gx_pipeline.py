@@ -1122,7 +1122,7 @@ class DocFakeSource(FakeSource):
         super().__init__()
         self._records = [{"id": "rep1", "ts": "2026-09-01T00:00:00Z", "title": "Report One"}]
 
-    def _segment(self, source_id, rid, i):
+    def _segment(self, source_id, rid, i, *, occ=True, ana=True):
         return {
             "sourceId": source_id,
             "externalId": f"fakesrc:{rid}#s{i}",
@@ -1138,7 +1138,7 @@ class DocFakeSource(FakeSource):
                 "chunks": [{"chunk_index": 0, "page_start": i + 1, "page_end": i + 1,
                             "text": f"CARRIED chunk {rid} s{i}"}],
                 "images": [],
-                "occurrence": True, "analysis": True, "segment_index": i,
+                "occurrence": occ, "analysis": ana, "segment_index": i,
             },
         }
 
@@ -1147,8 +1147,25 @@ class DocFakeSource(FakeSource):
         return [self._segment(source_id, rid, 0), self._segment(source_id, rid, 1)]
 
 
-def _run_doc_with_context(tmp_path, route_fn, *, context_active, gate_active=False):
-    """Like `_run_with_context` but for DocFakeSource (the fan-out document source)."""
+class MixedRouteDocFakeSource(DocFakeSource):
+    """Two segments with DIFFERENT carried routes: s0 occurrence-only, s1
+    analysis-only. Run with the REAL router (no `route` patch) so the split proves
+    `_route` actually restored the envelope and honored the carried decision — if
+    `apply_envelope` were dropped, both segments would fail safe to occurrence and
+    the assertion would break."""
+
+    def to_silver_inputs(self, record, source_id):
+        rid = record["id"]
+        return [self._segment(source_id, rid, 0, occ=True, ana=False),
+                self._segment(source_id, rid, 1, occ=False, ana=True)]
+
+
+def _run_doc_with_context(tmp_path, route_fn=None, *, source=None, context_active, gate_active=False):
+    """Like `_run_with_context` but for a fan-out document source. ``route_fn=None``
+    uses the REAL router (so a pre-routed segment drives its own branch); passing a
+    function patches ``route`` to it (fixed routing)."""
+    import contextlib
+
     fake_s3 = FakeS3()
     created, kb_upserts = [], []
 
@@ -1164,26 +1181,31 @@ def _run_doc_with_context(tmp_path, route_fn, *, context_active, gate_active=Fal
                 "chunksInserted": len(kwargs["chunks"])}
 
     with patch("clear_pipeline.defs.gx_pipeline.factory.ROUTER_SOURCES", frozenset({"fakesrc"})):
-        defs_list = build_gx_source_assets(DocFakeSource())
+        defs_list = build_gx_source_assets(source or DocFakeSource())
     assets = [d for d in defs_list if isinstance(d, dg.AssetsDefinition)]
     checks = [d for d in defs_list if isinstance(d, dg.AssetChecksDefinition)]
-    with (
-        patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3),
-        patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
-        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
-        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
-        patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal),
-        patch("clear_pipeline.defs.gx_pipeline.factory.route", side_effect=route_fn),
-        patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_gate_active", gate_active),
-        patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_context_active", context_active),
-        patch("clear_pipeline.providers.embedding.make_embedding_provider", return_value=_FakeEmbedder()),
-        patch("clear_pipeline.providers.clear_api.upsert_knowledgebase_chunks", side_effect=fake_upsert),
-        patch("clear_pipeline.providers.nominatim.reverse", return_value=None),
-        patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as mock_classify,
-    ):
+    with contextlib.ExitStack() as stack:
+        p = stack.enter_context
+        p(patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3))
+        p(patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"))
+        p(patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"))
+        p(patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"))
+        p(patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal))
+        p(patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_gate_active", gate_active))
+        p(patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_context_active", context_active))
+        p(patch("clear_pipeline.providers.embedding.make_embedding_provider", return_value=_FakeEmbedder()))
+        p(patch("clear_pipeline.providers.clear_api.upsert_knowledgebase_chunks", side_effect=fake_upsert))
+        p(patch("clear_pipeline.providers.nominatim.reverse", return_value=None))
+        mock_classify = p(patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal"))
         mock_classify.return_value.relevance = 0.9
         mock_classify.return_value.type_level_2 = "conflict"
         mock_classify.return_value.disaster_types = ["cv"]
+        if route_fn is not None:
+            p(patch("clear_pipeline.defs.gx_pipeline.factory.route", side_effect=route_fn))
+        else:
+            # Real router: a pre-routed segment short-circuits before any gate, so
+            # no LLM is needed — stub the provider so construction never reaches out.
+            p(patch("clear_pipeline.defs.gx_pipeline.factory.make_llm_provider", return_value=object()))
         result = dg.materialize(assets + checks)
     assert result.success
     return created, kb_upserts
@@ -1215,3 +1237,19 @@ def test_document_envelope_never_leaks_into_pushed_signals(tmp_path):
         assert "_envelope" not in sig
         # also not hidden one level down (the input dict itself is the signal row)
         assert not any(k == "_envelope" for k in sig)
+
+
+def test_real_router_honors_carried_routes_per_segment(tmp_path):
+    # No `route` patch — the REAL router runs. s0 (occurrence-only) reaches the
+    # event branch and NOT context; s1 (analysis-only) reaches context and, with
+    # the gate active, creates NO signal. This holds ONLY because `_route` restored
+    # the envelope (apply_envelope) so each segment is pre-routed to its carried
+    # label — drop that and both segments fail safe to occurrence and this breaks.
+    created, kb_upserts = _run_doc_with_context(
+        tmp_path, source=MixedRouteDocFakeSource(), context_active=True, gate_active=True,
+    )
+    assert [c["externalId"] for c in created] == ["fakesrc:rep1#s0"]  # occurrence-only
+    assert len(kb_upserts) == 1
+    (up,) = kb_upserts
+    assert up["report_id"] == "fakesrc:rep1"
+    assert [c["chunkText"] for c in up["chunks"]] == ["CARRIED chunk rep1 s1"]  # analysis-only
