@@ -31,10 +31,18 @@ off the *event* branch's push state — a ``both`` row whose event push succeede
 will not be revisited on the next poll. A persisted context-delivery marker
 would close that; the retry loop handles the common (transient) case.
 
-**Scope (slice 4):** short routed *signals* → a single knowledgebase row (one
-chunk, or a few if the lead is long). Multi-page *report* absorption is slice 5.
-The gx ``_context`` asset calls :func:`ingest_intake_records`; it is SHADOW by
-default (``settings.router_context_active``), so landing this is behavior-neutral.
+**Scope.** Two record shapes now share this ingest:
+  * a short routed *signal* (sudan_witness, …) → a single KB row from its
+    title+lead (C-1445 slice 4), and
+  * a *document segment* (ReliefWeb, manual — C-1661 slice 5) that carries its own
+    parsed chunks, so the PDF is never re-parsed here; a report's segments share
+    one ``report_id`` and are upserted together (see :func:`ingest_intake_records`).
+Still deferred: transcribing the figure crops a segment carries (``rec.images``) —
+the vision back-half of ``figures`` (gated by ``KB_CAPTURE_FIGURES``) — and
+per-document location resolution (the gx ``_context`` asset supplies the report's
+country from its partition key). The gx ``_context`` asset calls
+:func:`ingest_intake_records`; it is SHADOW by default
+(``settings.router_context_active``), so landing this is behavior-neutral.
 """
 
 from __future__ import annotations
@@ -111,6 +119,25 @@ def _record_text(rec: "IntakeRecord") -> str:
     return "\n\n".join(parts)
 
 
+def _chunks_for(rec: "IntakeRecord") -> list[dict]:
+    """The chunks to embed for a record. A **document segment** carries its own
+    parsed chunks (the absorber already chunked the PDF — no re-parse, no
+    re-chunk), so use them verbatim. A **routed signal** has no body; chunk its
+    title+lead as before (one row, or a few if the lead is long). Each chunk is
+    ``{chunk_index, page_start, page_end, text}``; the report-level upsert
+    renumbers ``chunk_index`` across a document's segments."""
+    if rec.chunks:
+        return rec.chunks
+    text = _record_text(rec)
+    if not text:
+        return []
+    return _slice_into_chunks(
+        [{"page_num": 1, "text": text}],
+        chunk_tokens=CHUNK_TOKENS,
+        overlap_tokens=CHUNK_OVERLAP_TOKENS,
+    )
+
+
 def _location_ids(rec: "IntakeRecord", log: "Logger") -> list[str]:
     """Resolved location ids for the KB row. Prefers the record's own resolved
     location; otherwise reverse-geocodes its coordinates to admin-1/2 (the usual
@@ -128,15 +155,17 @@ def _location_ids(rec: "IntakeRecord", log: "Logger") -> list[str]:
     return ids
 
 
-def _chunk_input(rec: "IntakeRecord", chunk: dict, embedding: list[float],
+def _chunk_input(rec: "IntakeRecord", chunk: dict, chunk_index: int, embedding: list[float],
                  embedder: _Embedder, location_ids: list[str]) -> dict:
     """One ``upsertKnowledgebaseChunks`` chunk row, built from the intake record's
-    EXISTING fields (no LLM). ``contextPrefix`` is empty and ``embeddedText`` ==
-    ``chunkText``: a short routed signal has no document to contextualize against.
-    Figure keys are omitted (text row), matching the text-only shape
-    ``process_manual_document`` sends."""
+    EXISTING fields (no LLM). ``chunk_index`` is passed in (not read from the
+    chunk) because a document report's segments merge into one report-level upsert
+    and their per-segment indices are renumbered contiguously. ``contextPrefix`` is
+    empty and ``embeddedText`` == ``chunkText``: a routed signal has no document to
+    contextualize against (report enrichment is a later, gated step). Figure keys
+    are omitted (text row), matching the shape ``process_manual_document`` sends."""
     return {
-        "chunkIndex": chunk["chunk_index"],
+        "chunkIndex": chunk_index,
         "pageStart": chunk["page_start"],
         "pageEnd": chunk["page_end"],
         "chunkText": chunk["text"],
@@ -170,21 +199,28 @@ def ingest_intake_records(
 ) -> dict:
     """Ingest analysis-/``both``-labelled intake records into the knowledgebase.
 
-    One KB report per record (``<source>:<externalId>``), text = title + lead,
-    locations resolved per :func:`_location_ids`. Embeds every record's chunk
-    text in shared batches (with retry), then upserts per record (replace-all per
-    report_id, with retry). Per-record upsert failures are isolated and counted so
-    one bad item never blocks the batch. Returns a summary:
+    A routed signal is one KB report (``<source>:<externalId>``), text = title +
+    lead. A **document segment** carries its own parsed chunks and its
+    ``external_id`` is the *document's* id, so a report's several segments share
+    one ``report_id`` — they are **grouped and upserted together** (replace-all
+    per report_id would otherwise let the last segment overwrite the rest), their
+    ``chunk_index`` renumbered contiguously across the report. Embeds every chunk
+    in shared batches (retry), then upserts per report (retry). Per-report upsert
+    failures are isolated and counted. Returns a summary:
     ``{records_ingested, chunks_inserted, skipped, failed}``.
+
+    Figure crops a document segment carries (``rec.images``) are not transcribed
+    here yet — the vision back-half of ``figures`` (gated by ``KB_CAPTURE_FIGURES``)
+    is a follow-on; this slice lands the text/chunk context path.
     """
     # Build chunks per record first; skip items with nothing to ingest.
     prepared: list[tuple[IntakeRecord, str, list[dict]]] = []
     skipped = 0
     for rec in records:
-        text = _record_text(rec)
-        if not text:
+        chunks = _chunks_for(rec)
+        if not chunks:
             log.warning(
-                "[context] %s:%s has no title/lead text — skipping",
+                "[context] %s:%s has no text — skipping",
                 rec.source, rec.external_id,
             )
             skipped += 1
@@ -199,21 +235,25 @@ def ingest_intake_records(
             )
             skipped += 1
             continue
-        chunks = _slice_into_chunks(
-            [{"page_num": 1, "text": text}],
-            chunk_tokens=CHUNK_TOKENS,
-            overlap_tokens=CHUNK_OVERLAP_TOKENS,
-        )
-        if not chunks:
-            skipped += 1
-            continue
         prepared.append((rec, _report_id(rec), chunks))
 
     if not prepared:
         return {"records_ingested": 0, "chunks_inserted": 0, "skipped": skipped, "failed": 0}
 
-    # Embed every chunk's text in order, batched across records (retry transient).
-    flat_texts = [c["text"] for _, _, chunks in prepared for c in chunks]
+    # Group by report_id (first-seen order). A routed signal's external_id is
+    # unique, so its group is a singleton and the flow is byte-identical to before;
+    # a document's segments collect under one report_id.
+    groups: dict[str, list[tuple[IntakeRecord, list[dict]]]] = {}
+    order: list[str] = []
+    for rec, report_id, chunks in prepared:
+        if report_id not in groups:
+            groups[report_id] = []
+            order.append(report_id)
+        groups[report_id].append((rec, chunks))
+
+    # Embed every chunk's text in order (groups → members → chunks), batched;
+    # the upsert loop consumes the embeddings in the same order.
+    flat_texts = [c["text"] for rid in order for _, chunks in groups[rid] for c in chunks]
     embeddings: list[list[float]] = []
     for i in range(0, len(flat_texts), EMBED_BATCH_SIZE):
         batch = flat_texts[i : i + EMBED_BATCH_SIZE]
@@ -227,34 +267,43 @@ def ingest_intake_records(
             f"context embedding count mismatch: got {len(embeddings)} for {len(flat_texts)} chunks",
         )
 
-    # Upsert per record (replace-all per report_id). Isolate per-record failures.
+    # Upsert per report (replace-all per report_id). Isolate per-report failures.
     emb = iter(embeddings)
     records_ingested = 0
     chunks_inserted = 0
     failed = 0
-    for rec, report_id, chunks in prepared:
-        location_ids = _location_ids(rec, log)
-        chunk_inputs = [_chunk_input(rec, c, next(emb), embedder, location_ids) for c in chunks]
+    for report_id in order:
+        members = groups[report_id]
+        head = members[0][0]
+        # Build the report's chunk rows across its segments, renumbering index
+        # contiguously; each row keeps its OWNING record's locations/time/type.
+        chunk_inputs: list[dict] = []
+        for rec, chunks in members:
+            location_ids = _location_ids(rec, log)
+            for c in chunks:
+                chunk_inputs.append(
+                    _chunk_input(rec, c, len(chunk_inputs), next(emb), embedder, location_ids)
+                )
         try:
             result = _retry(
-                lambda rid=report_id, ci=chunk_inputs, r=rec: clear_api.upsert_knowledgebase_chunks(
+                lambda rid=report_id, ci=chunk_inputs, h=head: clear_api.upsert_knowledgebase_chunks(
                     report_id=rid,
-                    report_title=r.title or f"{r.source} {r.external_id}",
-                    source_url=r.url or "",
+                    report_title=h.title or f"{h.source} {h.external_id}",
+                    source_url=h.url or "",
                     # The bronze raw object this item was absorbed from — provenance,
                     # not a PDF. Empty when the record carries no retained input.
-                    s3_key=(r.signal_input or {}).get("rawS3Key") or "",
-                    published_at=r.published_at,
+                    s3_key=(h.signal_input or {}).get("rawS3Key") or "",
+                    published_at=h.published_at,
                     chunks=ci,
                     team_id=team_id,
                 ),
                 what=f"upsert {report_id}", log=log,
             )
-        except Exception as exc:  # noqa: BLE001 — one bad record, not the batch
+        except Exception as exc:  # noqa: BLE001 — one bad report, not the batch
             log.warning("[context] upsert failed for %s — skipping: %s", report_id, exc)
-            failed += 1
+            failed += len(members)
             continue
-        records_ingested += 1
+        records_ingested += len(members)
         chunks_inserted += int(result["chunksInserted"])
 
     return {
