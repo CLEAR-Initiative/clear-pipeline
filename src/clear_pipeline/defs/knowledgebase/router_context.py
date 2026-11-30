@@ -55,7 +55,11 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Callable, Protocol, TypeVar
 
-from clear_pipeline.defs.knowledgebase import figure_capture
+from clear_pipeline.defs.knowledgebase import (
+    document_datapoints,
+    document_enrich,
+    figure_capture,
+)
 from clear_pipeline.defs.knowledgebase.chunks import (
     CHUNK_OVERLAP_TOKENS,
     CHUNK_TOKENS,
@@ -163,30 +167,72 @@ def _location_ids(rec: "IntakeRecord", log: "Logger") -> list[str]:
 
 def _chunk_input(rec: "IntakeRecord", chunk: dict, chunk_index: int, embedding: list[float],
                  embedder: _Embedder, location_ids: list[str]) -> dict:
-    """One ``upsertKnowledgebaseChunks`` chunk row, built from the intake record's
-    EXISTING fields (no LLM). ``chunk_index`` is passed in (not read from the
-    chunk) because a document report's segments merge into one report-level upsert
-    and their per-segment indices are renumbered contiguously. ``contextPrefix`` is
-    empty and ``embeddedText`` == ``chunkText``: a routed signal has no document to
-    contextualize against (report enrichment is a later, gated step). Figure keys
-    are omitted (text row), matching the shape ``process_manual_document`` sends."""
+    """One ``upsertKnowledgebaseChunks`` chunk row. ``chunk_index`` is passed in
+    (not read from the chunk) because a document report's segments merge into one
+    report-level upsert and their per-segment indices are renumbered contiguously.
+
+    Two chunk shapes feed this. A **document** chunk that was enriched
+    (``document_enrich``) carries its ``context_prefix`` / ``embedded_text`` and an
+    ``enriched`` block (the extracted locations / time / event types / need
+    sectors) — the same treatment the weekly ``kb_enriched_chunks`` gave it. A
+    light **signal** chunk has none of that (no document to contextualize): its
+    ``contextPrefix`` is empty, ``embeddedText`` == ``chunkText``, and it falls back
+    to the record's existing fields. Figure keys are omitted (text row)."""
+    enriched = chunk.get("enriched")
+    if enriched is not None:
+        location_ids = list(enriched["location_ids"])
+        for cid in rec.country_ids or []:  # keep country anchors so country search still hits
+            if cid not in location_ids:
+                location_ids.append(cid)
+        location_pcodes = enriched["location_pcodes"]
+        time_start, time_end = enriched["time_range_start"], enriched["time_range_end"]
+        event_types = enriched["event_types"]
+        need_sectors = enriched["need_sectors"]
+    else:
+        location_pcodes = []
+        time_start, time_end = rec.start_date, rec.end_date
+        event_types = [rec.event_type] if rec.event_type else []
+        need_sectors = []
     return {
         "chunkIndex": chunk_index,
         "pageStart": chunk["page_start"],
         "pageEnd": chunk["page_end"],
         "chunkText": chunk["text"],
-        "contextPrefix": "",
-        "embeddedText": chunk["text"],
+        "contextPrefix": chunk.get("context_prefix", ""),
+        "embeddedText": chunk.get("embedded_text") or chunk["text"],
         "embeddingProvider": embedder.provider_name,
         "embeddingModel": embedder.model,
         "embedding": embedding,
         "locationIds": location_ids,
-        "locationPcodes": [],
-        "timeRangeStart": rec.start_date,
-        "timeRangeEnd": rec.end_date,
-        "eventTypes": [rec.event_type] if rec.event_type else [],
-        "needSectors": [],
+        "locationPcodes": location_pcodes,
+        "timeRangeStart": time_start,
+        "timeRangeEnd": time_end,
+        "eventTypes": event_types,
+        "needSectors": need_sectors,
     }
+
+
+def _cap_report_chunks(
+    prepared: list[tuple["IntakeRecord", str, list[dict]]], limit: int, log: "Logger",
+) -> list[tuple["IntakeRecord", str, list[dict]]]:
+    """Truncate each report's chunks to ``limit`` ACROSS its segments (the weekly
+    ``KB_MAX_CHUNKS_PER_REPORT`` guard, applied report-level). The report's segments
+    appear as separate ``prepared`` entries sharing one report_id; keep the first
+    ``limit`` chunks in document order and drop the rest, so a huge report can't fan
+    out into unbounded enrich/embed calls. Signals (one chunk) never hit it."""
+    used: dict[str, int] = {}
+    out: list[tuple[IntakeRecord, str, list[dict]]] = []
+    for rec, rid, chunks in prepared:
+        remaining = limit - used.get(rid, 0)
+        capped = chunks[:remaining] if remaining < len(chunks) else chunks
+        if len(capped) < len(chunks):
+            log.warning(
+                "[context] report %s exceeds KB_MAX_CHUNKS_PER_REPORT (%d) — truncating",
+                rid, limit,
+            )
+        used[rid] = used.get(rid, 0) + len(capped)
+        out.append((rec, rid, capped))
+    return out
 
 
 _SEGMENT_SUFFIX = "#s"
@@ -198,27 +244,26 @@ def _report_id(rec: "IntakeRecord") -> str:
     upserts the gold signal row.
 
     A **routed signal** keys as ``<source>:<externalId>``. A **document segment**
-    keys at *report* level, collapsing a report's segments to one key so they
-    upsert together (see :func:`ingest_intake_records`). Two segment shapes reach
-    here and must normalize to the SAME key: the factory rebuilds ``external_id``
-    already source-prefixed and per-segment (``reliefweb:rw-1#s0``), while a record
-    straight from the absorber / :meth:`IntakeRecord.from_segment` carries the bare
-    report id (``rw-1``). So strip any ``#s<i>`` suffix, then source-qualify only
-    if it is not already (never double-prefix).
+    keys at *report* level by the source's **native report id** — the id the
+    source's existing KB rows already use — so the routed upsert REPLACES them
+    instead of creating a duplicate KB report (C-1661 cutover). For ReliefWeb the
+    weekly path keys both its KB chunks (``upsert.py``) and ``report_figures``
+    (``figures.py``) by the bare ReliefWeb id, so the gx path must too.
 
-    CUTOVER PREREQUISITE (C-1661 slice 6 — tracked, not done here): this keys a
-    ReliefWeb report ``reliefweb:<id>``, but the *weekly* KB path keys the SAME
-    report by the **bare** ``<id>`` (``kb_sources/reliefweb`` → ``upsert.py`` and
-    ``figures.py`` both pass the bare ReliefWeb id). KB replacement is per
-    ``report_id``, so while BOTH paths run a report lands under two keys — a
-    duplicate KB report. This is harmless until ``router_context_active`` is
-    enabled for reliefweb (the context branch is SHADOW by default, so merging
-    writes nothing). Before enabling it, align the keys — the gx path must key by
-    the bare id to REPLACE the existing weekly rows (and ``report_figures``), not
-    duplicate them — and retire the weekly front-end in the same step."""
+    Recover that native id from the segment's ``external_id``: strip the ``#s<i>``
+    suffix, then strip the ``<source>:`` prefix that ``segment_external_id`` added.
+    Two shapes reach here and both normalize to the same native id — the factory
+    rebuilds it source-prefixed and per-segment (``reliefweb:rw-1#s0`` → ``rw-1``),
+    while a record straight from the absorber / :meth:`IntakeRecord.from_segment`
+    carries the bare report id already (``rw-1`` → ``rw-1``).
+
+    (A future document source whose native report id carries its own namespace —
+    e.g. manual upload's content-addressed ``<source>:<sha>`` — reconciles its KB
+    key convention when it is wired to the router; only ReliefWeb is live today.)"""
     if rec.segment_index is not None:
         base = rec.external_id.rsplit(_SEGMENT_SUFFIX, 1)[0]
-        return base if base.startswith(f"{rec.source}:") else f"{rec.source}:{base}"
+        prefix = f"{rec.source}:"
+        return base[len(prefix):] if base.startswith(prefix) else base
     return f"{rec.source}:{rec.external_id}"
 
 
@@ -273,7 +318,30 @@ def ingest_intake_records(
 
     if not prepared:
         return {"records_ingested": 0, "chunks_inserted": 0, "skipped": skipped,
-                "failed": 0, "figures_captured": 0}
+                "failed": 0, "figures_captured": 0, "datapoints_extracted": 0}
+
+    # Enrich a DOCUMENT report's chunks (context prefix + extracted params), reusing
+    # the weekly enrich functions over the carried chunks — so the context branch
+    # embeds the contextualized ``embedded_text`` and tags the same params the
+    # weekly ``kb_enriched_chunks`` did. Build the (context/extraction) deps ONCE
+    # and only when the batch has a document; a routed-signal-only batch keeps the
+    # light title+lead chunks untouched.
+    has_documents = any(r.doc_text for r, _, _ in prepared)
+    if has_documents:
+        # Cap each report's chunks (across its segments) to KB_MAX_CHUNKS_PER_REPORT
+        # BEFORE enrich + embed — the same cost guard the weekly enrich applies, so a
+        # huge report (or a lowered ceiling) can't fan out into unbounded model calls.
+        from clear_pipeline.providers.guardrails import load_guardrails
+
+        prepared = _cap_report_chunks(prepared, load_guardrails().max_chunks_per_report, log)
+    enrich_deps = document_enrich.build_enrich_deps(log) if has_documents else None
+    if enrich_deps is not None:
+        prepared = [
+            (rec, rid, document_enrich.enrich_chunks(rec.doc_text, chunks, report_id=rid,
+                                                     deps=enrich_deps, log=log))
+            if rec.doc_text else (rec, rid, chunks)
+            for rec, rid, chunks in prepared
+        ]
 
     # Group by report_id (first-seen order). A routed signal's external_id is
     # unique, so its group is a singleton and the flow is byte-identical to before;
@@ -286,9 +354,14 @@ def ingest_intake_records(
             order.append(report_id)
         groups[report_id].append((rec, chunks))
 
-    # Embed every chunk's text in order (groups → members → chunks), batched;
-    # the upsert loop consumes the embeddings in the same order.
-    flat_texts = [c["text"] for rid in order for _, chunks in groups[rid] for c in chunks]
+    # Embed every chunk in order (groups → members → chunks), batched; the upsert
+    # loop consumes the embeddings in the same order. A document chunk embeds its
+    # CONTEXTUALIZED ``embedded_text`` (context prefix + chunk) when enriched; a
+    # light (signal) chunk embeds its raw text.
+    flat_texts = [
+        c.get("embedded_text") or c["text"]
+        for rid in order for _, chunks in groups[rid] for c in chunks
+    ]
     embeddings: list[list[float]] = []
     for i in range(0, len(flat_texts), EMBED_BATCH_SIZE):
         batch = flat_texts[i : i + EMBED_BATCH_SIZE]
@@ -307,12 +380,23 @@ def ingest_intake_records(
     # never touches that stack.
     figure_deps = figure_capture.build_figure_deps(log) if figure_capture.figures_enabled() else None
 
+    # Datapoint extraction (reused 6-domain weekly extractor) runs for DOCUMENT
+    # reports only (``has_documents``, computed above). Build the deps (the
+    # datapoints LLM provider) ONCE; a routed-signal-only batch never touches the
+    # datapoint stack. Aggregation stays the separate country-level rollup asset.
+    datapoint_deps = (
+        document_datapoints.build_datapoint_deps(log)
+        if has_documents and document_datapoints.datapoints_enabled()
+        else None
+    )
+
     # Upsert per report (replace-all per report_id). Isolate per-report failures.
     emb = iter(embeddings)
     records_ingested = 0
     chunks_inserted = 0
     failed = 0
     figures_captured = 0
+    datapoints_extracted = 0
     for report_id in order:
         members = groups[report_id]
         head = members[0][0]
@@ -363,10 +447,22 @@ def ingest_intake_records(
                     log=log,
                 )
 
+        # Datapoint back-half: the reused 6-domain weekly extraction over the
+        # report's carried ``doc_text``, keyed by the SAME bare report_id the chunks
+        # used (so it coincides with the weekly ``report_datapoints`` rows). Only
+        # after the text upsert, only for a document report; best-effort inside the
+        # helper. The country-level aggregation is a separate rollup asset.
+        if datapoint_deps is not None and head.doc_text:
+            if document_datapoints.extract_report_datapoints(
+                head, report_id=report_id, deps=datapoint_deps, log=log,
+            ):
+                datapoints_extracted += 1
+
     return {
         "records_ingested": records_ingested,
         "chunks_inserted": chunks_inserted,
         "skipped": skipped,
         "failed": failed,
         "figures_captured": figures_captured,
+        "datapoints_extracted": datapoints_extracted,
     }

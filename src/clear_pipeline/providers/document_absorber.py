@@ -123,6 +123,14 @@ def absorb_report(
 
     chunks = chunker(all_pages, chunk_tokens=chunk_tokens, overlap_tokens=overlap_tokens)
     segments = segments_for(chunks, classify=classify, llm=llm, images=all_images)
+    # The report's full page text (``[page N]``-marked), carried on every segment
+    # so the context branch drives the reused enrich + datapoint extraction over
+    # the whole report without re-reading the PDF. Country rides along for the
+    # datapoint crisis-brief + storage scope (the gx poll is global, no partition).
+    doc_text = "\n\n".join(f"[page {p['page_num']}]\n{p['text']}" for p in all_pages)
+    country_iso3 = getattr(head, "country_iso3", None)
+    publisher_name = getattr(head, "publisher_name", None)
+    publisher_homepage = getattr(head, "publisher_homepage", None)
     return [
         IntakeRecord.from_segment(
             seg,
@@ -132,6 +140,10 @@ def absorb_report(
             published_at=head.published_at,
             url=head.source_url,
             title=head.title,
+            doc_text=doc_text,
+            country_iso3=country_iso3,
+            publisher_name=publisher_name,
+            publisher_homepage=publisher_homepage,
         )
         for i, seg in enumerate(segments)
     ]
