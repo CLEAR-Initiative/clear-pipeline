@@ -15,16 +15,82 @@ does) and feed the union of all connectors into the unchanged downstream.
 from __future__ import annotations
 
 import logging
+from dataclasses import asdict
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 from clear_pipeline.defs.reliefweb_partitions import FORMAT_SLUG
 from clear_pipeline.providers.kb_sources import paths
 from clear_pipeline.providers.kb_sources.base import KbRawDocument, register_connector
 
+if TYPE_CHECKING:
+    from clear_pipeline.providers.intake_record import IntakeRecord
+
 logger = logging.getLogger(__name__)
 
 SOURCE = "reliefweb"
+# externalId prefix mint() checks (uuid5 of the prefixed id). A document segment's
+# Signal id is PER-SEGMENT (`reliefweb:<report_id>#s<i>`) so a report's several
+# occurrence sections don't collide on one id; the KB key strips `#s<i>` back to
+# report level (``router_context._report_id``).
+ID_PREFIX = f"{SOURCE}:"
+# Bumped when the absorb/classify contract changes, so a rerun re-extracts.
+EXTRACTION_VERSION = "reliefweb-absorb-v1"
+
+
+def segment_external_id(report_id: str, segment_index: int) -> str:
+    """The per-segment Signal externalId: ``reliefweb:<report_id>#s<i>``."""
+    return f"{ID_PREFIX}{report_id}#s{segment_index}"
+
+
+def serialize_segments(records: list[IntakeRecord]) -> list[dict]:
+    """Absorber ``IntakeRecord``s → JSON-safe segment dicts for the gx extraction
+    blob (stored once at the ``extract`` stage; ``to_silver_inputs`` reads it back,
+    so a rerun never re-parses the PDF or re-calls the chunk classifier)."""
+    return [
+        {
+            "segment_index": r.segment_index,
+            "title": r.title,
+            "lead": r.lead,
+            "published_at": r.published_at,
+            "url": r.url,
+            "country_ids": r.country_ids,
+            "occurrence": r.occurrence,
+            "analysis": r.analysis,
+            "chunks": [dict(c) for c in r.chunks],
+            "images": [asdict(im) for im in r.images],
+        }
+        for r in records
+    ]
+
+
+def build_segment_signal_inputs(report_id: str, segments: list[dict], source_id: str) -> list[dict]:
+    """One ``CreateSignalInput``-shaped silver dict per segment — pure, no LLM.
+
+    The per-segment ``externalId`` makes each occurrence section a distinct Signal
+    (unique uuid5 mint); the document envelope (chunks/images/route) rides inside
+    under ``_envelope`` so the factory's silver → route → context DataFrames carry
+    it whole (``IntakeRecord.from_signal_input`` decodes and strips it)."""
+    return [
+        {
+            "sourceId": source_id,
+            "externalId": segment_external_id(report_id, seg["segment_index"]),
+            "title": seg.get("title"),
+            "description": seg.get("lead"),
+            "url": seg.get("url"),
+            "publishedAt": seg.get("published_at"),
+            "countryIds": seg.get("country_ids") or [],
+            "_envelope": {
+                "chunks": seg["chunks"],
+                "images": seg["images"],
+                "occurrence": seg["occurrence"],
+                "analysis": seg["analysis"],
+                "segment_index": seg["segment_index"],
+            },
+        }
+        for seg in segments
+    ]
 
 
 def _parse_dt(value: str) -> datetime:
