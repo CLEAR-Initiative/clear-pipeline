@@ -8,8 +8,11 @@ by load_from_defs_folder.
 
 Unknown stays unknown: a null from clear-api is not pushed (no series),
 never pushed as 0. ``clear_source_cadence_set`` says which sources have no
-expected cadence. The push replaces the whole group, so a source that leaves
-the list leaves the dashboard; and it fails the run when it cannot be made.
+expected cadence. The relevance counts (#1617) use the pipeline's own grouping
+threshold, ``settings.relevance_threshold``, pushed with them so the dashboard
+names the threshold its share was read at. The push replaces the whole group,
+so a source that leaves the list leaves the dashboard; and it fails the run
+when it cannot be made.
 """
 
 import time
@@ -29,14 +32,17 @@ PUSH_GROUP = "clear_source_scorecard"
 STATUSES = ("NEVER_SEEN", "NO_CADENCE_SET", "NOT_MEASURED", "ON_SCHEDULE", "LATE")
 
 
-def build_scorecard_registry(card: dict[str, Any], pushed_at: float | None = None):
+def build_scorecard_registry(
+    card: dict[str, Any], pushed_at: float | None = None, relevance_threshold: float | None = None
+):
     """Gauges for one scorecard read. Split from the push so it is testable.
 
     Per source (label ``source``): registered, cadence set, cadence, status,
     Signals on the last measured day and over the range, measured days and
     days with no Signal, on-schedule days, freshness, ingest lag (median and
-    p90) and Signals published after they were collected. A None value has no
-    series."""
+    p90), Signals published after they were collected, and the PROCESSED
+    Signals that carry a relevance and those at or above the threshold
+    (#1617). A None value has no series."""
     from prometheus_client import CollectorRegistry, Gauge
 
     reg = CollectorRegistry()
@@ -58,6 +64,8 @@ def build_scorecard_registry(card: dict[str, Any], pushed_at: float | None = Non
     freshness = gauge("clear_source_freshness_seconds", "Seconds since the latest publishedAt")
     lag = gauge("clear_source_ingest_lag_seconds", "collectedAt minus publishedAt over the range", ["quantile"])
     negative = gauge("clear_source_negative_lag_signals", "Signals published after they were collected")
+    scored = gauge("clear_source_scored_signals", "PROCESSED Signals received over the measured days that carry a relevance")
+    relevant = gauge("clear_source_relevant_signals", "Of the scored Signals, those at or above the relevance threshold")
 
     last_by_source: dict[str, int] = {}
     last_day_seen: dict[str, str] = {}
@@ -86,6 +94,16 @@ def build_scorecard_registry(card: dict[str, Any], pushed_at: float | None = Non
         put(lag, row["ingestLagMedianSeconds"], quantile="0.5")
         put(lag, row["ingestLagP90Seconds"], quantile="0.9")
         put(negative, row["negativeLagSignals"])
+        put(scored, row["scoredSignals"])
+        put(relevant, row["relevantSignals"])
+
+    if relevance_threshold is not None:
+        Gauge(
+            "clear_source_relevance_threshold",
+            "The relevance a Signal must reach to count in clear_source_relevant_signals",
+            ["service"],
+            registry=reg,
+        ).labels(**base).set(relevance_threshold)
 
     Gauge(
         "clear_source_scorecard_last_success_timestamp_seconds",
@@ -99,8 +117,9 @@ def build_scorecard_registry(card: dict[str, Any], pushed_at: float | None = Non
 @dg.op
 def push_source_scorecard(context: dg.OpExecutionContext) -> None:
     """Read the scorecard from clear-api and replace the Pushgateway group."""
-    card = clear_api.get_source_scorecard()
-    push_or_raise(PUSH_GROUP, build_scorecard_registry(card))
+    threshold = settings.relevance_threshold
+    card = clear_api.get_source_scorecard(threshold)
+    push_or_raise(PUSH_GROUP, build_scorecard_registry(card, relevance_threshold=threshold))
     counts = {s: sum(1 for r in card["sources"] if r["status"] == s) for s in STATUSES}
     context.log.info("source scorecard pushed: %d sources, %s", len(card["sources"]), counts)
 
