@@ -9,7 +9,7 @@ import dagster as dg
 import pytest
 from botocore.exceptions import ClientError
 
-from clear_pipeline.defs.displacement_flows import displacement_flows_silver
+from clear_pipeline.defs.displacement_flows import displacement_flows_gold, displacement_flows_silver
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import (
     _extract,
     extracted_flow_store,
@@ -22,7 +22,8 @@ from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_fl
     SavedExtractedFlowList,
 )
 from clear_pipeline.defs.gx_pipeline.signal_ids import signal_id
-from clear_pipeline.defs.iceberg_catalog import catalog
+from clear_pipeline.defs.displacement_flows.schemas import SCHEMA
+from clear_pipeline.defs.iceberg_catalog import catalog, ensure_table, overwrite
 from clear_pipeline.signals.config import settings
 
 
@@ -338,6 +339,28 @@ def test_displacement_flows_silver_holds_the_rows_of_every_source_table(tmp_path
         assert dg.materialize([displacement_flows_silver.displacement_flows_silver]).success
         rows = catalog().load_table("silver.displacement_flows").scan().to_arrow().to_pylist()
     assert rows == iom_rows
+
+
+def test_gold_keeps_the_newest_flash_alert_of_each_series(tmp_path):
+    def row(flow_id, series, day, is_latest=True):
+        return {"flow_id": flow_id, "signal_series": series, "recording_date": date(2026, *day),
+                "is_latest": is_latest, "source_provider": "iom_dtm_flash_alerts"}
+    with (
+        patch.object(settings, "iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch.object(settings, "iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+    ):
+        overwrite(ensure_table("silver", "displacement_flows", SCHEMA), [
+            row("nd-older", "North Darfur", (3, 1)),
+            row("nd-newest-1", "North Darfur", (4, 30)),
+            row("nd-newest-2", "North Darfur", (4, 30)),
+            row("nd-old-version", "North Darfur", (5, 1), is_latest=False),
+            row("kordofan", "Kordofan Region", (6, 30)),
+            row("overview", None, (7, 1)),
+        ])
+        result = dg.materialize([displacement_flows_gold.displacement_flows_gold])
+        rows = catalog().load_table("gold.displacement_flows").scan().to_arrow().to_pylist()
+    assert sorted(r["flow_id"] for r in rows) == ["kordofan", "nd-newest-1", "nd-newest-2"]
+    assert result.asset_materializations_for_node("displacement_flows_gold")[0].metadata["series"].value == 2
 
 
 def test_silver_reports_the_parts_it_drops_by_signal_id(tmp_path):
