@@ -213,3 +213,26 @@ def test_signal_record_is_not_pre_routed():
                                          external_id="1", source="dataminr")
     assert rec.pre_routed is False
     assert rec.chunks == [] and rec.images == [] and rec.segment_index is None
+
+
+def test_envelope_round_trips_through_the_signalinput_dict():
+    seg = _segment(True, False, images=(_img(1),))
+    rec = IntakeRecord.from_segment(seg, source="reliefweb", external_id="rw-1",
+                                    segment_index=2, published_at="2026-11-01", title="t")
+    si = {"externalId": "reliefweb:rw-1#s2", "title": "t", "description": "d",
+          "_envelope": rec.envelope_payload()}
+    rebuilt = IntakeRecord.from_signal_input(si, external_id="rw-1#s2", source="reliefweb",
+                                             published_at="2026-11-01")
+    assert rebuilt.chunks == list(seg.chunks) and rebuilt.images == list(seg.images)
+    assert (rebuilt.occurrence, rebuilt.analysis, rebuilt.segment_index) == (True, False, 2)
+    assert rebuilt.pre_routed
+    # The envelope is stripped from the retained dict → never reaches clear-api.
+    assert "_envelope" not in rebuilt.signal_input
+    assert rebuilt.to_signal_input() == {"externalId": "reliefweb:rw-1#s2", "title": "t", "description": "d"}
+
+
+def test_signalinput_without_envelope_is_unchanged():
+    rec = IntakeRecord.from_signal_input({"externalId": "s:1", "title": "t"},
+                                         external_id="1", source="dataminr")
+    assert rec.chunks == [] and rec.images == [] and rec.segment_index is None
+    assert rec.occurrence is None and rec.pre_routed is False

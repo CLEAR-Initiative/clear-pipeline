@@ -50,6 +50,10 @@ ANALYSIS = "analysis"
 BY_SOURCE_KIND = "source_kind"
 BY_JEV = "jev"
 BY_LLM = "llm"
+# A record that was classified at intake (a document segment — C-1661; its
+# occurrence/analysis is already decided per chunk) carries its own route; the
+# cascade is skipped. See ``IntakeRecord.pre_routed``.
+BY_PRECLASSIFIED = "preclassified"
 
 
 @dataclass(frozen=True)
@@ -284,12 +288,23 @@ def route(
     metrics: RouterMetrics | None = None,
 ) -> RoutingDecision:
     """Run the full §4 cascade for one item. ``jev_fn`` and ``llm`` are injectable
-    for tests and so the DAG asset (slice 3) can share one provider across a batch."""
-    decision = gate_source_kind(record)
-    if decision is None:
-        decision = gate_jev(record, jev_fn=jev_fn)
-    if decision is None:
-        decision = gate_llm(record, llm=llm)
+    for tests and so the DAG asset (slice 3) can share one provider across a batch.
+
+    A **pre-routed** record (a document segment, C-1661 — already classified per
+    chunk at intake) skips the cascade and carries its own decision; the gates run
+    only for records the content classifier has not already judged."""
+    if record.pre_routed:
+        decision = RoutingDecision(
+            occurrence=bool(record.occurrence),
+            analysis=bool(record.analysis),
+            decided_by=BY_PRECLASSIFIED,
+        )
+    else:
+        decision = gate_source_kind(record)
+        if decision is None:
+            decision = gate_jev(record, jev_fn=jev_fn)
+        if decision is None:
+            decision = gate_llm(record, llm=llm)
     if metrics is not None:
         metrics.record(decision)
     return decision

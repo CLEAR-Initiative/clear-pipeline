@@ -47,11 +47,32 @@ branch is slice 4 (the absorber), so ``to_signal_input`` is empty until then.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from clear_pipeline.providers.document import ImageRef, Segment
+
+# The key under which a document segment's envelope rides inside the factory's
+# ``signalInput`` dict (the one column the silver → route → context DataFrames
+# carry whole). Stripped before anything reaches clear-api — see
+# :meth:`IntakeRecord.to_signal_input`.
+_ENVELOPE_KEY = "_envelope"
+
+
+def _decode_images(dicts: list[dict]) -> list["ImageRef"]:
+    """Rebuild ``ImageRef``s from their serialized dicts (imported lazily to keep
+    ``intake_record`` out of the ``document → router → intake_record`` cycle).
+    ``bbox`` round-trips through JSON/parquet as a list, so coerce it back."""
+    from clear_pipeline.providers.document import ImageRef
+
+    out: list[ImageRef] = []
+    for d in dicts:
+        d = dict(d)
+        b = d.get("bbox")
+        d["bbox"] = tuple(b) if b is not None else None
+        out.append(ImageRef(**d))
+    return out
 
 
 @dataclass
@@ -139,8 +160,26 @@ class IntakeRecord:
         ``external_id`` is the row key (``source.external_id(record)``), which
         is intentionally *not* the ``<source>:``-prefixed ``externalId`` inside
         the dict — the prefixed id is clear-api framing and stays in
-        ``signal_input``."""
+        ``signal_input``.
+
+        If the dict carries a document segment's envelope (``_envelope`` — placed
+        there by a document source's silver so the factory's DataFrames carry it
+        whole), its chunks / images / route are decoded back onto the record and
+        the key is stripped from the retained ``signal_input`` so it never reaches
+        clear-api. A dict without that key (every signal source) is unchanged."""
         si = signal_input
+        env = si.get(_ENVELOPE_KEY)
+        chunks: list[dict] = []
+        images: list[ImageRef] = []
+        occurrence = analysis = None
+        segment_index = None
+        if env:
+            si = {k: v for k, v in si.items() if k != _ENVELOPE_KEY}
+            chunks = list(env.get("chunks") or [])
+            images = _decode_images(env.get("images") or [])
+            occurrence = env.get("occurrence")
+            analysis = env.get("analysis")
+            segment_index = env.get("segment_index")
         return cls(
             external_id=external_id,
             source=source,
@@ -163,6 +202,11 @@ class IntakeRecord:
             magnitude_unit=si.get("magnitudeUnit"),
             actors=si.get("actors"),
             casualties=si.get("casualties"),
+            chunks=chunks,
+            images=images,
+            occurrence=occurrence,
+            analysis=analysis,
+            segment_index=segment_index,
             signal_input=si,
         )
 
@@ -216,6 +260,20 @@ class IntakeRecord:
         classified at intake), so the fork reads ``occurrence`` / ``analysis``
         instead of running the gate cascade."""
         return self.occurrence is not None or self.analysis is not None
+
+    def envelope_payload(self) -> dict:
+        """The document-segment envelope, serialized for the factory's
+        ``signalInput`` dict (a document source's silver places it under
+        ``_envelope``): chunks + images (as dicts) + the pre-decided route +
+        segment index. The inverse of what :meth:`from_signal_input` decodes, so a
+        record survives the silver → route → context DataFrames intact."""
+        return {
+            "chunks": [dict(c) for c in self.chunks],
+            "images": [asdict(im) for im in self.images],
+            "occurrence": self.occurrence,
+            "analysis": self.analysis,
+            "segment_index": self.segment_index,
+        }
 
     def to_signal_input(self) -> dict:
         """The clear-api ``CreateSignalInput`` the event branch materializes.
