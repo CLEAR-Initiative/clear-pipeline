@@ -23,9 +23,12 @@ that is the one piece that needs a live Dagster run (and an Inès check on the g
 schema) to land safely, so it is deliberately deferred to the cutover step.
 
 V0 simplifications (flagged): a fixed lookback window stands in for a persisted
-poll watermark (idempotent — dedup on report_id / externalId); figure capture
-(``KB_CAPTURE_FIGURES``) and per-document location resolution are deferred;
-in-process PDF text extraction (no spawn-isolated worker yet).
+poll watermark (idempotent — dedup on report_id / externalId); figure capture is
+implemented on the context branch (``figure_capture`` — transcribe + upsert
+``report_figures``) but stays **gated off** behind ``KB_CAPTURE_FIGURES`` and, like
+the rest, dormant until the envelope column is plumbed; per-document location
+resolution is deferred; in-process PDF text extraction (no spawn-isolated worker
+yet).
 """
 
 from __future__ import annotations
