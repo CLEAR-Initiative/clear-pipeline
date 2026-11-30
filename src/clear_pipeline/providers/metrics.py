@@ -107,3 +107,17 @@ def build_heartbeat_registry(running: int, oldest_age_s: float, now: float | Non
 
 def push_heartbeat(running: int, oldest_age_s: float) -> None:
     _push(HEARTBEAT_JOB, lambda: build_heartbeat_registry(running, oldest_age_s))
+
+
+def push_or_raise(job: str, registry) -> None:
+    """Replace the Pushgateway group ``job`` with ``registry``, or raise.
+
+    For a job whose only output is its metrics (the source scorecard, #1615):
+    an unset ``PUSHGATEWAY_URL`` or a failed push fails the run, so the
+    failure sensor pages instead of the dashboard silently going stale."""
+    url = (settings.pushgateway_url or "").strip()
+    if not url:
+        raise RuntimeError("PUSHGATEWAY_URL is not set: the metrics have nowhere to go")
+    from prometheus_client import push_to_gateway
+
+    push_to_gateway(url, job=job, registry=registry, timeout=10)
