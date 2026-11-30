@@ -406,6 +406,7 @@ def test_no_capture_call_when_report_has_no_images(monkeypatch):
 
 # ── datapoint extraction wiring (C-1661 cutover) ──────────────────────────────
 def test_datapoints_run_for_a_document_report(monkeypatch):
+    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log: None)
     monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: True)
     monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps", lambda log: "DP")
     seen = []
@@ -438,6 +439,7 @@ def test_no_datapoint_stack_for_a_signal_only_batch(monkeypatch):
 
 
 def test_datapoints_skipped_when_disabled(monkeypatch):
+    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log: None)
     monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: False)
     built = []
     monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps",
@@ -447,3 +449,43 @@ def test_datapoints_skipped_when_disabled(monkeypatch):
     with patcher:
         summary = ingest_intake_records([seg], embedder=_FakeEmbedder(), log=_LOG)
     assert built == [] and summary["datapoints_extracted"] == 0
+
+
+# ── enrich wiring (C-1661 cutover) ────────────────────────────────────────────
+def test_enrich_flows_context_and_params_into_the_kb_row(monkeypatch):
+    import types
+
+    from clear_pipeline.defs.knowledgebase.document_enrich import EnrichDeps
+
+    params = types.SimpleNamespace(
+        locations=[types.SimpleNamespace(pcode="SD01")], time_range_start="2024-01-01",
+        time_range_end="2024-02-01", event_types=["flood"], need_sectors=["wash"],
+    )
+    fake_deps = EnrichDeps(
+        run_context=lambda doc, chunk, cache_key: "CTX",
+        run_extraction=lambda embedded: params,
+        resolve_location=lambda ref: "loc-1" if ref.pcode == "SD01" else None,
+    )
+    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log: fake_deps)
+    monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: False)
+
+    # A recording embedder so we can assert WHAT got embedded (the contextualized text).
+    embedded_inputs: list[str] = []
+
+    class _RecEmbedder(_FakeEmbedder):
+        def embed(self, texts, *, input_type="document"):
+            embedded_inputs.extend(texts)
+            return super().embed(texts, input_type=input_type)
+
+    patcher, calls = _capture_upsert()
+    seg = _segment_record("rw-1", 0, [_chunk(0, "flooding in gezira", 1, 1)], ana=True,
+                          doc_text="[page 1]\nflooding in gezira", country_ids=["SD"])
+    with patcher:
+        ingest_intake_records([seg], embedder=_RecEmbedder(), log=_LOG)
+    (row,) = calls[0]["chunks"]
+    assert row["contextPrefix"] == "CTX"
+    assert row["embeddedText"] == "CTX\n\nflooding in gezira"
+    assert row["eventTypes"] == ["flood"] and row["needSectors"] == ["wash"]
+    assert row["locationIds"] == ["loc-1", "SD"]  # extracted id + country anchor kept
+    assert row["timeRangeStart"] == "2024-01-01"
+    assert embedded_inputs == ["CTX\n\nflooding in gezira"]  # the contextualized text was embedded
