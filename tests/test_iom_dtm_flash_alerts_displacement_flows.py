@@ -237,7 +237,7 @@ def test_extracted_asset_opens_one_glitchtip_issue_per_run_listing_its_quarantin
     assert first.kwargs["fingerprint"] != second.kwargs["fingerprint"]
 
 
-def test_extracted_answer_is_latest_only_under_the_primary_model():
+def test_extracted_answer_uses_latest_extractor_only_under_the_primary_model():
     s3 = _al_fasher_14_s3()
     _extract_al_fasher_14(s3, "fallback")
     _extract_al_fasher_14(s3, "primary")
@@ -342,9 +342,9 @@ def test_displacement_flows_silver_holds_the_rows_of_every_source_table(tmp_path
 
 
 def test_gold_keeps_the_newest_flash_alert_of_each_series(tmp_path):
-    def row(flow_id, series, day, is_latest=True):
+    def row(flow_id, series, day, uses_latest_extractor=True):
         return {"flow_id": flow_id, "signal_series": series, "recording_date": date(2026, *day),
-                "is_latest": is_latest, "source_provider": "iom_dtm_flash_alerts"}
+                "uses_latest_extractor": uses_latest_extractor, "source_provider": "iom_dtm_flash_alerts"}
     with (
         patch.object(settings, "iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
         patch.object(settings, "iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
@@ -353,7 +353,7 @@ def test_gold_keeps_the_newest_flash_alert_of_each_series(tmp_path):
             row("nd-older", "North Darfur", (3, 1)),
             row("nd-newest-1", "North Darfur", (4, 30)),
             row("nd-newest-2", "North Darfur", (4, 30)),
-            row("nd-old-version", "North Darfur", (5, 1), is_latest=False),
+            row("nd-old-version", "North Darfur", (5, 1), uses_latest_extractor=False),
             row("kordofan", "Kordofan Region", (6, 30)),
             row("overview", None, (7, 1)),
         ])
@@ -376,9 +376,9 @@ def test_silver_reports_the_parts_it_drops_by_signal_id(tmp_path):
     assert materialization.metadata["parts_dropped"].value == {"dd94782d-a69e-5ab1-97ac-1d96a5064035": 1}
 
 
-def test_silver_rows_are_latest_only_under_the_primary_model(tmp_path):
-    assert {r["is_latest"] for r in _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows())} == {True}
-    assert {r["is_latest"] for r in _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows(), "other")} == {False}
+def test_silver_rows_use_latest_extractor_only_under_the_primary_model(tmp_path):
+    assert {r["uses_latest_extractor"] for r in _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows())} == {True}
+    assert {r["uses_latest_extractor"] for r in _silver_rows(tmp_path, _AL_FASHER_14.external_id, _flows(), "other")} == {False}
 
 
 def test_silver_table_holds_the_golden_rows_of_a_saved_answer(tmp_path):

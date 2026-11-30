@@ -22,7 +22,7 @@ SCHEMA = Schema(
     NestedField(13, "destination_locations", ListType(14, StructType(
         NestedField(15, "location_name_raw", StringType(), required=False),
     ), element_required=False), required=False),
-    NestedField(16, "is_latest", BooleanType(), required=False),
+    NestedField(16, "uses_latest_extractor", BooleanType(), required=False),
     NestedField(17, "signal_id", StringType(), required=False),
     NestedField(18, "relevant_text", StringType(), required=False),
     NestedField(19, "source_provider", StringType(), required=False),

@@ -145,14 +145,14 @@ def iom_dtm_flash_alerts_displacement_flows_silver() -> dg.MaterializeResult:
     primary = get_llm_environment_variable("extraction", "MODEL", required=True)
     rows: list[dict] = []
     parts_dropped: dict[str, int] = {}
-    for saved, version, is_latest in extracted_flow_store.read_all(lake.s3_client(), settings.s3_bucket, primary):
+    for saved, version, uses_latest_extractor in extracted_flow_store.read_all(lake.s3_client(), settings.s3_bucket, primary):
         converted = convert_extracted_flows_to_silver_rows(saved)
         # Only the current version's answers tell whether today's prompt still yields such parts.
-        if is_latest and len(converted) < len(saved.flows):
+        if uses_latest_extractor and len(converted) < len(saved.flows):
             parts_dropped[saved.signal_id] = len(saved.flows) - len(converted)
         rows += [{
             **row,
-            "is_latest": is_latest,
+            "uses_latest_extractor": uses_latest_extractor,
             "signal_id": saved.signal_id,
             "country_raw": saved.country_name_raw,
             "signal_series": signal_series(saved.title),
