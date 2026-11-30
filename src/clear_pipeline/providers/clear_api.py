@@ -273,6 +273,22 @@ query PipelineCountriesForSituation {
 }
 """
 
+# Source scorecard v1 (#1615): per data source, volume, days with no Signal,
+# freshness against the expected cadence and ingest lag, computed by clear-api
+# from the stored Signals. Read hourly and exported to the Pushgateway.
+_GET_SOURCE_SCORECARD = """
+query SourceScorecard {
+  sourceScorecard {
+    measuredAt
+    sources {
+      source registered status cadenceDays signals daysMeasured daysWithoutSignal
+      onScheduleDays freshnessSeconds ingestLagMedianSeconds ingestLagP90Seconds negativeLagSignals
+    }
+    series { source day signals onSchedule }
+  }
+}
+"""
+
 # Location-metadata ingests (HAPI, IOM DTM) fetch external rows keyed by admin
 # pcode and need to map them onto clear-api location ids. `locations(level:)`
 # returns the whole admin layer at once so a caller can build a pcode→id map in
@@ -904,6 +920,17 @@ def get_pipeline_countries() -> list[dict[str, Any]]:
     ingests (HAPI ``location_code``, IOM DTM ``Admin0Pcode``)."""
     data = _execute(_GET_PIPELINE_COUNTRIES)
     return data.get("pipelineCountries") or []
+
+
+def get_source_scorecard() -> dict[str, Any]:
+    """The source scorecard over the last 30 days (#1615): ``measuredAt``,
+    ``sources`` (one row per source) and ``series`` (per source and measured
+    day). Unknown values come back as None, never 0."""
+    data = _execute(_GET_SOURCE_SCORECARD, retries=2)
+    card = data.get("sourceScorecard")
+    if not card or not isinstance(card.get("sources"), list):
+        raise RuntimeError("sourceScorecard returned no sources list")
+    return card
 
 
 def get_locations_by_level(level: int) -> list[dict[str, Any]]:
