@@ -271,10 +271,14 @@ def _chunk(i, text, p0, p1):
     return {"chunk_index": i, "page_start": p0, "page_end": p1, "text": text}
 
 
-def _segment_record(external_id, seg_index, chunks, *, occ=True, ana=False, **ov):
+def _segment_record(report_id, seg_index, chunks, *, occ=True, ana=False, **ov):
+    # The factory reconstructs a document record with external_id = the prefixed,
+    # PER-SEGMENT Signal id (`reliefweb:<report_id>#s<i>`); the KB key strips the
+    # `#s<i>` suffix back to report level.
     base = dict(
-        external_id=external_id, source="reliefweb", published_at="2026-11-01",
-        title="Sudan sitrep", lead="\n\n".join(c["text"] for c in chunks),
+        external_id=f"reliefweb:{report_id}#s{seg_index}", source="reliefweb",
+        published_at="2026-11-01", title="Sudan sitrep",
+        lead="\n\n".join(c["text"] for c in chunks),
         url="https://reliefweb.int/report/x", chunks=chunks, segment_index=seg_index,
         occurrence=occ, analysis=ana,
     )

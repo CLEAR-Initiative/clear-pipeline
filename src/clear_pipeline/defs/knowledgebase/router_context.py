@@ -183,10 +183,23 @@ def _chunk_input(rec: "IntakeRecord", chunk: dict, chunk_index: int, embedding: 
     }
 
 
+_SEGMENT_SUFFIX = "#s"
+
+
 def _report_id(rec: "IntakeRecord") -> str:
-    """The KB dedup key for a routed item: ``<source>:<externalId>``. Re-running
-    the router on the same item replaces its KB row (upsert is replace-all per
-    report_id), mirroring how the event branch upserts the gold signal row."""
+    """The KB dedup key. Re-running the router on the same item replaces its KB
+    row (upsert is replace-all per report_id), mirroring how the event branch
+    upserts the gold signal row.
+
+    A **routed signal** keys as ``<source>:<externalId>``. A **document segment**
+    carries the factory's per-segment Signal id as its ``external_id`` —
+    ``<prefix>:<report_id>#s<i>`` (prefixed; unique per occurrence segment so the
+    event branch's uuid5 mint doesn't collide). The KB key is *report*-level, so
+    strip the ``#s<i>`` suffix and don't re-prefix (the id already carries one):
+    all of a report's segments collapse to one ``<prefix>:<report_id>`` and are
+    upserted together (see :func:`ingest_intake_records`)."""
+    if rec.segment_index is not None:
+        return rec.external_id.rsplit(_SEGMENT_SUFFIX, 1)[0]
     return f"{rec.source}:{rec.external_id}"
 
 
