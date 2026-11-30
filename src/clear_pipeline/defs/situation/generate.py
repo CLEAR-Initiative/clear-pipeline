@@ -30,8 +30,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-import dagster as dg
-from dagster import AssetExecutionContext
 from dotenv import load_dotenv
 
 from clear_pipeline.defs.knowledgebase.datapoints_schemas import (
@@ -59,7 +57,6 @@ from clear_pipeline.defs.situation.schemas import (
     Sources,
     StockFlowEstimate,
 )
-from clear_pipeline.defs.reliefweb_partitions import country_partitions
 from clear_pipeline.providers import clear_api, make_llm_provider
 from clear_pipeline.providers.translate import configured_target_locales
 
@@ -67,10 +64,12 @@ load_dotenv(dotenv_path=Path(__file__).resolve().parents[4] / ".env")
 
 logger = logging.getLogger(__name__)
 
-# Country is a Dagster partition: `weekly_situation_analyses` runs once per
-# country (its `context.partition_key` iso3), resolving the name from
-# `clear_api.get_pipeline_countries()`. The old hardcoded POC set is gone — the
-# partition set is what scopes which countries get situation snapshots.
+# This module provides the situation-analysis *generators*
+# (`generate_and_upsert_for_country_{window,year,month}`), resolving the country
+# name from `clear_api.get_pipeline_countries()`. They are invoked on demand — by
+# the manual-upload path (`manual_ingest`) and the analysis agentic DAG — not by a
+# weekly kb asset: the old `weekly_situation_analyses` asset (C-1661) was retired
+# so the context (KB) pipeline no longer triggers country-level analysis.
 
 # Emergency kill-switch - set to "1" / "true" to skip every LLM
 # narrative component and ship a deterministic-only row. Same
@@ -836,86 +835,3 @@ def generate_and_upsert_for_country_month(
         period_label=f"{_MONTH_NAMES[month - 1]} {year}",
         log_context=log_context,
     )
-
-
-@dg.asset(
-    group_name="kb",
-    deps=["kb_upsert"],
-    partitions_def=country_partitions,
-)
-def weekly_situation_analyses(
-    context: AssetExecutionContext,
-    kb_datapoint_aggregations: dict,
-) -> list[dict]:
-    """Generate + upsert the situation-analysis snapshots for THIS country
-    partition (calendar-year-to-date + current month) for the current year.
-
-    Two upstream dependencies - the analysis needs BOTH branches of
-    this week's ingest to be fresh before it runs:
-
-      - ``kb_datapoint_aggregations`` (parameter dep):
-        the yearly × country aggregated_datapoint bucket must be
-        refreshed for the deterministic Datapoints component + as
-        the numeric context prompt-cached across every LLM call.
-
-      - ``kb_upsert`` (``deps=`` dep):
-        the narrative components (AI summary, context risks, hazards,
-        displacement, sectors) all run RAG searches over
-        `knowledgebase`. Without this dep declared, Dagster might
-        run situation-analysis in parallel with the KB upsert and
-        the LLM would ground its narrative in last-week's chunks.
-        We don't consume its output value - pure ordering constraint,
-        hence the `deps=[…]` form rather than a parameter.
-
-    The upstream summary dict is used only to gate on "aggregation
-    refresh actually ran" - we re-fetch aggregations from clear-api
-    to pick up the freshly-inserted rows.
-    """
-    del kb_datapoint_aggregations  # only used to enforce ordering
-
-    iso3 = context.partition_key
-    # Map the partition iso3 back to the country's name + pcode. The generators
-    # resolve the A0 location by PCODE (name-independent), falling back to name.
-    row_by_iso3 = {
-        (c.get("iso3") or "").lower(): c for c in clear_api.get_pipeline_countries()
-    }
-    country = row_by_iso3.get(iso3.lower())
-    if country is None:
-        raise dg.Failure(
-            description=(
-                f"partition {iso3!r} is not in clear-api pipelineCountries — cannot "
-                "resolve a country for situation generation"
-            ),
-        )
-    country_name = country["name"]
-    country_pcode = country.get("pcode")
-
-    now = datetime.now(timezone.utc)
-    year = now.year
-    month = now.month
-
-    # Two snapshots for this country: the calendar-year-to-date view and the
-    # current month. Each reads its own country-scoped aggregated bucket
-    # (yearly-A0 and monthly-A0) for the matching window.
-    summaries: list[dict] = []
-    for summary in (
-        generate_and_upsert_for_country_year(
-            country_name=country_name, country_pcode=country_pcode,
-            year=year, log_context=context.log,
-        ),
-        generate_and_upsert_for_country_month(
-            country_name=country_name, country_pcode=country_pcode,
-            year=year, month=month, log_context=context.log,
-        ),
-    ):
-        if summary is not None:
-            summaries.append(summary)
-
-    context.add_output_metadata({
-        "country": dg.MetadataValue.text(iso3),
-        "snapshots_written": dg.MetadataValue.int(len(summaries)),
-        "year": dg.MetadataValue.int(year),
-        "month": dg.MetadataValue.int(month),
-        "schema_version": dg.MetadataValue.text(SCHEMA_VERSION),
-    })
-    return summaries
