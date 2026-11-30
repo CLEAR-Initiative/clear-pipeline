@@ -72,7 +72,7 @@ def test_maps_record_fields_into_a_kb_chunk():
     with patcher:
         summary = ingest_intake_records([_record()], embedder=emb, log=_LOG)
 
-    assert summary == {"records_ingested": 1, "chunks_inserted": 1, "skipped": 0, "failed": 0, "figures_captured": 0}
+    assert summary == {"records_ingested": 1, "chunks_inserted": 1, "skipped": 0, "failed": 0, "figures_captured": 0, "datapoints_extracted": 0}
     assert len(calls) == 1
     kw = calls[0]
     # Report-level: dedup key is <source>:<externalId>; provenance is the bronze key.
@@ -262,7 +262,7 @@ def test_empty_input_is_a_noop():
     patcher, calls = _capture_upsert()
     with patcher:
         summary = ingest_intake_records([], embedder=_FakeEmbedder(), log=_LOG)
-    assert summary == {"records_ingested": 0, "chunks_inserted": 0, "skipped": 0, "failed": 0, "figures_captured": 0}
+    assert summary == {"records_ingested": 0, "chunks_inserted": 0, "skipped": 0, "failed": 0, "figures_captured": 0, "datapoints_extracted": 0}
     assert calls == []
 
 
@@ -292,9 +292,9 @@ def test_document_segment_uses_its_carried_chunks_not_a_reparse():
     with patcher:
         summary = ingest_intake_records([_segment_record("rw-1", 0, chunks)],
                                         embedder=_FakeEmbedder(), log=_LOG)
-    assert summary == {"records_ingested": 1, "chunks_inserted": 2, "skipped": 0, "failed": 0, "figures_captured": 0}
+    assert summary == {"records_ingested": 1, "chunks_inserted": 2, "skipped": 0, "failed": 0, "figures_captured": 0, "datapoints_extracted": 0}
     (kw,) = calls
-    assert kw["report_id"] == "reliefweb:rw-1"
+    assert kw["report_id"] == "rw-1"
     # The carried chunks are used verbatim — NOT re-chunked from title+lead.
     assert [c["chunkText"] for c in kw["chunks"]] == ["para a", "para b"]
     assert [(c["pageStart"], c["pageEnd"]) for c in kw["chunks"]] == [(1, 1), (2, 2)]
@@ -310,25 +310,28 @@ def test_a_reports_segments_are_upserted_together_with_contiguous_indices():
     # One report → ONE upsert (not one-per-segment, which would overwrite).
     assert len(calls) == 1
     kw = calls[0]
-    assert kw["report_id"] == "reliefweb:rw-1"
+    assert kw["report_id"] == "rw-1"
     assert [c["chunkText"] for c in kw["chunks"]] == ["a", "b", "c"]
     assert [c["chunkIndex"] for c in kw["chunks"]] == [0, 1, 2]  # renumbered across segments
     assert [c["pageStart"] for c in kw["chunks"]] == [1, 2, 3]
-    assert summary == {"records_ingested": 2, "chunks_inserted": 3, "skipped": 0, "failed": 0, "figures_captured": 0}
+    assert summary == {"records_ingested": 2, "chunks_inserted": 3, "skipped": 0, "failed": 0, "figures_captured": 0, "datapoints_extracted": 0}
 
 
-def test_absorber_shape_record_gets_the_same_source_qualified_key():
-    # A record STRAIGHT from the absorber / from_segment carries the BARE report id
-    # (no `reliefweb:` prefix, no `#s` suffix), yet it must key the same report-level
-    # KB id as the factory-prefixed shape — not a bare `rw-5` (Greptile P2).
-    patcher, calls = _capture_upsert()
-    bare = IntakeRecord(
-        external_id="rw-5", source="reliefweb", published_at="2026-11-01", title="t",
-        lead="x", chunks=[_chunk(0, "x", 1, 1)], segment_index=0, occurrence=True, analysis=False,
-    )
-    with patcher:
-        ingest_intake_records([bare], embedder=_FakeEmbedder(), log=_LOG)
-    assert calls[0]["report_id"] == "reliefweb:rw-5"
+def test_both_segment_shapes_key_the_bare_native_report_id():
+    # Both the factory shape (external_id `reliefweb:rw-5#s0`) and the absorber /
+    # from_segment shape (bare `rw-5`) must key the SAME report-level KB id — the
+    # bare native id `rw-5`, which matches the weekly path's existing rows so the
+    # routed upsert REPLACES them (C-1661 cutover; reverses #268's source-qualified
+    # key now that we align to the weekly path).
+    for ext_id in ("rw-5", "reliefweb:rw-5#s0"):
+        patcher, calls = _capture_upsert()
+        rec = IntakeRecord(
+            external_id=ext_id, source="reliefweb", published_at="2026-11-01", title="t",
+            lead="x", chunks=[_chunk(0, "x", 1, 1)], segment_index=0, occurrence=True, analysis=False,
+        )
+        with patcher:
+            ingest_intake_records([rec], embedder=_FakeEmbedder(), log=_LOG)
+        assert calls[0]["report_id"] == "rw-5"
 
 
 def test_signals_and_document_reports_upsert_separately():
@@ -339,7 +342,7 @@ def test_signals_and_document_reports_upsert_separately():
     with patcher:
         ingest_intake_records([signal, seg0, seg1], embedder=_FakeEmbedder(), log=_LOG)
     report_ids = sorted(c["report_id"] for c in calls)
-    assert report_ids == ["reliefweb:rw-9", "sudan_witness:e1"]  # two reports, two upserts
+    assert report_ids == ["rw-9", "sudan_witness:e1"]  # reliefweb bare id, signal source-qualified
 
 
 # ── figure capture (back-half) wiring ─────────────────────────────────────────
@@ -384,7 +387,7 @@ def test_figures_captured_per_report_when_gate_on(monkeypatch):
     # One capture call for the report, images collected across both segments.
     assert len(seen) == 1
     report_id, hashes, deps = seen[0]
-    assert report_id == "reliefweb:rw-1" and hashes == ["h0", "h1"] and deps == "DEPS"
+    assert report_id == "rw-1" and hashes == ["h0", "h1"] and deps == "DEPS"
     assert summary["figures_captured"] == 2
 
 
@@ -399,3 +402,104 @@ def test_no_capture_call_when_report_has_no_images(monkeypatch):
     with patcher:
         summary = ingest_intake_records([seg], embedder=_FakeEmbedder(), log=_LOG)
     assert called == [] and summary["figures_captured"] == 0
+
+
+# ── datapoint extraction wiring (C-1661 cutover) ──────────────────────────────
+def test_datapoints_run_for_a_document_report(monkeypatch):
+    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log: None)
+    monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: True)
+    monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps", lambda log: "DP")
+    seen = []
+
+    def fake_extract(rec, *, report_id, deps, log):
+        seen.append((report_id, rec.doc_text, deps))
+        return True
+
+    monkeypatch.setattr(router_context.document_datapoints, "extract_report_datapoints", fake_extract)
+    patcher, _ = _capture_upsert()
+    seg = _segment_record("rw-1", 0, [_chunk(0, "body", 1, 1)], ana=True,
+                          doc_text="[page 1]\nbody text", country_iso3="sdn")
+    with patcher:
+        summary = ingest_intake_records([seg], embedder=_FakeEmbedder(), log=_LOG)
+    assert summary["datapoints_extracted"] == 1
+    assert seen == [("rw-1", "[page 1]\nbody text", "DP")]  # bare report_id, carried text
+
+
+def test_no_datapoint_stack_for_a_signal_only_batch(monkeypatch):
+    # sudan_witness signals carry no doc_text — the datapoint deps (LLM provider)
+    # must never be built for a signal-only batch.
+    monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: True)
+    built = []
+    monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps",
+                        lambda log: built.append(1))
+    patcher, _ = _capture_upsert()
+    with patcher:
+        summary = ingest_intake_records([_record()], embedder=_FakeEmbedder(), log=_LOG)
+    assert built == [] and summary["datapoints_extracted"] == 0
+
+
+def test_datapoints_skipped_when_disabled(monkeypatch):
+    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log: None)
+    monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: False)
+    built = []
+    monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps",
+                        lambda log: built.append(1))
+    patcher, _ = _capture_upsert()
+    seg = _segment_record("rw-1", 0, [_chunk(0, "b", 1, 1)], ana=True, doc_text="[page 1]\nb")
+    with patcher:
+        summary = ingest_intake_records([seg], embedder=_FakeEmbedder(), log=_LOG)
+    assert built == [] and summary["datapoints_extracted"] == 0
+
+
+# ── enrich wiring (C-1661 cutover) ────────────────────────────────────────────
+def test_enrich_flows_context_and_params_into_the_kb_row(monkeypatch):
+    import types
+
+    from clear_pipeline.defs.knowledgebase.document_enrich import EnrichDeps
+
+    params = types.SimpleNamespace(
+        locations=[types.SimpleNamespace(pcode="SD01")], time_range_start="2024-01-01",
+        time_range_end="2024-02-01", event_types=["flood"], need_sectors=["wash"],
+    )
+    fake_deps = EnrichDeps(
+        run_context=lambda doc, chunk, cache_key: "CTX",
+        run_extraction=lambda embedded: params,
+        resolve_location=lambda ref: "loc-1" if ref.pcode == "SD01" else None,
+    )
+    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log: fake_deps)
+    monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: False)
+
+    # A recording embedder so we can assert WHAT got embedded (the contextualized text).
+    embedded_inputs: list[str] = []
+
+    class _RecEmbedder(_FakeEmbedder):
+        def embed(self, texts, *, input_type="document"):
+            embedded_inputs.extend(texts)
+            return super().embed(texts, input_type=input_type)
+
+    patcher, calls = _capture_upsert()
+    seg = _segment_record("rw-1", 0, [_chunk(0, "flooding in gezira", 1, 1)], ana=True,
+                          doc_text="[page 1]\nflooding in gezira", country_ids=["SD"])
+    with patcher:
+        ingest_intake_records([seg], embedder=_RecEmbedder(), log=_LOG)
+    (row,) = calls[0]["chunks"]
+    assert row["contextPrefix"] == "CTX"
+    assert row["embeddedText"] == "CTX\n\nflooding in gezira"
+    assert row["eventTypes"] == ["flood"] and row["needSectors"] == ["wash"]
+    assert row["locationIds"] == ["loc-1", "SD"]  # extracted id + country anchor kept
+    assert row["timeRangeStart"] == "2024-01-01"
+    assert embedded_inputs == ["CTX\n\nflooding in gezira"]  # the contextualized text was embedded
+
+
+def test_cap_report_chunks_truncates_across_a_reports_segments():
+    from clear_pipeline.defs.knowledgebase.router_context import _cap_report_chunks
+
+    def ch(n):
+        return [_chunk(i, f"c{i}", 1, 1) for i in range(n)]
+
+    # One report, two segments (3 + 2 chunks), limit 4 → keep 3 then 1 (report-level).
+    capped = _cap_report_chunks([(_record(), "rw-1", ch(3)), (_record(), "rw-1", ch(2))], 4, _LOG)
+    assert [len(c) for _, _, c in capped] == [3, 1]
+    # A different report resets the budget.
+    capped2 = _cap_report_chunks([(_record(), "rw-9", ch(5))], 4, _LOG)
+    assert [len(c) for _, _, c in capped2] == [4]

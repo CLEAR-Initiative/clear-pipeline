@@ -164,3 +164,26 @@ def test_extraction_version_busts_cache_when_figures_toggles(monkeypatch):
         "clear_pipeline.defs.knowledgebase.figure_capture.figures_enabled", lambda: True)
     assert src.extraction_version == f"{reliefweb.EXTRACTION_VERSION}+fig"
     assert src.extraction_version != reliefweb.EXTRACTION_VERSION  # distinct → re-extract
+
+
+def test_envelope_carries_doc_text_country_and_publisher():
+    # The fields the context branch's reused enrich + datapoint extraction need —
+    # full report text, country, publisher — survive serialize → silver → rebuild.
+    rec = IntakeRecord.from_segment(
+        Segment(True, True, (_chunk(0, "x", 1, 1),), ()),
+        source="reliefweb", external_id="rw-1", segment_index=0, published_at="2026-11-01",
+        doc_text="[page 1]\nfull report text", country_iso3="sdn",
+        publisher_name="OCHA", publisher_homepage="https://ocha.org",
+    )
+    [si] = reliefweb.build_segment_signal_inputs("rw-1", reliefweb.serialize_segments([rec]), "src-1")
+    rebuilt = IntakeRecord.from_signal_input(si, external_id=si["externalId"], source="reliefweb")
+    assert rebuilt.doc_text == "[page 1]\nfull report text" and rebuilt.country_iso3 == "sdn"
+    assert rebuilt.publisher_name == "OCHA" and rebuilt.publisher_homepage == "https://ocha.org"
+    assert "_envelope" not in rebuilt.to_signal_input()
+
+
+def test_extraction_version_is_v2_so_pre_change_reports_reabsorb():
+    # Bumped for the new carried fields (doc_text/country/publisher): a report
+    # extracted under v1 keys a different revision, so `_extract` re-absorbs it with
+    # the fields instead of reusing a field-less blob and skipping enrich/datapoints.
+    assert reliefweb.EXTRACTION_VERSION == "reliefweb-absorb-v2"

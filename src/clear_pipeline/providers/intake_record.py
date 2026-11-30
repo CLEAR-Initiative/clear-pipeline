@@ -129,6 +129,17 @@ class IntakeRecord:
     chunks: list[dict] = field(default_factory=list)
     images: list["ImageRef"] = field(default_factory=list)
     segment_index: int | None = None
+    # The report's FULL page text (``[page N]``-marked) and its country iso3 —
+    # report-level, carried identically on every segment of a document so the
+    # context branch can drive the reused enrich (doc-level contextualization) and
+    # datapoint extraction (6 domain calls over the whole report) without
+    # re-reading the PDF. Empty / None for a routed signal (no document body).
+    doc_text: str | None = None
+    country_iso3: str | None = None
+    # The report's publisher (from the connector) — carried so datapoint extraction
+    # can resolve the figure/report source attribution, as the weekly path does.
+    publisher_name: str | None = None
+    publisher_homepage: str | None = None
 
     # A document segment classifies at intake (per chunk), so it carries its own
     # route; gate-routed sources leave these None and the router decides. See
@@ -173,6 +184,9 @@ class IntakeRecord:
         images: list[ImageRef] = []
         occurrence = analysis = None
         segment_index = None
+        doc_text = None
+        country_iso3 = None
+        publisher_name = publisher_homepage = None
         if env:
             si = {k: v for k, v in si.items() if k != _ENVELOPE_KEY}
             chunks = list(env.get("chunks") or [])
@@ -180,6 +194,10 @@ class IntakeRecord:
             occurrence = env.get("occurrence")
             analysis = env.get("analysis")
             segment_index = env.get("segment_index")
+            doc_text = env.get("doc_text")
+            country_iso3 = env.get("country_iso3")
+            publisher_name = env.get("publisher_name")
+            publisher_homepage = env.get("publisher_homepage")
         return cls(
             external_id=external_id,
             source=source,
@@ -207,6 +225,10 @@ class IntakeRecord:
             occurrence=occurrence,
             analysis=analysis,
             segment_index=segment_index,
+            doc_text=doc_text,
+            country_iso3=country_iso3,
+            publisher_name=publisher_name,
+            publisher_homepage=publisher_homepage,
             signal_input=si,
         )
 
@@ -223,6 +245,10 @@ class IntakeRecord:
         title: str | None = None,
         lead: str | None = None,
         country_ids: list[str] | None = None,
+        doc_text: str | None = None,
+        country_iso3: str | None = None,
+        publisher_name: str | None = None,
+        publisher_homepage: str | None = None,
     ) -> "IntakeRecord":
         """Build an intake record from one document :class:`~document.Segment`.
 
@@ -252,6 +278,10 @@ class IntakeRecord:
             segment_index=segment_index,
             occurrence=segment.occurrence,
             analysis=segment.analysis,
+            doc_text=doc_text,
+            country_iso3=country_iso3,
+            publisher_name=publisher_name,
+            publisher_homepage=publisher_homepage,
         )
 
     @property
@@ -273,6 +303,10 @@ class IntakeRecord:
             "occurrence": self.occurrence,
             "analysis": self.analysis,
             "segment_index": self.segment_index,
+            "doc_text": self.doc_text,
+            "country_iso3": self.country_iso3,
+            "publisher_name": self.publisher_name,
+            "publisher_homepage": self.publisher_homepage,
         }
 
     def apply_envelope(self, payload: dict | None) -> None:
@@ -289,6 +323,10 @@ class IntakeRecord:
         self.occurrence = payload.get("occurrence")
         self.analysis = payload.get("analysis")
         self.segment_index = payload.get("segment_index")
+        self.doc_text = payload.get("doc_text")
+        self.country_iso3 = payload.get("country_iso3")
+        self.publisher_name = payload.get("publisher_name")
+        self.publisher_homepage = payload.get("publisher_homepage")
 
     def to_signal_input(self) -> dict:
         """The clear-api ``CreateSignalInput`` the event branch materializes.
