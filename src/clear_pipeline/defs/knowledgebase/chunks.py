@@ -36,7 +36,6 @@ import os
 from pathlib import Path
 
 import dagster as dg
-import tiktoken
 from dagster import AssetExecutionContext
 from dotenv import load_dotenv
 
@@ -45,28 +44,19 @@ from clear_pipeline.defs.reliefweb_partitions import (
     country_partitions,
 )
 
+# The chunker now lives in the source-neutral document primitives
+# (``providers.document``); re-exported here under its historical names so the
+# existing importers (``kb_chunks``, ``router_context``, ``manual_ingest``,
+# ``evals.runner``) and their tests are unaffected.
+from clear_pipeline.providers.document import _encoding as _encoding
+from clear_pipeline.providers.document import chunk_pages as _slice_into_chunks
+
 load_dotenv(dotenv_path=Path(__file__).resolve().parents[4] / ".env")
 
 # Country scope is a Dagster partition (see reliefweb_partitions); this stage's
 # S3 layout is `chunks_prefix(iso3)`.
 CHUNK_TOKENS = 800
 CHUNK_OVERLAP_TOKENS = 100
-
-# Lazily-loaded tiktoken encoding — deliberately NOT loaded at import.
-# `get_encoding` downloads the BPE vocab over the network on a cold cache,
-# and this module is imported by every Dagster step worker when the code
-# location reloads. Loading it at import would turn a cold cache or blocked
-# egress into a hang at *step startup* — for every step, not just chunking.
-# Load on first use (in the op body); it's then amortised across the run.
-_ENCODING = None
-
-
-def _encoding():
-    global _ENCODING
-    if _ENCODING is None:
-        _ENCODING = tiktoken.get_encoding("cl100k_base")
-    return _ENCODING
-
 
 def _s3_client():
     from clear_pipeline.providers.s3 import s3_client
@@ -81,66 +71,6 @@ def _chunks_key(iso3: str, report_id: str) -> str:
 def _read_pages(s3, bucket: str, key: str) -> list[dict]:
     body = s3.get_object(Bucket=bucket, Key=key)["Body"].read().decode("utf-8")
     return [json.loads(line) for line in body.splitlines() if line]
-
-
-def _slice_into_chunks(
-    pages: list[dict], *, chunk_tokens: int, overlap_tokens: int,
-) -> list[dict]:
-    """Concatenate pages, encode once, window over token IDs.
-
-    The alternative — chunking per-page — leaves short pages under-
-    represented and long pages sliced arbitrarily. Whole-doc windowing
-    is simpler and produces uniformly-sized chunks; the per-token page
-    map lets us still recover the source pages a chunk spans.
-    """
-    # Build a token stream with an index → page_num side map. `+ 1` on
-    # the encoded page appends a small delimiter's worth so successive
-    # pages don't get glued into a single word by the tokenizer's
-    # boundary handling — using "\n\n" between pages is enough.
-    enc = _encoding()
-    token_ids: list[int] = []
-    token_to_page: list[int] = []
-    for page in pages:
-        page_tokens = enc.encode(page["text"])
-        token_ids.extend(page_tokens)
-        token_to_page.extend([page["page_num"]] * len(page_tokens))
-        # Separator tokens; count against the page they follow so they
-        # don't distort chunk boundaries.
-        sep_tokens = enc.encode("\n\n")
-        token_ids.extend(sep_tokens)
-        token_to_page.extend([page["page_num"]] * len(sep_tokens))
-
-    if not token_ids:
-        return []
-
-    chunks: list[dict] = []
-    step = chunk_tokens - overlap_tokens
-    if step <= 0:
-        raise ValueError(
-            f"Overlap {overlap_tokens} must be less than chunk size "
-            f"{chunk_tokens}",
-        )
-
-    for start in range(0, len(token_ids), step):
-        end = min(start + chunk_tokens, len(token_ids))
-        window = token_ids[start:end]
-        if not window:
-            break
-        text = enc.decode(window).strip()
-        if not text:
-            continue
-        page_start = token_to_page[start]
-        page_end = token_to_page[end - 1]
-        chunks.append({
-            "chunk_index": len(chunks),
-            "page_start": page_start,
-            "page_end": page_end,
-            "text": text,
-        })
-        if end == len(token_ids):
-            break
-
-    return chunks
 
 
 @dg.asset(group_name="kb", partitions_def=country_partitions)

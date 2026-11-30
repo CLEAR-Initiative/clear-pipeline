@@ -1,0 +1,95 @@
+"""ReliefWeb gx adapter (C-1661 slice 4): the per-segment fan-out builder and the
+thin GXSource glue. The absorber itself is tested in test_document_absorber; here
+we pin the silver-dict shape, the per-segment externalId, and the envelope that
+rides inside signalInput (which IntakeRecord.from_signal_input decodes back)."""
+
+import json
+
+from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
+from clear_pipeline.providers.document import ImageRef, Segment
+from clear_pipeline.providers.intake_record import IntakeRecord
+from clear_pipeline.providers.kb_sources import reliefweb
+
+
+def _chunk(i, text, p0, p1):
+    return {"chunk_index": i, "page_start": p0, "page_end": p1, "text": text}
+
+
+def _seg_record(report_id, idx, occ, ana, chunks, images=()):
+    seg = Segment(occ, ana, tuple(chunks), tuple(images))
+    return IntakeRecord.from_segment(seg, source="reliefweb", external_id=report_id,
+                                     segment_index=idx, published_at="2026-11-01",
+                                     url="https://reliefweb.int/r", title="Sudan sitrep",
+                                     country_ids=["loc-sdn"])
+
+
+def _img(page):
+    return ImageRef(page=page, s3_key=f"s3://f/{page}.png", content_hash=f"h{page}",
+                    kind_hint="chart", is_full_page=False, bbox=(0.0, 0.0, 1.0, 1.0))
+
+
+def test_segment_external_id_is_prefixed_and_per_segment():
+    assert reliefweb.segment_external_id("rw-9", 2) == "reliefweb:rw-9#s2"
+    assert reliefweb.segment_external_id("rw-9", 0).startswith(reliefweb.ID_PREFIX)
+
+
+def test_build_segment_signal_inputs_shape_and_identity():
+    recs = [_seg_record("rw-1", 0, True, False, [_chunk(0, "occ", 1, 1)]),
+            _seg_record("rw-1", 1, False, True, [_chunk(0, "ana", 2, 2)])]
+    segments = reliefweb.serialize_segments(recs)
+    sis = reliefweb.build_segment_signal_inputs("rw-1", segments, source_id="src-9")
+    assert [si["externalId"] for si in sis] == ["reliefweb:rw-1#s0", "reliefweb:rw-1#s1"]
+    assert all(si["sourceId"] == "src-9" for si in sis)
+    assert sis[0]["description"] == "occ" and sis[0]["title"] == "Sudan sitrep"
+    assert sis[0]["countryIds"] == ["loc-sdn"]
+    # The envelope rides inside each signalInput.
+    assert sis[0]["_envelope"]["occurrence"] is True and sis[0]["_envelope"]["analysis"] is False
+    assert [c["text"] for c in sis[1]["_envelope"]["chunks"]] == ["ana"]
+
+
+def test_envelope_decodes_back_through_from_signal_input():
+    # The full encode→decode loop: absorb record → serialize → silver dict → the
+    # factory rebuilds the record from signalInput and gets the envelope back.
+    rec = _seg_record("rw-1", 3, True, True, [_chunk(0, "both", 5, 6)], images=(_img(5),))
+    [si] = reliefweb.build_segment_signal_inputs("rw-1", reliefweb.serialize_segments([rec]), "src-1")
+    rebuilt = IntakeRecord.from_signal_input(si, external_id=si["externalId"], source="reliefweb")
+    assert rebuilt.pre_routed and (rebuilt.occurrence, rebuilt.analysis) == (True, True)
+    assert [c["text"] for c in rebuilt.chunks] == ["both"]
+    assert rebuilt.images == [_img(5)]
+    assert rebuilt.segment_index == 3
+    assert "_envelope" not in rebuilt.to_signal_input()  # stripped before clear-api
+
+
+def test_apply_envelope_restores_from_the_separate_column():
+    # The factory's route/context path: signalInput is CLEAN, the envelope arrives
+    # in a separate column and is applied.
+    rec = _seg_record("rw-1", 1, False, True, [_chunk(0, "x", 1, 1)])
+    payload = rec.envelope_payload()
+    clean = IntakeRecord.from_signal_input({"externalId": "reliefweb:rw-1#s1", "title": "t"},
+                                           external_id="reliefweb:rw-1#s1", source="reliefweb")
+    assert not clean.pre_routed  # nothing yet
+    clean.apply_envelope(payload)
+    assert clean.pre_routed and clean.analysis is True
+    assert [c["text"] for c in clean.chunks] == ["x"] and clean.segment_index == 1
+    clean.apply_envelope(None)  # no-op for a signal row
+    assert clean.pre_routed  # unchanged
+
+
+# ── Thin adapter glue ────────────────────────────────────────────────────────
+def test_adapter_to_silver_inputs_delegates_to_the_builder():
+    src = ReliefWebGXSource()
+    record = {"report_id": "rw-7", "published_at": "2026-11-01", "docs": []}
+    extraction = {"segments": reliefweb.serialize_segments(
+        [_seg_record("rw-7", 0, True, False, [_chunk(0, "occ", 1, 1)])])}
+    sis = src.to_silver_inputs(record, "src-7", extraction)
+    assert [si["externalId"] for si in sis] == ["reliefweb:rw-7#s0"]
+
+
+def test_adapter_raw_bytes_round_trips_and_ids():
+    src = ReliefWebGXSource()
+    record = {"report_id": "rw-7", "published_at": "2026-11-01T00:00:00Z", "docs": []}
+    assert json.loads(src.raw_bytes(record)) == record
+    assert src.parse(src.raw_bytes(record)) == record
+    assert src.external_id(record) == "reliefweb:rw-7"
+    assert src.published_at(record) == "2026-11-01T00:00:00Z"
+    assert src.id_prefix == "reliefweb:" and src.source == "reliefweb"

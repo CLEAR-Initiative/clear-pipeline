@@ -29,12 +29,50 @@ instead of retaining it) is deliberately left to a later slice; the per-source
 ``event_type`` / ``relevance`` / ``glide_code`` are populated by the
 ``classify`` stage, which still runs after silver in V0; they are ``None`` on a
 freshly absorbed record until classification folds onto the record (slice 3).
+
+**Document segments (C-1661 slice 3).** A document source (ReliefWeb, manual
+uploads) does not reduce to one item — a report fans out into **segments**
+(runs of chunks sharing one occurrence/analysis label; see
+``providers.document``). Each segment becomes one intake record via
+:meth:`IntakeRecord.from_segment`, which — unlike ``from_signal_input`` — builds
+the record *from* the parsed envelope rather than from a retained clear-api dict
+(the "invert ownership" this module defers for signal sources). Such a record
+**carries its envelope**: the segment's ``chunks`` and figure ``images``, so the
+context branch embeds them without re-parsing the PDF, and the event branch has
+the images too. It also classifies *at intake* (per chunk), so it carries its
+own ``occurrence`` / ``analysis`` route rather than leaving the gate cascade to
+decide — ``pre_routed`` is True. Building its ``signal_input`` for the event
+branch is slice 4 (the absorber), so ``to_signal_input`` is empty until then.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from clear_pipeline.providers.document import ImageRef, Segment
+
+# The key under which a document segment's envelope rides inside the factory's
+# ``signalInput`` dict (the one column the silver → route → context DataFrames
+# carry whole). Stripped before anything reaches clear-api — see
+# :meth:`IntakeRecord.to_signal_input`.
+_ENVELOPE_KEY = "_envelope"
+
+
+def _decode_images(dicts: list[dict]) -> list["ImageRef"]:
+    """Rebuild ``ImageRef``s from their serialized dicts (imported lazily to keep
+    ``intake_record`` out of the ``document → router → intake_record`` cycle).
+    ``bbox`` round-trips through JSON/parquet as a list, so coerce it back."""
+    from clear_pipeline.providers.document import ImageRef
+
+    out: list[ImageRef] = []
+    for d in dicts:
+        d = dict(d)
+        b = d.get("bbox")
+        d["bbox"] = tuple(b) if b is not None else None
+        out.append(ImageRef(**d))
+    return out
 
 
 @dataclass
@@ -82,6 +120,22 @@ class IntakeRecord:
     relevance: float | None = None     # 0-1 relevance gate
     glide_code: str | None = None      # PRIMARY disaster type
 
+    # ── document envelope (C-1661: present only on a document segment) ────
+    # A segment carries its parsed chunks + figure crops so the context branch
+    # embeds them with no re-parse and the event branch has the images too;
+    # ``segment_index`` is its position within the fanned-out document (the
+    # document's own id stays ``external_id``, so the KB dedup key is still
+    # ``<source>:<external_id>`` at document granularity).
+    chunks: list[dict] = field(default_factory=list)
+    images: list["ImageRef"] = field(default_factory=list)
+    segment_index: int | None = None
+
+    # A document segment classifies at intake (per chunk), so it carries its own
+    # route; gate-routed sources leave these None and the router decides. See
+    # ``pre_routed``.
+    occurrence: bool | None = None
+    analysis: bool | None = None
+
     # ── retained clear-api input (V0: the event branch's materialization) ─
     # Kept verbatim so `to_signal_input()` is byte-identical to pre-router
     # silver. Not part of the routing surface — the router reads the typed
@@ -106,8 +160,26 @@ class IntakeRecord:
         ``external_id`` is the row key (``source.external_id(record)``), which
         is intentionally *not* the ``<source>:``-prefixed ``externalId`` inside
         the dict — the prefixed id is clear-api framing and stays in
-        ``signal_input``."""
+        ``signal_input``.
+
+        If the dict carries a document segment's envelope (``_envelope`` — placed
+        there by a document source's silver so the factory's DataFrames carry it
+        whole), its chunks / images / route are decoded back onto the record and
+        the key is stripped from the retained ``signal_input`` so it never reaches
+        clear-api. A dict without that key (every signal source) is unchanged."""
         si = signal_input
+        env = si.get(_ENVELOPE_KEY)
+        chunks: list[dict] = []
+        images: list[ImageRef] = []
+        occurrence = analysis = None
+        segment_index = None
+        if env:
+            si = {k: v for k, v in si.items() if k != _ENVELOPE_KEY}
+            chunks = list(env.get("chunks") or [])
+            images = _decode_images(env.get("images") or [])
+            occurrence = env.get("occurrence")
+            analysis = env.get("analysis")
+            segment_index = env.get("segment_index")
         return cls(
             external_id=external_id,
             source=source,
@@ -130,14 +202,101 @@ class IntakeRecord:
             magnitude_unit=si.get("magnitudeUnit"),
             actors=si.get("actors"),
             casualties=si.get("casualties"),
+            chunks=chunks,
+            images=images,
+            occurrence=occurrence,
+            analysis=analysis,
+            segment_index=segment_index,
             signal_input=si,
         )
+
+    @classmethod
+    def from_segment(
+        cls,
+        segment: "Segment",
+        *,
+        source: str,
+        external_id: str,
+        segment_index: int,
+        published_at: str | None = None,
+        url: str | None = None,
+        title: str | None = None,
+        lead: str | None = None,
+        country_ids: list[str] | None = None,
+    ) -> "IntakeRecord":
+        """Build an intake record from one document :class:`~document.Segment`.
+
+        The record **owns** the segment's envelope — its ``chunks`` and figure
+        ``images`` travel on the record, so the context branch embeds them with
+        no re-parse and the event branch has the images too. The segment is
+        already labelled (per-chunk classifier), so its ``occurrence`` /
+        ``analysis`` route is carried here rather than re-derived by the gate
+        cascade (``pre_routed`` is True).
+
+        ``external_id`` is the **document's** id, shared by all its segments, so
+        the KB dedup key stays ``<source>:<external_id>`` at document
+        granularity; ``segment_index`` disambiguates the segments within.
+        ``lead`` defaults to the segment's text (its routable/readable summary);
+        the authoritative payload is ``chunks``. ``signal_input`` is left empty —
+        the event-branch materialization is slice 4."""
+        return cls(
+            external_id=external_id,
+            source=source,
+            published_at=published_at,
+            title=title,
+            lead=lead if lead is not None else segment.text,
+            url=url,
+            country_ids=country_ids or [],
+            chunks=list(segment.chunks),
+            images=list(segment.images),
+            segment_index=segment_index,
+            occurrence=segment.occurrence,
+            analysis=segment.analysis,
+        )
+
+    @property
+    def pre_routed(self) -> bool:
+        """True when the record carries its own route (a document segment
+        classified at intake), so the fork reads ``occurrence`` / ``analysis``
+        instead of running the gate cascade."""
+        return self.occurrence is not None or self.analysis is not None
+
+    def envelope_payload(self) -> dict:
+        """The document-segment envelope, serialized for the factory's
+        ``signalInput`` dict (a document source's silver places it under
+        ``_envelope``): chunks + images (as dicts) + the pre-decided route +
+        segment index. The inverse of what :meth:`from_signal_input` decodes, so a
+        record survives the silver → route → context DataFrames intact."""
+        return {
+            "chunks": [dict(c) for c in self.chunks],
+            "images": [asdict(im) for im in self.images],
+            "occurrence": self.occurrence,
+            "analysis": self.analysis,
+            "segment_index": self.segment_index,
+        }
+
+    def apply_envelope(self, payload: dict | None) -> None:
+        """Restore a document segment's envelope from the factory's separate
+        ``envelope`` column. The silver → route → context DataFrames carry the
+        envelope OUTSIDE ``signalInput`` (it is stripped there so it never reaches
+        clear-api on the event branch), so ``_route`` / ``_context`` call this
+        after rebuilding the record from ``signalInput``. No-op for a signal row
+        (``payload`` is ``None``)."""
+        if not payload:
+            return
+        self.chunks = list(payload.get("chunks") or [])
+        self.images = _decode_images(payload.get("images") or [])
+        self.occurrence = payload.get("occurrence")
+        self.analysis = payload.get("analysis")
+        self.segment_index = payload.get("segment_index")
 
     def to_signal_input(self) -> dict:
         """The clear-api ``CreateSignalInput`` the event branch materializes.
 
         V0: the retained source dict, unchanged — so the event path is
-        byte-for-byte identical to pre-router silver."""
+        byte-for-byte identical to pre-router silver. A document segment has no
+        retained dict (``signal_input`` is empty) — building one from the segment
+        is slice 4."""
         return self.signal_input
 
     @property
