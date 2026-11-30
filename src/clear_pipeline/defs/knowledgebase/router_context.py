@@ -198,27 +198,26 @@ def _report_id(rec: "IntakeRecord") -> str:
     upserts the gold signal row.
 
     A **routed signal** keys as ``<source>:<externalId>``. A **document segment**
-    keys at *report* level, collapsing a report's segments to one key so they
-    upsert together (see :func:`ingest_intake_records`). Two segment shapes reach
-    here and must normalize to the SAME key: the factory rebuilds ``external_id``
-    already source-prefixed and per-segment (``reliefweb:rw-1#s0``), while a record
-    straight from the absorber / :meth:`IntakeRecord.from_segment` carries the bare
-    report id (``rw-1``). So strip any ``#s<i>`` suffix, then source-qualify only
-    if it is not already (never double-prefix).
+    keys at *report* level by the source's **native report id** — the id the
+    source's existing KB rows already use — so the routed upsert REPLACES them
+    instead of creating a duplicate KB report (C-1661 cutover). For ReliefWeb the
+    weekly path keys both its KB chunks (``upsert.py``) and ``report_figures``
+    (``figures.py``) by the bare ReliefWeb id, so the gx path must too.
 
-    CUTOVER PREREQUISITE (C-1661 slice 6 — tracked, not done here): this keys a
-    ReliefWeb report ``reliefweb:<id>``, but the *weekly* KB path keys the SAME
-    report by the **bare** ``<id>`` (``kb_sources/reliefweb`` → ``upsert.py`` and
-    ``figures.py`` both pass the bare ReliefWeb id). KB replacement is per
-    ``report_id``, so while BOTH paths run a report lands under two keys — a
-    duplicate KB report. This is harmless until ``router_context_active`` is
-    enabled for reliefweb (the context branch is SHADOW by default, so merging
-    writes nothing). Before enabling it, align the keys — the gx path must key by
-    the bare id to REPLACE the existing weekly rows (and ``report_figures``), not
-    duplicate them — and retire the weekly front-end in the same step."""
+    Recover that native id from the segment's ``external_id``: strip the ``#s<i>``
+    suffix, then strip the ``<source>:`` prefix that ``segment_external_id`` added.
+    Two shapes reach here and both normalize to the same native id — the factory
+    rebuilds it source-prefixed and per-segment (``reliefweb:rw-1#s0`` → ``rw-1``),
+    while a record straight from the absorber / :meth:`IntakeRecord.from_segment`
+    carries the bare report id already (``rw-1`` → ``rw-1``).
+
+    (A future document source whose native report id carries its own namespace —
+    e.g. manual upload's content-addressed ``<source>:<sha>`` — reconciles its KB
+    key convention when it is wired to the router; only ReliefWeb is live today.)"""
     if rec.segment_index is not None:
         base = rec.external_id.rsplit(_SEGMENT_SUFFIX, 1)[0]
-        return base if base.startswith(f"{rec.source}:") else f"{rec.source}:{base}"
+        prefix = f"{rec.source}:"
+        return base[len(prefix):] if base.startswith(prefix) else base
     return f"{rec.source}:{rec.external_id}"
 
 
