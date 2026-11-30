@@ -60,6 +60,11 @@ class ReliefWebGXSource:
     id_prefix: str = reliefweb.ID_PREFIX
     raw_format: tuple[str, str] = ("json", "application/json")
     lookback_days: int = 7
+    # Weekly document poll — a cron schedule (not a poll sensor). Tuesday 07:00 UTC,
+    # an hour after the legacy ``reliefweb_fetch_schedule`` (06:00) so the two don't
+    # collide during the parallel validation cycle. Built STOPPED by the factory;
+    # the operator enables it for the dev run, then the cutover.
+    schedule_cron: str = "0 7 * * TUE"
 
     @property
     def source(self) -> str:

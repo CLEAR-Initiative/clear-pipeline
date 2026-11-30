@@ -1298,4 +1298,17 @@ def build_gx_source_assets(source: GXSource) -> list:
             default_interval_minutes=poll_interval_minutes,
             default_status=dg.DefaultSensorStatus.RUNNING,
         ))
+    # A source with a fixed cadence (ReliefWeb's weekly document poll) gets a cron
+    # schedule instead of a poll sensor. Default STOPPED: the full gx run includes
+    # the (unconditional) event push, so it is enabled deliberately — by the
+    # operator for the dev-run validation, then for the production cutover.
+    schedule_cron = getattr(source, "schedule_cron", None)
+    if schedule_cron is not None:
+        defs.append(dg.ScheduleDefinition(
+            name=f"{src}_gx_schedule",
+            job=job,
+            cron_schedule=schedule_cron,
+            execution_timezone="UTC",
+            default_status=dg.DefaultScheduleStatus.STOPPED,
+        ))
     return defs
