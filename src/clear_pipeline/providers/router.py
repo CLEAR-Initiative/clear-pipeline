@@ -218,6 +218,33 @@ def gate_llm(record: IntakeRecord, *, llm: LLMProvider | None = None) -> Routing
     )
 
 
+def classify_text(text: str, *, llm: LLMProvider | None = None) -> RoutingDecision:
+    """Occurrence/analysis for a raw text span — a report chunk (C-1661).
+
+    Uses the LLM gate's contract (the same ``_ROUTER_SYSTEM`` prompt and
+    ``_RouteLabels`` schema as :func:`gate_llm`) over plain text instead of an
+    IntakeRecord's bounded surface, so a chunk's occurrence/analysis judgement
+    stays consistent with the item-level router. The document sectionizer
+    (``providers.document``) labels each chunk with this, then groups
+    like-labelled runs into segments. One
+    structured LLM call; always decides. ``decided_by`` is ``BY_LLM`` — Jev's
+    title/lead/span surface has no meaning for a free chunk, so there is no
+    cheap gate to try first."""
+    provider = llm or make_llm_provider("signal")
+    out = provider.complete_structured(
+        system=_ROUTER_SYSTEM,
+        user=f"Content:\n{text}",
+        schema=_RouteLabels,
+        max_tokens=256,
+        cache_key=_ROUTER_PROMPT_VERSION,
+    )
+    return RoutingDecision(
+        occurrence=bool(out.occurrence),
+        analysis=bool(out.analysis),
+        decided_by=BY_LLM,
+    )
+
+
 # ── Metrics — the ticket asks us to measure the LLM fallback rate/cost ─────────
 @dataclass
 class RouterMetrics:
