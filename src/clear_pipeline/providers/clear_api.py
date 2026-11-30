@@ -278,12 +278,13 @@ query PipelineCountriesForSituation {
 # freshness against the expected cadence and ingest lag, computed by clear-api
 # from the stored Signals. Read hourly and exported to the Pushgateway.
 _GET_SOURCE_SCORECARD = """
-query SourceScorecard {
-  sourceScorecard {
+query SourceScorecard($relevanceThreshold: Float) {
+  sourceScorecard(input: { relevanceThreshold: $relevanceThreshold }) {
     measuredAt
     sources {
       source registered status cadenceDays signals daysMeasured daysWithoutSignal
       onScheduleDays freshnessSeconds ingestLagMedianSeconds ingestLagP90Seconds negativeLagSignals
+      scoredSignals relevantSignals
     }
     series { source day signals onSchedule }
   }
@@ -923,11 +924,12 @@ def get_pipeline_countries() -> list[dict[str, Any]]:
     return data.get("pipelineCountries") or []
 
 
-def get_source_scorecard() -> dict[str, Any]:
+def get_source_scorecard(relevance_threshold: float) -> dict[str, Any]:
     """The source scorecard over the last 30 days (#1615): ``measuredAt``,
     ``sources`` (one row per source) and ``series`` (per source and measured
-    day). Unknown values come back as None, never 0."""
-    data = _execute(_GET_SOURCE_SCORECARD, retries=2)
+    day). Each source also counts its scored Signals and those at or above
+    ``relevance_threshold`` (#1617). Unknown values come back as None, never 0."""
+    data = _execute(_GET_SOURCE_SCORECARD, {"relevanceThreshold": relevance_threshold}, retries=2)
     card = data.get("sourceScorecard")
     if not card or not isinstance(card.get("sources"), list):
         raise RuntimeError("sourceScorecard returned no sources list")
