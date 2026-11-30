@@ -22,9 +22,11 @@ EXPECTED_REQUIRED = {
     "idmc",
     "inso",
     "iom_dtm_flash_alerts",
-    "reliefweb",
     "sudan_witness",
 }
+# `reliefweb` is deliberately NOT here: it is an aggregator, so a signal attributes
+# to the report's PUBLISHER (resolveDataSource, create-on-miss), not a fixed
+# "reliefweb" row. `ReliefWebGXSource.requires_data_source_row = False` excludes it.
 
 # Registered, but never resolved here: clear-api creates these signals (an
 # analyst, or POST /api/x/ingest), so a missing row breaks a clear-api mutation
