@@ -86,7 +86,7 @@ from clear_pipeline.providers.event import ACTIVE_EVENTS_WINDOW_DAYS
 from clear_pipeline.signals.config import settings
 
 _BRONZE_COLUMNS = ["externalId", "publishedAt", "s3Key"]
-_SILVER_COLUMNS = ["externalId", "signalId", "publishedAt", "title", "description", "severity"]
+_SILVER_COLUMNS = ["externalId", "signalId", "publishedAt", "title", "description", "severity", "envelope"]
 
 # Concurrency pool shared by every asset that writes a source's gold table
 # (see the module docstring and deploy/dagster.yaml's `concurrency.pools`).
@@ -149,7 +149,7 @@ def _already_synced(polled_hash: str | None, gold_hash: str | None, pushed_state
 # only for these; all other sources keep the plain silver → reconcile path.
 # NOTE: `iom_dtm_flash_alerts` is deliberately EXCLUDED until its displacement-flows
 # integration lands — do not add it here before then.
-ROUTER_SOURCES: frozenset[str] = frozenset({"sudan_witness"})
+ROUTER_SOURCES: frozenset[str] = frozenset({"sudan_witness", "reliefweb"})
 
 
 def build_gx_source_assets(source: GXSource) -> list:
@@ -388,6 +388,12 @@ def build_gx_source_assets(source: GXSource) -> list:
                 "lng": intake.lng,
                 "geoparsedData": intake.geoparsed_data,
                 "signalInput": signal_input,
+                # Document segment's envelope (chunks / images / pre-decided route),
+                # carried in a column OF ITS OWN — never inside `signalInput`, which
+                # is the stripped clear-api input the event/gold/push path reads.
+                # `_route`/`_context` restore it via `apply_envelope`. None for a
+                # routed signal (not pre_routed), so existing sources are unchanged.
+                "envelope": intake.envelope_payload() if intake.pre_routed else None,
             })
 
         context.add_output_metadata({"rows": len(rows), "quarantined": quarantined, "id_failed": id_failed})
@@ -453,6 +459,10 @@ def build_gx_source_assets(source: GXSource) -> list:
                 # None) so it is on the routing surface AND carried to the context
                 # branch. A common field, extracted once, shared by both branches.
                 rec.event_type = row.get("eventType")
+                # Restore the document envelope (dropped from `signalInput`): a
+                # pre-routed segment then short-circuits the gate cascade to its
+                # carried occurrence/analysis decision. No-op for a signal row.
+                rec.apply_envelope(row.get("envelope"))
                 d = route(rec, llm=llm, metrics=metrics)
                 occ.append(d.occurrence)
                 ana.append(d.analysis)
@@ -540,6 +550,9 @@ def build_gx_source_assets(source: GXSource) -> list:
             )
             # Classified before the fork (see `_route`) — carry it to the KB chunk.
             rec.event_type = row.get("eventType")
+            # Restore the document envelope so `ingest_intake_records` embeds the
+            # carried chunks (no re-parse) and figure capture sees `rec.images`.
+            rec.apply_envelope(row.get("envelope"))
             records.append(rec)
         summary = ingest_intake_records(records, embedder=make_embedding_provider(), log=context.log)
         context.log.info(

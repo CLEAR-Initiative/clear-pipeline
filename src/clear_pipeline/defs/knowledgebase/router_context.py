@@ -204,7 +204,18 @@ def _report_id(rec: "IntakeRecord") -> str:
     already source-prefixed and per-segment (``reliefweb:rw-1#s0``), while a record
     straight from the absorber / :meth:`IntakeRecord.from_segment` carries the bare
     report id (``rw-1``). So strip any ``#s<i>`` suffix, then source-qualify only
-    if it is not already (never double-prefix)."""
+    if it is not already (never double-prefix).
+
+    CUTOVER PREREQUISITE (C-1661 slice 6 — tracked, not done here): this keys a
+    ReliefWeb report ``reliefweb:<id>``, but the *weekly* KB path keys the SAME
+    report by the **bare** ``<id>`` (``kb_sources/reliefweb`` → ``upsert.py`` and
+    ``figures.py`` both pass the bare ReliefWeb id). KB replacement is per
+    ``report_id``, so while BOTH paths run a report lands under two keys — a
+    duplicate KB report. This is harmless until ``router_context_active`` is
+    enabled for reliefweb (the context branch is SHADOW by default, so merging
+    writes nothing). Before enabling it, align the keys — the gx path must key by
+    the bare id to REPLACE the existing weekly rows (and ``report_figures``), not
+    duplicate them — and retire the weekly front-end in the same step."""
     if rec.segment_index is not None:
         base = rec.external_id.rsplit(_SEGMENT_SUFFIX, 1)[0]
         return base if base.startswith(f"{rec.source}:") else f"{rec.source}:{base}"

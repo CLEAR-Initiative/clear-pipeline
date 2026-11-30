@@ -93,3 +93,74 @@ def test_adapter_raw_bytes_round_trips_and_ids():
     assert src.external_id(record) == "reliefweb:rw-7"
     assert src.published_at(record) == "2026-11-01T00:00:00Z"
     assert src.id_prefix == "reliefweb:" and src.source == "reliefweb"
+
+
+# ── extract: the figure-crop seam (C-1661 activation) ─────────────────────────
+class _FakeS3:
+    def __init__(self):
+        self.puts = []
+
+    def put_object(self, *, Bucket, Key, Body, ContentType):
+        self.puts.append({"Bucket": Bucket, "Key": Key, "Body": Body, "ContentType": ContentType})
+
+
+_DOC = {"source": "reliefweb", "report_id": "rw-1", "pdf_s3_key": "s3/rw-1.pdf",
+        "title": "T", "published_at": "2026-11-01"}
+
+
+def _patch_extract(monkeypatch, *, figures, captured):
+    s3 = _FakeS3()
+    monkeypatch.setenv("S3_BUCKET", "bkt")
+    monkeypatch.setattr("clear_pipeline.providers.s3.s3_client", lambda: s3)
+    monkeypatch.setattr(
+        "clear_pipeline.defs.knowledgebase.figure_capture.figures_enabled", lambda: figures)
+    monkeypatch.setattr(
+        "clear_pipeline.providers.document_absorber.absorb_report",
+        lambda docs, **kw: captured.update(kw, docs=docs) or [])
+    return s3
+
+
+def test_extract_passes_no_cropper_when_figures_disabled(monkeypatch):
+    captured: dict = {}
+    _patch_extract(monkeypatch, figures=False, captured=captured)
+    ReliefWebGXSource().extract({"report_id": "rw-1", "docs": [_DOC]})
+    assert captured["crop_pdf"] is None  # off → absorber crops nothing
+
+
+def test_extract_wires_crop_and_content_addressed_store_when_enabled(monkeypatch):
+    captured: dict = {}
+    s3 = _patch_extract(monkeypatch, figures=True, captured=captured)
+    # Capture what the crop closure delegates to crop_pdf_bytes.
+    seen: dict = {}
+    monkeypatch.setattr(
+        "clear_pipeline.providers.document.crop_pdf_bytes",
+        lambda pdf, *, store, page_offset, seen_hashes: seen.update(
+            store=store, offset=page_offset, hashes=seen_hashes) or ([], 0))
+
+    ReliefWebGXSource().extract({"report_id": "rw-1", "docs": [_DOC]})
+    crop_pdf = captured["crop_pdf"]
+    assert crop_pdf is not None  # on → the cropper is wired
+
+    # The closure forwards the page offset + the shared dedupe set.
+    shared: set = {"existing"}
+    crop_pdf(b"PDFBYTES", 5, shared)
+    assert seen["offset"] == 5 and seen["hashes"] is shared
+
+    # Its store uploads a content-addressed key under the report, and returns it.
+    key = seen["store"](b"PNGBYTES", 3, "deadbeef")
+    assert key == "reliefweb/gx/figures/rw-1/0003-deadbeef.png"
+    assert s3.puts == [{"Bucket": "bkt", "Key": key, "Body": b"PNGBYTES",
+                        "ContentType": "image/png"}]
+
+
+def test_extraction_version_busts_cache_when_figures_toggles(monkeypatch):
+    # `_extract` caches by extraction_version, so the figure setting must be part
+    # of it — else a report extracted with figures OFF keeps empty images forever.
+    src = ReliefWebGXSource()
+    monkeypatch.setattr(
+        "clear_pipeline.defs.knowledgebase.figure_capture.figures_enabled", lambda: False)
+    assert src.extraction_version == reliefweb.EXTRACTION_VERSION
+    monkeypatch.setattr(
+        "clear_pipeline.defs.knowledgebase.figure_capture.figures_enabled", lambda: True)
+    assert src.extraction_version == f"{reliefweb.EXTRACTION_VERSION}+fig"
+    assert src.extraction_version != reliefweb.EXTRACTION_VERSION  # distinct → re-extract

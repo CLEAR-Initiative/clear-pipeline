@@ -22,6 +22,7 @@ EXPECTED_REQUIRED = {
     "idmc",
     "inso",
     "iom_dtm_flash_alerts",
+    "reliefweb",
     "sudan_witness",
 }
 
