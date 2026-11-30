@@ -621,6 +621,21 @@ def test_silver_child_dates_follow_what_it_states(tmp_path):
     ]
 
 
+def test_silver_child_keeps_its_day_when_the_parent_month_starts_on_it(tmp_path):
+    extracted = ExtractedFlowList.model_validate({"flows": [
+        {"quote": _Q_ZAMZAM[1], "figure": 498955, "unit": "people", "qualifier": "estimate",
+         "origins": ["Zamzam IDP Camp"], "start": "2025-04", "end": "2025-05"},
+        {"quote": _Q_ZAMZAM[2], "figure": 436685, "unit": "people", "qualifier": "estimate",
+         "origins": ["Zamzam Camp"], "start": "2025-04-01", "end": "2025", "parent": 1},
+    ]})
+
+    rows = _silver_rows(tmp_path, "iom_dtm_flash_alert:zamzam-day-on-month-boundary", extracted)
+
+    child = next(r for r in rows if r["value"] == 436685)
+    assert (child["start_date"], child["start_date_accuracy"]) == (date(2025, 4, 1), "Day")
+    assert (child["end_date"], child["end_date_accuracy"]) == (date(2025, 5, 31), "Month")
+
+
 def test_silver_percentage_child_rounds_halves_up(tmp_path):
     extracted = ExtractedFlowList.model_validate({"flows": [
         {"quote": _Q_ZAMZAM[2], "figure": 436685, "unit": "people", "qualifier": "estimate",

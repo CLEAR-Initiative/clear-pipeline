@@ -21,6 +21,7 @@ from clear_pipeline.signals.config import settings
 _UPDATE_NUMBER = re.compile(r"\s*(\((Update\s*)?\d+\)|\d+)$")
 # Everything before the series in a title ends with the alert's kind or a ":" or "," between places.
 _BEFORE_SERIES = re.compile(r"[:,]|Flash Alert|Flash Report")
+_ACCURACY_RANK = {"Day": 0, "Month": 1, "Year": 2}
 
 
 def signal_series(title: str) -> str | None:
@@ -66,8 +67,8 @@ def _date(stated: str | None, parent: dict | None, side: str) -> tuple[date | No
     if not stated:
         return inherited
     first, last, accuracy = stated_range(stated)
-    # The parent's date is the more precise one when it lies inside the stated range.
-    if inherited[0] and first <= inherited[0] <= last:
+    # The parent's date is the more precise one when it lies inside the stated range at a finer accuracy.
+    if inherited[0] and first <= inherited[0] <= last and _ACCURACY_RANK[inherited[1]] < _ACCURACY_RANK[accuracy]:
         return inherited
     return (last if side == "end" else first), accuracy
 
