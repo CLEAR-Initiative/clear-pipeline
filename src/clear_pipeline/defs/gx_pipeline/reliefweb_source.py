@@ -46,7 +46,6 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from clear_pipeline.providers.clear_api import get_source_id_by_name
 from clear_pipeline.providers.kb_sources import reliefweb
 
 # Figure crops for the gx (global-poll) path. Country-independent on purpose: the
@@ -65,6 +64,11 @@ class ReliefWebGXSource:
     # collide during the parallel validation cycle. Built STOPPED by the factory;
     # the operator enables it for the dev run, then the cutover.
     schedule_cron: str = "0 7 * * TUE"
+    # ReliefWeb is an AGGREGATOR, not a source: a signal's data_sources attribution
+    # is the report's PUBLISHER (OCHA/WFP/…), resolved per report, not a single
+    # "reliefweb" row. So this source needs no fixed data_sources row — the
+    # deploy-time check (`checks/data_sources`) skips it.
+    requires_data_source_row: bool = False
 
     @property
     def source(self) -> str:
@@ -120,7 +124,11 @@ class ReliefWebGXSource:
         return json.loads(raw)
 
     def api_source_id(self) -> str:
-        return get_source_id_by_name(reliefweb.SOURCE)
+        # No fixed source id: ReliefWeb attributes per report to the publisher (see
+        # `to_silver_inputs`). The factory passes this to `to_silver_inputs`, which
+        # ignores it, so "" is a harmless placeholder — and it must NOT resolve a
+        # "reliefweb" row, which does not (and should not) exist.
+        return ""
 
     def last_synced(self) -> datetime | None:
         return None  # V0: fixed lookback window (re-fetch is idempotent via dedup)
@@ -180,8 +188,18 @@ class ReliefWebGXSource:
         return {"segments": reliefweb.serialize_segments(records)}
 
     def to_silver_inputs(self, record: Any, source_id: str, extraction: dict) -> list[dict]:
+        # A ReliefWeb signal's source is the report's PUBLISHER, resolved per report
+        # (create-on-miss, so each org keeps its reliability grade) — the same
+        # resolveDataSource contract the KB/figures path uses. The factory's
+        # `source_id` is unused (see api_source_id).
+        from clear_pipeline.providers.clear_api import resolve_data_source
+
+        head = (record.get("docs") or [{}])[0]
+        publisher_source_id = resolve_data_source(
+            name=head.get("publisher_name"), homepage=head.get("publisher_homepage"),
+        )
         return reliefweb.build_segment_signal_inputs(
-            record["report_id"], extraction["segments"], source_id,
+            record["report_id"], extraction["segments"], publisher_source_id,
         )
 
     def mark_seen(self, external_id: str) -> None:
