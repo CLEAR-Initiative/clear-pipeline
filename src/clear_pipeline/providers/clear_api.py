@@ -24,6 +24,7 @@ import contextvars
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -2149,13 +2150,51 @@ def pending_signals(first: int = 100, source: str | None = None) -> list[dict]:
     return result["pendingSignals"]
 
 
+# False once clear-api refuses `relevance` on SignalRevisionInput: it is older
+# than #1612. The marks then go without it (the Signals keep a null relevance)
+# instead of failing, which would leave the batch NEW after grouping ran and
+# re-group it on every drain. A restart checks again.
+# TODO(#1612): remove this fallback once prod clear-api has the field.
+_relevance_supported = True
+
+# graphql-js's refusal of an unknown input field, escaped (`\"` inside a 400
+# body) or not. clear-api's own range refusal names relevance too and must
+# still fail the call.
+_RELEVANCE_UNKNOWN = re.compile(r'Field \\?"relevance\\?" is not defined by type')
+
+
+def _rejects_relevance(exc: Exception) -> bool:
+    return bool(_RELEVANCE_UNKNOWN.search(str(exc)))
+
+
 def mark_signals_processed(items: list[dict], status: str = "PROCESSED") -> int:
     """Mark signals done for the drain — PROCESSED (default) or FAILED.
-    ``items`` are ``{"id", "revision"}`` as fetched: a row whose revision moved
-    since (revised or retracted meanwhile) is left for the next run. Returns
-    the number of rows updated. Sends the run named by ``pipeline_run``."""
+    ``items`` are ``{"id", "revision"}`` as fetched, plus the ``relevance``
+    this run's classification gave when there was one (#1612): a row whose
+    revision moved since (revised or retracted meanwhile) is left for the next
+    run, relevance included. Returns the number of rows updated. Sends the run
+    named by ``pipeline_run``."""
+    global _relevance_supported
     if not items:
         return 0
+    with_relevance = any("relevance" in item for item in items)
+    if with_relevance and _relevance_supported:
+        try:
+            return _mark_signals(items, status)
+        except (ClearApiError, GraphQLErrors) as exc:
+            if not _rejects_relevance(exc):
+                raise
+            _relevance_supported = False
+            logger.warning(
+                "clear-api does not accept Signal relevance yet (#1612); "
+                "marking signals without it until restart"
+            )
+    if with_relevance:
+        items = [{k: v for k, v in item.items() if k != "relevance"} for item in items]
+    return _mark_signals(items, status)
+
+
+def _mark_signals(items: list[dict], status: str) -> int:
     legacy = {"items": items, "status": status}
     # clear-api logs where this run left each signal (see ``pipeline_run``).
     variables = {**legacy, "runKind": _run_kind.get(), **_run_fields()}

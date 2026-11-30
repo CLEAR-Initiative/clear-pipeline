@@ -22,6 +22,7 @@ No ``from __future__ import annotations`` — Dagster inspects the ``context``
 annotation on assets.
 """
 
+import contextvars
 import logging
 
 import dagster as dg
@@ -390,15 +391,28 @@ def _apply_llm_severity_at_drain(view: SignalView, created: dict) -> dict:
     return {**created, "severity": extracted.severity}
 
 
+# Jev relevance of each signal the current drain batch classified (#1612):
+# `_group` records it before the threshold, the drain loop reads it into the
+# signal's mark item. None outside a drain (a direct `_group` call records nothing).
+_batch_relevances: contextvars.ContextVar[dict[str, float] | None] = contextvars.ContextVar(
+    "classify_group_batch_relevances", default=None,
+)
+
+
 def _group(view: SignalView, created: dict) -> dict | None:
     """Classify + group one signal into an event (create or add-to-existing).
     Returns the event dict, or None when below the relevance threshold.
 
     Classification goes through `classify_signal` (Jev only — raises JevError on a
     Jev/OpenRouter failure, which the caller turns into a requeue); the event
-    reuses this result downstream (see providers/event.py)."""
+    reuses this result downstream (see providers/event.py). The relevance is
+    recorded for the drain's batch before the threshold, so a signal below it
+    keeps its score too (#1612); the drain stores it with the signal's mark."""
     created = _apply_llm_severity_at_drain(view, created)
     classification = classify_signal(view.title, view.description, created.get("severity"))
+    relevances = _batch_relevances.get()
+    if relevances is not None:
+        relevances[created["id"]] = classification.relevance
     if classification.relevance < settings.relevance_threshold:
         return None
 
@@ -487,7 +501,12 @@ def _drain_signals(context) -> dg.MaterializeResult:
             return dg.MaterializeResult(metadata={"skipped_concurrent": True})
         # clear-api logs where this run placed each signal (clear-api ADR-0020).
         with pipeline_run(RUN_KIND_LIVE, run_id=dagster_run_id(context)):
-            return _drain_signals_locked(context)
+            # Each batch of the locked drain sets its own dict; reset after.
+            relevances_token = _batch_relevances.set(None)
+            try:
+                return _drain_signals_locked(context)
+            finally:
+                _batch_relevances.reset(relevances_token)
 
 
 # Chunk the sync so a cutover/backfill (touched_events in the hundreds–thousands)
@@ -524,10 +543,15 @@ def _sync_event_cards(context, touched_events: set[str]) -> None:
     )
 
 
-def _item(created: dict) -> dict:
+def _item(created: dict, relevance: float | None = None) -> dict:
     """Compare-and-set mark key: the row is marked only if its revision is still
-    the one fetched (0 for every source that is never revised)."""
-    return {"id": created["id"], "revision": created.get("revision") or 0}
+    the one fetched (0 for every source that is never revised). ``relevance``
+    rides along when this run classified the signal (#1612); without it
+    clear-api keeps the stored value (null when never classified)."""
+    item = {"id": created["id"], "revision": created.get("revision") or 0}
+    if relevance is not None:
+        item["relevance"] = relevance
+    return item
 
 
 def _mark(items: list[dict], status: str) -> int:
@@ -559,6 +583,9 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
                 break
             done_ids: list[dict] = []
             failed_ids: list[dict] = []
+            # Jev relevance per signal classified in this batch (#1612).
+            relevances: dict[str, float] = {}
+            _batch_relevances.set(relevances)
             for created in batch:
                 if locating_unavailable and _needs_locating(created):
                     deferred.add(created["id"])  # would fail the same way: leave NEW, no attempt charged
@@ -583,7 +610,7 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
                         context.log.exception(
                             "[classify_group] signal %s failed %d× — marking FAILED", sid, attempts
                         )
-                        failed_ids.append(_item(created))
+                        failed_ids.append(_item(created, relevances.get(sid)))
                         failed += 1
                     else:
                         context.log.warning(
@@ -593,7 +620,7 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
                         requeued += 1
                     continue
                 if outcome == _PROCESSED:
-                    done_ids.append(_item(created))
+                    done_ids.append(_item(created, relevances.get(created["id"])))
                     processed += 1
                 elif outcome == _DROP_DONE:
                     done_ids.append(_item(created))  # mark PROCESSED — leaves the queue
