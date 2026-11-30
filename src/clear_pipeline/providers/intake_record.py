@@ -275,6 +275,21 @@ class IntakeRecord:
             "segment_index": self.segment_index,
         }
 
+    def apply_envelope(self, payload: dict | None) -> None:
+        """Restore a document segment's envelope from the factory's separate
+        ``envelope`` column. The silver → route → context DataFrames carry the
+        envelope OUTSIDE ``signalInput`` (it is stripped there so it never reaches
+        clear-api on the event branch), so ``_route`` / ``_context`` call this
+        after rebuilding the record from ``signalInput``. No-op for a signal row
+        (``payload`` is ``None``)."""
+        if not payload:
+            return
+        self.chunks = list(payload.get("chunks") or [])
+        self.images = _decode_images(payload.get("images") or [])
+        self.occurrence = payload.get("occurrence")
+        self.analysis = payload.get("analysis")
+        self.segment_index = payload.get("segment_index")
+
     def to_signal_input(self) -> dict:
         """The clear-api ``CreateSignalInput`` the event branch materializes.
 
