@@ -386,7 +386,8 @@ def test_push_splits_gold_into_flows_and_their_places(tmp_path):
         flows = flows_table.scan().to_arrow().to_pylist()
         places = catalog().load_table("push.displacement_flow_locations").scan().to_arrow().to_pylist()
     assert sorted(r["flow_id"] for r in flows) == ["a", "b"]
-    assert not {"origin_locations", "destination_locations"} & set(flows_table.schema().column_names)
+    assert not {"origin_locations", "destination_locations", "uses_latest_extractor"} & set(
+        flows_table.schema().column_names)
     assert sorted((r["flow_id"], r["role"], r["location_name_raw"]) for r in places) == [
         ("a", "destination", "El Fasher"), ("a", "destination", "Tawila"), ("a", "origin", "El Fasher"),
     ]

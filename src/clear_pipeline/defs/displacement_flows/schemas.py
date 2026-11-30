@@ -60,8 +60,9 @@ SCHEMA = Schema(
     ), required=False),
     NestedField(43, "signal_series", StringType(), required=False),
 )
+# uses_latest_extractor is always true once gold has filtered on it.
 FLOWS_PUSH_SCHEMA = Schema(
-    *(f for f in SCHEMA.fields if f.name not in set(LocationList)),
+    *(f for f in SCHEMA.fields if f.name not in {*LocationList, "uses_latest_extractor"}),
 )
 FLOW_LOCATIONS_PUSH_SCHEMA = Schema(
     NestedField(1, "flow_id", StringType(), required=False),
