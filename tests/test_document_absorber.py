@@ -32,7 +32,7 @@ def _one_chunk_per_page(pages, **_kw):
     ]
 
 
-def _seams(pages_by_key: dict, imgs_by_key: dict | None = None, *, unreadable=()):
+def _seams(pages_by_key: dict, imgs_by_key: dict | None = None, *, unreadable=(), unparseable=()):
     imgs_by_key = imgs_by_key or {}
 
     def read_pdf(key: str) -> bytes:
@@ -41,7 +41,10 @@ def _seams(pages_by_key: dict, imgs_by_key: dict | None = None, *, unreadable=()
         return key.encode()
 
     def extract_pages(b: bytes) -> list[dict]:
-        return list(pages_by_key[b.decode()])
+        key = b.decode()
+        if key in unparseable:
+            raise ValueError(f"corrupt pdf {key}")
+        return list(pages_by_key[key])
 
     def crop_pdf(b: bytes, offset: int, seen: set):
         key = b.decode()
@@ -117,6 +120,16 @@ def test_absorb_report_skips_an_unreadable_attachment():
     recs = da.absorb_report([_doc("r1", "a1"), _doc("r1", "a2")], **seams)
     # Only a1's occurrence segment survives; the unreadable a2 contributed nothing.
     assert [(r.occurrence, r.analysis) for r in recs] == [(True, False)]
+
+
+def test_one_corrupt_attachment_does_not_sink_the_report():
+    # A PDF that fails to parse is isolated — the report's other attachments still
+    # route (Greptile P1).
+    pages = {"good": [{"page_num": 1, "text": "ana trend"}], "bad": []}
+    seams = _seams(pages, unparseable=("bad",))
+    recs = da.absorb_report([_doc("r1", "bad"), _doc("r1", "good")], **seams)
+    assert [(r.occurrence, r.analysis) for r in recs] == [(False, True)]  # only "good" survived
+    assert recs[0].chunks[0]["text"] == "ana trend"
 
 
 def test_absorb_documents_groups_by_report_id_in_first_seen_order():

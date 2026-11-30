@@ -317,6 +317,20 @@ def test_a_reports_segments_are_upserted_together_with_contiguous_indices():
     assert summary == {"records_ingested": 2, "chunks_inserted": 3, "skipped": 0, "failed": 0}
 
 
+def test_absorber_shape_record_gets_the_same_source_qualified_key():
+    # A record STRAIGHT from the absorber / from_segment carries the BARE report id
+    # (no `reliefweb:` prefix, no `#s` suffix), yet it must key the same report-level
+    # KB id as the factory-prefixed shape — not a bare `rw-5` (Greptile P2).
+    patcher, calls = _capture_upsert()
+    bare = IntakeRecord(
+        external_id="rw-5", source="reliefweb", published_at="2026-11-01", title="t",
+        lead="x", chunks=[_chunk(0, "x", 1, 1)], segment_index=0, occurrence=True, analysis=False,
+    )
+    with patcher:
+        ingest_intake_records([bare], embedder=_FakeEmbedder(), log=_LOG)
+    assert calls[0]["report_id"] == "reliefweb:rw-5"
+
+
 def test_signals_and_document_reports_upsert_separately():
     patcher, calls = _capture_upsert()
     signal = _record()  # sudan_witness:e1, unique
