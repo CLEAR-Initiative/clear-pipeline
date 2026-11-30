@@ -58,13 +58,26 @@ _FIGURES_PREFIX = "reliefweb/gx/figures"
 @dataclass
 class ReliefWebGXSource:
     id_prefix: str = reliefweb.ID_PREFIX
-    extraction_version: str = reliefweb.EXTRACTION_VERSION
     raw_format: tuple[str, str] = ("json", "application/json")
     lookback_days: int = 7
 
     @property
     def source(self) -> str:
         return reliefweb.SOURCE
+
+    @property
+    def extraction_version(self) -> str:
+        """The ``_extract`` cache revision. Folds in the figure-capture setting so
+        toggling ``KB_CAPTURE_FIGURES`` BUSTS the cache: ``_extract`` reuses a
+        stored extraction keyed by this revision, so without the suffix a report
+        first extracted with figures OFF (empty ``images``) would reuse that
+        imageless blob forever — the newly-wired cropper would never run for it.
+        With the suffix, enabling figures is a new revision → the report is
+        re-extracted and its crops produced."""
+        from clear_pipeline.defs.knowledgebase.figure_capture import figures_enabled
+
+        base = reliefweb.EXTRACTION_VERSION
+        return f"{base}+fig" if figures_enabled() else base
 
     def poll(self, since: datetime | None) -> list[Any]:
         """One record per report (its PDF attachments grouped), polled across every
