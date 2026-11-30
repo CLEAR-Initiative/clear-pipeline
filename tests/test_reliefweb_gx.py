@@ -151,3 +151,16 @@ def test_extract_wires_crop_and_content_addressed_store_when_enabled(monkeypatch
     assert key == "reliefweb/gx/figures/rw-1/0003-deadbeef.png"
     assert s3.puts == [{"Bucket": "bkt", "Key": key, "Body": b"PNGBYTES",
                         "ContentType": "image/png"}]
+
+
+def test_extraction_version_busts_cache_when_figures_toggles(monkeypatch):
+    # `_extract` caches by extraction_version, so the figure setting must be part
+    # of it — else a report extracted with figures OFF keeps empty images forever.
+    src = ReliefWebGXSource()
+    monkeypatch.setattr(
+        "clear_pipeline.defs.knowledgebase.figure_capture.figures_enabled", lambda: False)
+    assert src.extraction_version == reliefweb.EXTRACTION_VERSION
+    monkeypatch.setattr(
+        "clear_pipeline.defs.knowledgebase.figure_capture.figures_enabled", lambda: True)
+    assert src.extraction_version == f"{reliefweb.EXTRACTION_VERSION}+fig"
+    assert src.extraction_version != reliefweb.EXTRACTION_VERSION  # distinct → re-extract
