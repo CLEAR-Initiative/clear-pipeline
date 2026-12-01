@@ -1,5 +1,10 @@
 {
-  "source": "202610-Humanitarian_Taxonomy_Level1-2-3.xlsx",
+  "source": {
+    "what": "Humanitarian analysis taxonomy, Task -> L1 -> L2 -> L3.",
+    "owner": "Selim Fekih - the framework owner holds the canonical taxonomy; this file is the repository's generated copy of it.",
+    "regenerate": "Ask the owner for the current taxonomy and rewrite this file from it. Do NOT regenerate from a partner spreadsheet committed to a repository (clear-home ADR-0002, clear #1806).",
+    "history": "Generated from the partner workbook added in 21b2f3c, which was removed from this repository and its history by clear #1806."
+  },
   "hierarchy": "Task > Level1 > Level2 > Level3",
   "counts": {
     "tasks": 3,
