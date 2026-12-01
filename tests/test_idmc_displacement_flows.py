@@ -40,7 +40,7 @@ def _record(idu_id: str = "900001", content_hash: str = "h1", **raw) -> dict:
             "locations_type": "Origin; Destination; Destination",
             "locations_name": "Bara, Sudan; El Obeid, Sudan; Kosti, Sudan",
             "locations_coordinates": "13.7, 30.4; 13.2, 30.2; 13.2, 32.7",
-            "locations_accuracy": "Point; ADM2; ADM2",
+            "locations_accuracy": "Point; District/Zone/Department (ADM2); District/Zone/Department (ADM2)",
             **raw,
         },
     }
@@ -59,11 +59,10 @@ def test_an_idu_rows_places_pair_each_name_with_its_coordinates_and_accuracy():
     row = silver.convert_idu_record_to_silver_row(_record())
 
     assert row["origin_locations"] == [{
-        "location_name_raw": "Bara, Sudan", "location_coordinates_raw": "13.7, 30.4",
-        "location_accuracy_raw": "Point", "country_iso3_raw": "SDN",
+        "location_name_raw": "Bara, Sudan", "country_iso3": "SDN", "location_accuracy": "Exact", "lat": 13.7, "lon": 30.4,
     }]
-    assert [(p["location_name_raw"], p["location_accuracy_raw"]) for p in row["destination_locations"]] == [
-        ("El Obeid, Sudan", "ADM2"), ("Kosti, Sudan", "ADM2"),
+    assert [(p["location_name_raw"], p["location_accuracy"], p["lon"]) for p in row["destination_locations"]] == [
+        ("El Obeid, Sudan", "Admin2", 30.2), ("Kosti, Sudan", "Admin2", 32.7),
     ]
 
 

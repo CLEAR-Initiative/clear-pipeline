@@ -7,12 +7,20 @@ from clear_pipeline.defs.displacement_flows.schemas import SCHEMA, LocationList
 from clear_pipeline.defs.gx_pipeline.signal_ids import mint
 from clear_pipeline.defs.iceberg_catalog import ensure_table, overwrite
 from clear_pipeline.defs.signals import lake
-from clear_pipeline.providers.idmc import ID_PREFIX
+from clear_pipeline.providers.idmc import ID_PREFIX, _parse_coordinate
 from clear_pipeline.signals.config import settings
 
 RAW_PREFIX = f"raw/{settings.idmc_source_name}/"
 # IDU's qualifier words in value_qualifier's terms.
 QUALIFIERS = {"approximately": "approximately", "more than or equal to": "at_least", "total": "estimate"}
+# IDU's accuracy words in location_accuracy's terms.
+ACCURACIES = {
+    "Country/territory (AM0)": "Country",
+    "State/Region/Province (ADM1)": "Admin1",
+    "District/Zone/Department (ADM2)": "Admin2",
+    "County/City/town/Village/Woreda (ADM3)": "Admin3",
+    "Point": "Exact",
+}
 _PLACE_LISTS = {"Origin": LocationList.ORIGIN, "Destination": LocationList.DESTINATION}
 _PLACE_COLUMNS = ("locations_type", "locations_name", "locations_coordinates", "locations_accuracy")
 
@@ -22,11 +30,13 @@ def places(raw: dict) -> dict[str, list[dict]]:
     raises ValueError when their counts differ."""
     lists: dict[str, list[dict]] = {side: [] for side in LocationList}
     for kind, name, coordinates, accuracy in zip(*((raw[c] or "").split(";") for c in _PLACE_COLUMNS), strict=True):
+        lat, lon = _parse_coordinate(coordinates) or (None, None)
         lists[_PLACE_LISTS[kind.strip()]].append({
             "location_name_raw": name.strip(),
-            "location_coordinates_raw": coordinates.strip(),
-            "location_accuracy_raw": accuracy.strip(),
-            "country_iso3_raw": raw["iso3"],
+            "country_iso3": raw["iso3"],
+            "location_accuracy": ACCURACIES[accuracy.strip()],
+            "lat": lat,
+            "lon": lon,
         })
     return lists
 
