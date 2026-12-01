@@ -69,6 +69,10 @@ class ReliefWebGXSource:
     # "reliefweb" row. So this source needs no fixed data_sources row — the
     # deploy-time check (`checks/data_sources`) skips it.
     requires_data_source_row: bool = False
+    # ReliefWeb anchors at the report's COUNTRY (the poll is per-country), not a
+    # district — like Darfur24. So the geo check skips its district-resolution
+    # expectation (a structurally-null districtKey is expected, not a failure).
+    resolves_district: bool = False
 
     @property
     def source(self) -> str:
@@ -191,15 +195,24 @@ class ReliefWebGXSource:
         # A ReliefWeb signal's source is the report's PUBLISHER, resolved per report
         # (create-on-miss, so each org keeps its reliability grade) — the same
         # resolveDataSource contract the KB/figures path uses. The factory's
-        # `source_id` is unused (see api_source_id).
-        from clear_pipeline.providers.clear_api import resolve_data_source
+        # `source_id` is unused (see api_source_id). The report's country (the poll
+        # is per-country) resolves to a location id so every segment carries a
+        # location anchor — the silver check blocks a location-less signal, and a
+        # document has no lat/lng at silver.
+        from clear_pipeline.providers.clear_api import (
+            resolve_country_location_id_by_iso3,
+            resolve_data_source,
+        )
 
         head = (record.get("docs") or [{}])[0]
         publisher_source_id = resolve_data_source(
             name=head.get("publisher_name"), homepage=head.get("publisher_homepage"),
         )
+        iso3 = head.get("country_iso3")
+        country_location_id = resolve_country_location_id_by_iso3(iso3) if iso3 else None
         return reliefweb.build_segment_signal_inputs(
             record["report_id"], extraction["segments"], publisher_source_id,
+            country_location_id=country_location_id,
         )
 
     def mark_seen(self, external_id: str) -> None:

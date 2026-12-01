@@ -213,3 +213,30 @@ def test_api_source_id_is_empty_and_no_fixed_source_required():
     src = ReliefWebGXSource()
     assert src.api_source_id() == ""
     assert src.requires_data_source_row is False
+
+
+# ── per-report country anchor (C-1661; silver requires a location) ────────────
+def test_to_silver_inputs_anchors_segments_at_the_report_country(monkeypatch):
+    monkeypatch.setattr("clear_pipeline.providers.clear_api.resolve_data_source", lambda **_k: "src-x")
+    monkeypatch.setattr(
+        "clear_pipeline.providers.clear_api.resolve_country_location_id_by_iso3",
+        lambda iso3: "loc-country-sdn" if iso3 == "sdn" else None,
+    )
+    extraction = {"segments": reliefweb.serialize_segments(
+        [_seg_record("rw-7", 0, True, False, [_chunk(0, "occ", 1, 1)])])}
+    record = {"report_id": "rw-7", "published_at": "2026-11-01",
+              "docs": [{"publisher_name": "OCHA", "country_iso3": "sdn"}]}
+    sis = ReliefWebGXSource().to_silver_inputs(record, "unused", extraction)
+    # The country location id anchors every segment (so the silver location check
+    # passes — a document has no lat/lng at silver).
+    assert all(si["countryIds"] == ["loc-country-sdn"] for si in sis)
+
+
+def test_build_segment_signal_inputs_country_location_id_becomes_country_ids():
+    segs = reliefweb.serialize_segments([_seg_record("rw-1", 0, True, False, [_chunk(0, "x", 1, 1)])])
+    sis = reliefweb.build_segment_signal_inputs("rw-1", segs, "src", country_location_id="loc-sdn")
+    assert sis[0]["countryIds"] == ["loc-sdn"]
+
+
+def test_reliefweb_anchors_at_country_not_district():
+    assert ReliefWebGXSource().resolves_district is False
