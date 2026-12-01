@@ -101,6 +101,23 @@ def build_segment_signal_inputs(
             "url": seg.get("url"),
             "publishedAt": seg.get("published_at"),
             "countryIds": country_ids or (seg.get("country_ids") or []),
+            # clear-api's CreateSignalInput requires `rawData: JSON!` (the
+            # write-only ingest payload). The heavy chunks/images ride the
+            # envelope (stripped before the event push), so rawData is a compact
+            # descriptor of the segment — not the chunk text — mirroring the
+            # per-record `rawData` the other sources send (inso/iom).
+            "rawData": {
+                "report_id": report_id,
+                "segment_index": seg["segment_index"],
+                "title": seg.get("title"),
+                "lead": seg.get("lead"),
+                "url": seg.get("url"),
+                "published_at": seg.get("published_at"),
+                "occurrence": seg["occurrence"],
+                "analysis": seg["analysis"],
+                "country_iso3": seg.get("country_iso3"),
+                "publisher_name": seg.get("publisher_name"),
+            },
             "_envelope": {
                 "chunks": seg["chunks"],
                 "images": seg["images"],

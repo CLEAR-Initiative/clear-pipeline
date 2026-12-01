@@ -47,6 +47,23 @@ def test_build_segment_signal_inputs_shape_and_identity():
     assert [c["text"] for c in sis[1]["_envelope"]["chunks"]] == ["ana"]
 
 
+def test_segment_signal_input_carries_required_rawData():
+    # clear-api's CreateSignalInput requires `rawData: JSON!`. Without it, every
+    # segment createSignal 400s ("Field rawData of required type JSON! was not
+    # provided") — observed on the dev gx run. rawData must be present, non-null,
+    # describe the segment, and survive the strip to clear-api (it is NOT the
+    # envelope, which is stripped).
+    rec = _seg_record("rw-1", 0, True, False, [_chunk(0, "occ", 1, 1)])
+    [si] = reliefweb.build_segment_signal_inputs("rw-1", reliefweb.serialize_segments([rec]), "src-9")
+    assert si["rawData"] is not None
+    assert si["rawData"]["report_id"] == "rw-1" and si["rawData"]["segment_index"] == 0
+    assert si["rawData"]["occurrence"] is True and si["rawData"]["analysis"] is False
+    # Survives the envelope strip — it is a real clear-api field, not framing.
+    rebuilt = IntakeRecord.from_signal_input(si, external_id=si["externalId"], source="reliefweb")
+    pushed = rebuilt.to_signal_input()
+    assert pushed["rawData"] == si["rawData"] and "_envelope" not in pushed
+
+
 def test_envelope_decodes_back_through_from_signal_input():
     # The full encode→decode loop: absorb record → serialize → silver dict → the
     # factory rebuilds the record from signalInput and gets the envelope back.
