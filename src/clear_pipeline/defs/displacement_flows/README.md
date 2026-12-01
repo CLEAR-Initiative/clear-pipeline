@@ -35,7 +35,7 @@ S3 prefixes are relative to the pipeline bucket. Iceberg tables live under `s3:/
 - **Iceberg tables:** every asset rewrites its table in full, so a rerun refreshes all five. A column removed from a schema stays in the table, empty: `ensure_table` never drops a column.
 - **LLM answers:** extraction skips a flash alert that already has an answer under the current logic version. The logic version is a hash of the model, prompts, answer schema and `max_tokens`, so changing any of them re-asks every flash alert, in a new folder, with no deletion.
 - **Quarantined answers:** retried on every run; the quarantine folder is only a record.
-- **Old logic versions:** silver reads every version folder and flags the current one in `uses_latest_extractor`; gold keeps only the current one.
+- **Old logic versions:** silver reads every version folder and flags the current one in `uses_latest_extractor`; only current rows can be `is_latest`, the flag gold keeps.
 
 ## Reset recipes
 

@@ -65,12 +65,14 @@ SCHEMA = Schema(
         NestedField(42, "rounding", StringType(), required=False),
     ), required=False),
     NestedField(43, "signal_series", StringType(), required=False),
-    # IDMC's "Recommended figure" or "Triangulation", which gold's precedence reads.
+    # IDMC's "Recommended figure" or "Triangulation", which IDMC's is_latest rule reads.
     NestedField(50, "role", StringType(), required=False),
+    # The rows gold keeps; each source's silver sets it by that source's own rule.
+    NestedField(51, "is_latest", BooleanType(), required=False),
 )
-# uses_latest_extractor is always true once gold has filtered on it.
+# uses_latest_extractor and is_latest are always true once gold has filtered on them.
 FLOWS_PUSH_SCHEMA = Schema(
-    *(f for f in SCHEMA.fields if f.name not in {*LocationList, "uses_latest_extractor"}),
+    *(f for f in SCHEMA.fields if f.name not in {*LocationList, "uses_latest_extractor", "is_latest"}),
 )
 FLOW_LOCATIONS_PUSH_SCHEMA = Schema(
     NestedField(1, "flow_id", StringType(), required=False),

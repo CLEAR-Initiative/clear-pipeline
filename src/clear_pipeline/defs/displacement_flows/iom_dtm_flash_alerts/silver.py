@@ -122,6 +122,18 @@ def convert_extracted_flows_to_silver_rows(extracted: SavedExtractedFlowList) ->
     return assign_flow_ids(extracted.external_id, rows)
 
 
+def mark_latest(rows: list[dict]) -> list[dict]:
+    """`rows` with `is_latest` set on today's extractor rows from the newest flash alert of their series."""
+    newest: dict[str, date] = {}
+    for r in rows:
+        if r["uses_latest_extractor"] and r["signal_series"] is not None:
+            newest[r["signal_series"]] = max(newest.get(r["signal_series"], r["recording_date"]), r["recording_date"])
+    return [
+        {**r, "is_latest": r["uses_latest_extractor"] and r["recording_date"] == newest.get(r["signal_series"])}
+        for r in rows
+    ]
+
+
 def stamp_rows(table: Table, rows: list[dict]) -> list[dict]:
     """`rows` as the table will store them, each keeping the old row's `created_at`, and its `updated_at`
     unless another column changed; a new row is stamped now."""
@@ -168,5 +180,5 @@ def iom_dtm_flash_alerts_displacement_flows_silver() -> dg.MaterializeResult:
             "household_size": None,
         } for row in converted]
     table = ensure_table("silver", "iom_dtm_flash_alerts_displacement_flows", SCHEMA)
-    overwrite(table, stamp_rows(table, rows))
+    overwrite(table, stamp_rows(table, mark_latest(rows)))
     return dg.MaterializeResult(metadata={"rows": len(rows), "parts_dropped": dg.MetadataValue.json(parts_dropped)})
