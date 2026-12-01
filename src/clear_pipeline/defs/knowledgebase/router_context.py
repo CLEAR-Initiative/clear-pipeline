@@ -74,10 +74,6 @@ if TYPE_CHECKING:
 
 _T = TypeVar("_T")
 
-# Matches upsert.py / manual_ingest.py so the context flow throttles identically
-# against the client-side RPM guard when a weekly/manual KB run overlaps it.
-EMBED_BATCH_SIZE = 128
-
 # Bounded retry for transient embedding / upsert failures.
 _RETRY_ATTEMPTS = 3
 _RETRY_BASE_DELAY_S = 0.5
@@ -362,11 +358,19 @@ def ingest_intake_records(
         c.get("embedded_text") or c["text"]
         for rid in order for _, chunks in groups[rid] for c in chunks
     ]
+    # Batch by the provider's TOKEN budget, not just a fixed count. A document's
+    # contextualized chunks are large, so a 128-count batch can blow past voyage's
+    # 120k-token per-call cap — which voyage rejects wholesale, failing the step
+    # (observed on dev: a batch summed to 131k tokens). Reuse the weekly path's
+    # token-aware batcher so the context branch batches identically (count AND
+    # token cap), instead of the naive count-only slice.
+    from clear_pipeline.defs.knowledgebase.upsert import _embedding_batches
+
     embeddings: list[list[float]] = []
-    for i in range(0, len(flat_texts), EMBED_BATCH_SIZE):
-        batch = flat_texts[i : i + EMBED_BATCH_SIZE]
+    for batch in _embedding_batches([{"embedded_text": t} for t in flat_texts], embedder):
+        texts = [e["embedded_text"] for e in batch]
         results = _retry(
-            lambda b=batch: embedder.embed(b, input_type="document"),
+            lambda b=texts: embedder.embed(b, input_type="document"),
             what="embedding batch", log=log,
         )
         embeddings.extend(r.embedding for r in results)
