@@ -1,22 +1,30 @@
-"""Load first-level analysis questions from CSV.
+"""First-level analysis questions for the situation module.
 
 Questions are the source of truth for both RAG retrieval queries and
 generation prompts. Generators must not invent parallel topic prompts —
-look up the CSV question by schema key instead.
+look up the question by schema key instead.
+
+Loaded from ``data/analysis_questions_first_level.json``, the repository's
+**generated copy** of the framework's question set. It replaced the two CSVs
+the framework owner committed in ``0bfce7f``, which were partner working
+documents and were removed from this repository and its history by clear
+#1806 (clear-home ADR-0002). The JSON carries its own provenance in
+``_generated``; regenerate it from the owner's current question set, never
+from a spreadsheet or CSV committed to a repository.
 """
 
 from __future__ import annotations
 
-import csv
+import json
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-_DEFAULT_CSV = (
-    Path(__file__).resolve().parent / "data" / "analysis_questions_first_level.csv"
+_DEFAULT_DATA = (
+    Path(__file__).resolve().parent / "data" / "analysis_questions_first_level.json"
 )
 
-# Map CSV ``Name`` → pipeline schema keys. Every first-level CSV row must
+# Map question-set ``name`` → pipeline schema keys. Every first-level row must
 # appear here so generators can look up analysis questions by schema key.
 _CONTEXT_NAME_TO_KEY: dict[str, str] = {
     "Demographics": "demographics",
@@ -50,17 +58,19 @@ _SECTOR_NAME_TO_KEY: dict[str, str] = {
 }
 
 # Single taxonomy source for generators / changes digests. Order matches
-# the CSV maps above (insertion order) and the dashboard tab layout.
+# the maps above (insertion order) and the dashboard tab layout.
 CONTEXT_DOMAIN_KEYS: tuple[str, ...] = tuple(_CONTEXT_NAME_TO_KEY.values())
 SECTOR_KEYS: tuple[tuple[str, str], ...] = tuple(
     (key, name) for name, key in _SECTOR_NAME_TO_KEY.items()
 )
 SECTOR_SCHEMA_KEYS: tuple[str, ...] = tuple(key for key, _ in SECTOR_KEYS)
 
+_REQUIRED_KEYS = ("pillar_type", "name", "question")
+
 
 @dataclass(frozen=True)
 class AnalysisQuestion:
-    """One first-level analysis question from the framework CSV."""
+    """One first-level analysis question from the framework question set."""
 
     pillar_type: str
     name: str
@@ -80,32 +90,37 @@ def _schema_key_for(pillar_type: str, name: str) -> str | None:
     return None
 
 
-def load_analysis_questions(csv_path: Path | str | None = None) -> list[AnalysisQuestion]:
-    """Read the first-level questions CSV (no Answer column)."""
-    path = Path(csv_path) if csv_path else _DEFAULT_CSV
+def load_analysis_questions(path: Path | str | None = None) -> list[AnalysisQuestion]:
+    """Read the first-level question set (no answer field)."""
+    data_path = Path(path) if path else _DEFAULT_DATA
+    with data_path.open(encoding="utf-8") as f:
+        doc = json.load(f)
+    raw_rows = doc.get("questions") if isinstance(doc, dict) else None
+    if not isinstance(raw_rows, list):
+        raise ValueError(
+            f"analysis questions file missing a 'questions' list; got "
+            f"{type(raw_rows).__name__} in {data_path}"
+        )
     rows: list[AnalysisQuestion] = []
-    with path.open(newline="", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        required = {"Pillar Type", "Name", "Analysis Questions"}
-        if not reader.fieldnames or not required.issubset(set(reader.fieldnames)):
+    for raw in raw_rows:
+        if not isinstance(raw, dict) or not set(_REQUIRED_KEYS).issubset(raw):
             raise ValueError(
-                f"analysis questions CSV missing required columns {sorted(required)}; "
-                f"got {reader.fieldnames!r} in {path}"
+                f"analysis question missing required keys {list(_REQUIRED_KEYS)}; "
+                f"got {sorted(raw) if isinstance(raw, dict) else raw!r} in {data_path}"
             )
-        for raw in reader:
-            pillar_type = (raw.get("Pillar Type") or "").strip()
-            name = (raw.get("Name") or "").strip()
-            question = (raw.get("Analysis Questions") or "").strip()
-            if not (pillar_type and name and question):
-                continue
-            rows.append(
-                AnalysisQuestion(
-                    pillar_type=pillar_type,
-                    name=name,
-                    question=question,
-                    schema_key=_schema_key_for(pillar_type, name),
-                )
+        pillar_type = (raw.get("pillar_type") or "").strip()
+        name = (raw.get("name") or "").strip()
+        question = (raw.get("question") or "").strip()
+        if not (pillar_type and name and question):
+            continue
+        rows.append(
+            AnalysisQuestion(
+                pillar_type=pillar_type,
+                name=name,
+                question=question,
+                schema_key=_schema_key_for(pillar_type, name),
             )
+        )
     return rows
 
 
@@ -115,7 +130,7 @@ def _cached_questions() -> tuple[AnalysisQuestion, ...]:
 
 
 def get_analysis_questions() -> list[AnalysisQuestion]:
-    """Cached default-CSV load used by generators at runtime."""
+    """Cached default-file load used by generators at runtime."""
     return list(_cached_questions())
 
 
@@ -161,9 +176,9 @@ def rag_query_for(
 ) -> str:
     """Build a knowledgebase search query from an analysis question.
 
-    The CSV question text is the retrieval input; the country name scopes
-    the semantic match geographically. Falls back to ``fallback`` only when
-    no question is mapped.
+    The question text is the retrieval input; the country name scopes the
+    semantic match geographically. Falls back to ``fallback`` only when no
+    question is mapped.
     """
     if question is not None and question.question:
         return f"{country_name} {question.question}".strip()
@@ -176,7 +191,7 @@ def rag_query_for_schema_key(
     *,
     fallback: str = "",
 ) -> str:
-    """Convenience: look up the CSV question for ``schema_key``, then
+    """Convenience: look up the question for ``schema_key``, then
     ``rag_query_for``."""
     return rag_query_for(
         country_name,

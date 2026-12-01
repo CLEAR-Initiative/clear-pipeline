@@ -2,7 +2,7 @@
 
 Source of truth for the analysis module's *sections* and their per-node
 **analytical questions**. Loaded from the committed ``data/taxonomy.json``
-(derived from ``docs/202610-Humanitarian_Taxonomy_Level1-2-3.xlsx``): 3 Tasks,
+a generated copy of the framework owner's taxonomy: 3 Tasks,
 22 L1, 97 L2, 576 L3 — every node with a Definition and an Analytical Question.
 
 The analysis module fans out over the nodes **at the configured depth**
@@ -12,8 +12,11 @@ the seed of its RAG query. This taxonomy is the superset/reorg that supersedes
 the legacy 22-row first-level analysis-questions CSV.
 
 Pure (no I/O beyond reading the packaged JSON once) so it is unit-testable
-without Dagster / a DB. Regenerate ``data/taxonomy.json`` from the xlsx if the
-taxonomy changes; the loader validates the declared counts on load.
+without Dagster / a DB. If the taxonomy changes, regenerate
+``data/taxonomy.json`` from the owner's current copy — **not** from a partner
+spreadsheet committed to a repository, which is what clear #1806 removed from
+this repository's history (clear-home ADR-0002). The file's ``source`` block
+records that provenance; the loader validates the declared counts on load.
 """
 
 from __future__ import annotations
