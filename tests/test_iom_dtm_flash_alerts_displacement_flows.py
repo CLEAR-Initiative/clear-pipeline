@@ -523,7 +523,8 @@ def test_silver_rows_carry_the_flash_alert_country_and_their_places_only_names(t
 
     places = [p for r in rows for p in r["origin_locations"] + r["destination_locations"]]
     assert {r["country_raw"] for r in rows} == {"Sudan"}
-    assert places and {tuple(p) for p in places} == {("location_name_raw",)}
+    assert places and all(p["location_name_raw"] for p in places)
+    assert {(p["location_coordinates_raw"], p["location_accuracy_raw"], p["country_iso3_raw"]) for p in places} == {(None, None, None)}
 
 
 def test_silver_rows_carry_the_signal_series_of_their_flash_alert_title(tmp_path):

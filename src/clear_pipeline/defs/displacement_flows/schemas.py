@@ -24,12 +24,18 @@ SCHEMA = Schema(
     NestedField(7, "start_date_accuracy", StringType(), required=False),
     NestedField(8, "end_date", DateType(), required=False),
     NestedField(9, "end_date_accuracy", StringType(), required=False),
-    # Each holds the places as written, e.g. [{"location_name_raw": "El Fasher"}, {"location_name_raw": "Tawila"}].
+    # Each holds the places as written, e.g. [{"location_name_raw": "El Fasher", ...}, {"location_name_raw": "Tawila", ...}].
     NestedField(10, LocationList.ORIGIN, ListType(11, StructType(
         NestedField(12, "location_name_raw", StringType(), required=False),
+        NestedField(44, "location_coordinates_raw", StringType(), required=False),
+        NestedField(45, "location_accuracy_raw", StringType(), required=False),
+        NestedField(46, "country_iso3_raw", StringType(), required=False),
     ), element_required=False), required=False),
     NestedField(13, LocationList.DESTINATION, ListType(14, StructType(
         NestedField(15, "location_name_raw", StringType(), required=False),
+        NestedField(47, "location_coordinates_raw", StringType(), required=False),
+        NestedField(48, "location_accuracy_raw", StringType(), required=False),
+        NestedField(49, "country_iso3_raw", StringType(), required=False),
     ), element_required=False), required=False),
     NestedField(16, "uses_latest_extractor", BooleanType(), required=False),
     NestedField(17, "signal_id", StringType(), required=False),
@@ -59,6 +65,8 @@ SCHEMA = Schema(
         NestedField(42, "rounding", StringType(), required=False),
     ), required=False),
     NestedField(43, "signal_series", StringType(), required=False),
+    # IDMC's "Recommended figure" or "Triangulation", which gold's precedence reads.
+    NestedField(50, "role", StringType(), required=False),
 )
 # uses_latest_extractor is always true once gold has filtered on it.
 FLOWS_PUSH_SCHEMA = Schema(
@@ -68,4 +76,7 @@ FLOW_LOCATIONS_PUSH_SCHEMA = Schema(
     NestedField(1, "flow_id", StringType(), required=False),
     NestedField(2, "role", StringType(), required=False),
     NestedField(3, "location_name_raw", StringType(), required=False),
+    NestedField(4, "location_coordinates_raw", StringType(), required=False),
+    NestedField(5, "location_accuracy_raw", StringType(), required=False),
+    NestedField(6, "country_iso3_raw", StringType(), required=False),
 )

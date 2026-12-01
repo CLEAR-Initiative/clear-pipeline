@@ -1,0 +1,90 @@
+import io
+import json
+from datetime import date
+from unittest.mock import patch
+
+import dagster as dg
+import pytest
+
+from clear_pipeline.defs.displacement_flows.idmc import silver
+from clear_pipeline.defs.gx_pipeline.signal_ids import signal_id
+from clear_pipeline.defs.iceberg_catalog import catalog
+from clear_pipeline.signals.config import settings
+
+
+class _FakeS3:
+    def __init__(self, objects: dict[str, dict]):
+        self.objects = {k: json.dumps(v).encode() for k, v in objects.items()}
+
+    def get_object(self, Bucket, Key):
+        return {"Body": io.BytesIO(self.objects[Key])}
+
+    def get_paginator(self, _op):
+        keys = list(self.objects)
+
+        class _P:
+            def paginate(self, Bucket, Prefix):
+                yield {"Contents": [{"Key": k} for k in keys if k.startswith(Prefix)]}
+
+        return _P()
+
+
+def _record(idu_id: str = "900001", content_hash: str = "h1", **raw) -> dict:
+    """A stored IDU revision as gx writes it, with made-up values."""
+    return {
+        "idu_id": idu_id, "content_hash": content_hash, "description": "Sudan: 120 displacements",
+        "raw": {
+            "id": int(idu_id), "figure": 120, "qualifier": "more than or equal to", "role": "Triangulation",
+            "displacement_start_date": "2026-10-01", "displacement_end_date": "2026-10-03",
+            "created_at": "2026-10-05T08:00:00Z", "country": "Sudan", "iso3": "SDN", "event_id": 81000,
+            "locations_type": "Origin; Destination; Destination",
+            "locations_name": "Bara, Sudan; El Obeid, Sudan; Kosti, Sudan",
+            "locations_coordinates": "13.7, 30.4; 13.2, 30.2; 13.2, 32.7",
+            "locations_accuracy": "Point; ADM2; ADM2",
+            **raw,
+        },
+    }
+
+
+def test_an_idu_revision_becomes_one_flow_named_after_its_idu_id():
+    row = silver.convert_idu_record_to_silver_row(_record())
+
+    assert (row["flow_id"], row["signal_id"]) == ("idmc:900001", signal_id("idmc:900001"))
+    assert (row["value"], row["value_people"], row["unit_type"], row["value_qualifier"]) == (120, 120, "people", "at_least")
+    assert (row["start_date"], row["end_date"], row["recording_date"]) == (date(2026, 10, 1), date(2026, 10, 3), date(2026, 10, 5))
+    assert (row["extractor_version"], row["signal_series"], row["role"]) == ("h1", "81000", "Triangulation")
+
+
+def test_an_idu_rows_places_pair_each_name_with_its_coordinates_and_accuracy():
+    row = silver.convert_idu_record_to_silver_row(_record())
+
+    assert row["origin_locations"] == [{
+        "location_name_raw": "Bara, Sudan", "location_coordinates_raw": "13.7, 30.4",
+        "location_accuracy_raw": "Point", "country_iso3_raw": "SDN",
+    }]
+    assert [(p["location_name_raw"], p["location_accuracy_raw"]) for p in row["destination_locations"]] == [
+        ("El Obeid, Sudan", "ADM2"), ("Kosti, Sudan", "ADM2"),
+    ]
+
+
+def test_places_with_more_names_than_coordinates_fail():
+    with pytest.raises(ValueError):
+        silver.places(_record(locations_coordinates="13.7, 30.4")["raw"])
+
+
+def test_silver_keeps_each_revision_once_even_when_stored_twice(tmp_path):
+    s3 = _FakeS3({
+        "raw/idmc/2026-10-05/900001.json": _record(content_hash="h1"),
+        "raw/idmc/2026-10-05/900001/h1.json": _record(content_hash="h1"),
+        "raw/idmc/2026-10-05/900001/h2.json": _record(content_hash="h2", figure=150),
+    })
+    with (
+        patch("clear_pipeline.defs.signals.lake.s3_client", return_value=s3),
+        patch.object(settings, "s3_bucket", "b"),
+        patch.object(settings, "iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch.object(settings, "iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+    ):
+        assert dg.materialize([silver.idmc_displacement_flows_silver]).success
+        rows = catalog().load_table("silver.idmc_displacement_flows").scan().to_arrow().to_pylist()
+
+    assert sorted((r["extractor_version"], r["value"]) for r in rows) == [("h1", 120), ("h2", 150)]
