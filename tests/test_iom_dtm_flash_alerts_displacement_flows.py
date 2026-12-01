@@ -12,13 +12,13 @@ from botocore.exceptions import ClientError
 from clear_pipeline.defs.displacement_flows import (
     displacement_flow_locations_push, displacement_flows_gold, displacement_flows_push, displacement_flows_silver,
 )
-from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import (
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts import (
     _extract,
     extracted_flow_store,
     silver,
 )
-from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver._extract import FlashAlert, ExtractedFlowError, check_extracted_flows
-from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.extracted_flow_store import (
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts._extract import FlashAlert, ExtractedFlowError, check_extracted_flows
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts.extracted_flow_store import (
     ExtractedFlow,
     ExtractedFlowList,
     SavedExtractedFlowList,

@@ -6,9 +6,9 @@ from operator import itemgetter
 import dagster as dg
 from pyiceberg.table import Table
 
-from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import extracted_flow_store
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts import extracted_flow_store
 from clear_pipeline.defs.displacement_flows.schemas import SCHEMA, LocationList
-from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.extracted_flow_store import (
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts.extracted_flow_store import (
     SavedExtractedFlowList,
     stated_range,
 )
