@@ -74,13 +74,24 @@ def serialize_segments(records: list[IntakeRecord]) -> list[dict]:
     ]
 
 
-def build_segment_signal_inputs(report_id: str, segments: list[dict], source_id: str) -> list[dict]:
+def build_segment_signal_inputs(
+    report_id: str, segments: list[dict], source_id: str | None,
+    *, country_location_id: str | None = None,
+) -> list[dict]:
     """One ``CreateSignalInput``-shaped silver dict per segment — pure, no LLM.
 
     The per-segment ``externalId`` makes each occurrence section a distinct Signal
     (unique uuid5 mint); the document envelope (chunks/images/route) rides inside
     under ``_envelope`` so the factory's silver → route → context DataFrames carry
-    it whole (``IntakeRecord.from_signal_input`` decodes and strips it)."""
+    it whole (``IntakeRecord.from_signal_input`` decodes and strips it).
+
+    ``country_location_id`` is the report's country resolved to a clear-api
+    location id (the gx poll is per-country); it becomes the segment's
+    ``countryIds`` so every row carries a location anchor — the silver check blocks
+    a location-less signal (it can't join an event), and a document has no lat/lng
+    at silver. ``source_id`` is the resolved PUBLISHER (ReliefWeb is an aggregator;
+    the caller resolves it per report)."""
+    country_ids = [country_location_id] if country_location_id else []
     return [
         {
             "sourceId": source_id,
@@ -89,7 +100,7 @@ def build_segment_signal_inputs(report_id: str, segments: list[dict], source_id:
             "description": seg.get("lead"),
             "url": seg.get("url"),
             "publishedAt": seg.get("published_at"),
-            "countryIds": seg.get("country_ids") or [],
+            "countryIds": country_ids or (seg.get("country_ids") or []),
             "_envelope": {
                 "chunks": seg["chunks"],
                 "images": seg["images"],
