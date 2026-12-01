@@ -9,9 +9,8 @@ import dagster as dg
 import pytest
 from botocore.exceptions import ClientError
 
-from clear_pipeline.defs.displacement_flows import (
-    displacement_flow_locations_push, displacement_flows_gold, displacement_flows_push, displacement_flows_silver,
-)
+from clear_pipeline.defs.displacement_flows import flows_locations_push, flows_push, gold
+from clear_pipeline.defs.displacement_flows import silver as flows_silver
 from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts import (
     _extract,
     extracted_flow_store,
@@ -338,7 +337,7 @@ def test_displacement_flows_silver_holds_the_rows_of_every_source_table(tmp_path
         patch.object(settings, "iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
         patch.object(settings, "iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
     ):
-        assert dg.materialize([displacement_flows_silver.displacement_flows_silver]).success
+        assert dg.materialize([flows_silver.displacement_flows_silver]).success
         rows = catalog().load_table("silver.displacement_flows").scan().to_arrow().to_pylist()
     assert rows == iom_rows
 
@@ -374,7 +373,7 @@ def test_gold_keeps_the_latest_rows_of_every_source(tmp_path):
             row("triangulation", "idmc", "41598", False),
             row("unset", "idmc", "41598", None),
         ])
-        result = dg.materialize([displacement_flows_gold.displacement_flows_gold])
+        result = dg.materialize([gold.displacement_flows_gold])
         rows = catalog().load_table("gold.displacement_flows").scan().to_arrow().to_pylist()
     assert sorted(r["flow_id"] for r in rows) == ["nd", "recommended"]
     assert result.asset_materializations_for_node("displacement_flows_gold")[0].metadata["series"].value == 2
@@ -394,8 +393,8 @@ def test_push_splits_gold_into_flows_and_their_places(tmp_path):
             row("b", [], []),
         ])
         dg.materialize([
-            displacement_flow_locations_push.displacement_flow_locations_push,
-            displacement_flows_push.displacement_flows_push,
+            flows_locations_push.displacement_flow_locations_push,
+            flows_push.displacement_flows_push,
         ])
         flows_table = catalog().load_table("push.displacement_flows")
         flows = flows_table.scan().to_arrow().to_pylist()
