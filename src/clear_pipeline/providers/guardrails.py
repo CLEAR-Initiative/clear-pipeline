@@ -10,7 +10,7 @@ contextualization (degraded quality) or hard-abort (no output). The
 default policy in the ingest chain is skip-with-warning.
 
 Env vars:
-  KB_MAX_CHUNKS_PER_REPORT     (int, default 500)
+  KB_MAX_CHUNKS_PER_REPORT     (int, default 1000)
       Cap on chunks any single report contributes. A malformed PDF
       that tokenises to 10,000 chunks would otherwise pin an entire
       run against Anthropic's rate limits.
@@ -52,7 +52,7 @@ class Guardrails:
 
 def load_guardrails() -> Guardrails:
     return Guardrails(
-        max_chunks_per_report=int(os.environ.get("KB_MAX_CHUNKS_PER_REPORT", "500")),
+        max_chunks_per_report=int(os.environ.get("KB_MAX_CHUNKS_PER_REPORT", "1000")),
         max_cost_usd_per_run=float(os.environ.get("KB_MAX_COST_USD_PER_RUN", "5.0")),
         skip_contextualization=_parse_bool(
             os.environ.get("KB_SKIP_CONTEXTUALIZATION", "0"),
