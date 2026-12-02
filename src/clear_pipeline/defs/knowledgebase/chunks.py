@@ -1,15 +1,15 @@
 """Split extracted PDF text into overlapping token windows.
 
 Chunk parameters:
-  size   = 800 tokens   — large enough to preserve local context
-                          (a single sitrep bullet + its rationale),
-                          small enough that a chunk still fits inside
-                          the LLM contextualization prompt without
-                          eating the doc-level cache budget.
-  overlap = 100 tokens  — enough to keep sentences that straddle a
-                          boundary retrievable from either side. The
-                          same paragraph may appear in two chunks;
-                          that's a feature for retrieval, not a bug.
+  size   = 140 tokens   — about 4-6 sentences, so retrieved evidence
+                          stays short and does not overload the
+                          generation prompt.
+  overlap = 40 tokens   — about 1-2 sentences, so a sentence that
+                          straddles a boundary stays retrievable from
+                          either side.
+
+Both are token windows, so the sentence counts are approximate and a
+chunk can start or end mid-sentence.
 
 We tokenise with ``cl100k_base`` (tiktoken) because it's a stable,
 provider-agnostic proxy. Actual per-model token counts differ (Voyage
@@ -55,8 +55,8 @@ load_dotenv(dotenv_path=Path(__file__).resolve().parents[4] / ".env")
 
 # Country scope is a Dagster partition (see reliefweb_partitions); this stage's
 # S3 layout is `chunks_prefix(iso3)`.
-CHUNK_TOKENS = 800
-CHUNK_OVERLAP_TOKENS = 100
+CHUNK_TOKENS = 140
+CHUNK_OVERLAP_TOKENS = 40
 
 def _s3_client():
     from clear_pipeline.providers.s3 import s3_client
