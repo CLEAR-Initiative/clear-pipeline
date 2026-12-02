@@ -106,10 +106,10 @@ def build_source_assets(connector: SignalSource) -> list:
             # place (to_content_update_input returning non-None), createSignal
             # alone would silently no-op on the revision; the follow-up update is
             # what actually applies it.
+            external_id = key = None
             try:
-                key = lake.raw_key(
-                    src, connector.published_at(record), connector.external_id(record)
-                )
+                external_id = connector.external_id(record)
+                key = lake.raw_key(src, connector.published_at(record), external_id)
                 lake.write_raw(s3, bucket, key, connector.raw_bytes(record))
                 input_data = connector.to_signal_input(record, api_source_id)
                 input_data["rawS3Key"] = key
@@ -124,8 +124,18 @@ def build_source_assets(connector: SignalSource) -> list:
                     update_signal_content(update_input)
                 connector.post_create(record)
                 created += 1
-            except Exception:  # noqa: BLE001 — isolate one record's failure
-                context.log.exception("[%s] failed to ingest a record", src)
+            except Exception as exc:  # noqa: BLE001 — isolate one record's failure
+                # Name the record, its lake key and the HTTP status. A bare
+                # "failed to ingest a record" left the 2026-12-02 S3 outage
+                # traceable only by dating Redis TTLs (clear #1821).
+                http_status = None
+                response = getattr(exc, "response", None)
+                if isinstance(response, dict):
+                    http_status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                context.log.exception(
+                    "[%s] failed to ingest a record (external_id=%s key=%s http_status=%s)",
+                    src, external_id, key, http_status,
+                )
                 failed += 1
 
         # Advance the watermark ONLY when every record persisted AND the poll read
