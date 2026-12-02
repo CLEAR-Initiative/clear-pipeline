@@ -39,6 +39,7 @@ from clear_pipeline.providers.clear_api import (
     get_locations_by_level,
     get_source_id_by_name,
 )
+from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
 from clear_pipeline.providers.classify import SignalClassification
 from clear_pipeline.providers.signal import build_signal_input
 from clear_pipeline.signals.config import settings
@@ -615,4 +616,10 @@ GX_SOURCES: list[GXSource] = [
     SudanWitnessGXSource(),
     IOMDTMFlashAlertsGXSource(),
     InsoGXSource(),
+    # First document source on the router (C-1661): fans a report out into one
+    # pre-routed segment per section. No `poll_interval_minutes`, so no poll
+    # sensor is built — the assets exist but nothing auto-runs on deploy; the
+    # dev-run validation materializes them by hand. Behavior for existing sources
+    # is unchanged (the `envelope` column is None for a non-document source).
+    ReliefWebGXSource(),
 ]

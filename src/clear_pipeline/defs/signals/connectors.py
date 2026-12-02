@@ -227,7 +227,9 @@ class PollSource(SignalSource, Protocol):
     def post_create(self, record: Any) -> None:
         """Per-record hook after ``createSignal`` succeeds — marks the record seen
         in the source's dedup set so a failed persistence leaves it re-pollable.
-        No-op for sources with no seen-set (Dataminr uses the watermark alone)."""
+        A source with no seen-set returns None. Marking a record seen anywhere
+        EARLIER than here voids the watermark's retry guarantee: the re-poll
+        skips the record and the next clean poll advances past it (clear #1821)."""
         ...
 
     def to_content_update_input(self, input_data: dict, created: dict) -> dict | None:
@@ -289,7 +291,7 @@ class DataminrConnector:
         dataminr.set_last_synced(ts)
 
     def post_create(self, record: Any) -> None:
-        return None  # Dataminr dedups via the watermark — no seen-set to mark
+        dataminr.mark_seen(record.alertId)  # only after createSignal confirmed
 
     def to_content_update_input(self, input_data: dict, created: dict) -> dict | None:
         return None  # Dataminr signals are never revised in place

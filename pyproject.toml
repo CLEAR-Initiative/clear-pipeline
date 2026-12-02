@@ -1,6 +1,6 @@
 [project]
 name = "clear_pipeline"
-requires-python = ">=3.10,<3.15"
+requires-python = ">=3.12,<3.15"
 version = "0.1.0"
 license = "AGPL-3.0-or-later"
 dependencies = [
@@ -45,8 +45,9 @@ dependencies = [
     "psycopg[binary]>=3.3.4",
     "great-expectations>=1.22,<2",
     "pandas>=2.3.3",
-    "pyiceberg[pyarrow,sql-sqlite]>=0.12.0",
+    "pyiceberg[pyarrow,polars,sql-sqlite]>=0.12.0",
     "prometheus-client>=0.26.0",
+    "polars-iceberg>=0.1.1",
 ]
 
 [dependency-groups]

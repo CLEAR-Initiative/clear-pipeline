@@ -37,6 +37,7 @@ def test_registered_sources_conform_to_protocol():
     sources = {s.source: s for s in GX_SOURCES}
     assert sources.keys() == {
         "dataminr", "acled", "darfur24", "idmc", "sudan_witness", "iom_dtm_flash_alerts", "inso",
+        "reliefweb",
     }
     assert all(isinstance(s, GXSource) for s in sources.values())
 
@@ -51,6 +52,9 @@ def test_only_gx_only_jobs_are_polled():
     assert {src: len(v) for src, v in sensors.items()} == {
         "dataminr": 0, "acled": 0, "darfur24": 0, "idmc": 1, "sudan_witness": 1,
         "iom_dtm_flash_alerts": 1, "inso": 1,
+        # reliefweb sets no poll_interval_minutes → no poll sensor → nothing
+        # auto-runs on deploy; the dev-run validation materializes it by hand.
+        "reliefweb": 0,
     }
     for src in ("idmc", "sudan_witness", "iom_dtm_flash_alerts", "inso"):
         (sensor,) = sensors[src]
@@ -1104,3 +1108,166 @@ def test_geo_check_does_not_warn_for_a_source_that_never_resolves_districts():
     result = _geo_check(NonGeoparsingFakeSource())(_geo_df(None, None, None))
     assert result.passed
     assert result.metadata["skipped"].value == "source does not resolve districts"
+
+
+# ── document source: envelope survival through the factory (C-1661) ───────────
+class DocFakeSource(FakeSource):
+    """A *document* source: one report fans out into two pre-routed segments, each
+    carrying its own chunks in an ``_envelope`` inside its silver signalInput. No
+    ``extract`` hook, so the factory calls the 2-arg ``to_silver_inputs`` directly
+    (the extraction-key machinery is a separate concern). Reuses ``source =
+    'fakesrc'`` so the existing ROUTER_SOURCES patch + asset keys apply."""
+
+    def __init__(self):
+        super().__init__()
+        self._records = [{"id": "rep1", "ts": "2026-09-01T00:00:00Z", "title": "Report One"}]
+
+    def _segment(self, source_id, rid, i, *, occ=True, ana=True):
+        return {
+            "sourceId": source_id,
+            "externalId": f"fakesrc:{rid}#s{i}",
+            "title": f"{rid} seg {i}",
+            # A lead that must NOT be used: a document segment embeds its CARRIED
+            # chunks, not a re-chunk of title+lead. The assertion keys off this.
+            "description": "PLACEHOLDER LEAD — should never be embedded",
+            "severity": 3,
+            "casualties": 1,
+            "publishedAt": "2026-09-01T00:00:00Z",
+            "geoparsedData": {"display_name": "Testville, Test State, Testland"},
+            "_envelope": {
+                "chunks": [{"chunk_index": 0, "page_start": i + 1, "page_end": i + 1,
+                            "text": f"CARRIED chunk {rid} s{i}"}],
+                "images": [],
+                "occurrence": occ, "analysis": ana, "segment_index": i,
+            },
+        }
+
+    def to_silver_inputs(self, record, source_id):
+        rid = record["id"]
+        return [self._segment(source_id, rid, 0), self._segment(source_id, rid, 1)]
+
+
+class MixedRouteDocFakeSource(DocFakeSource):
+    """Two segments with DIFFERENT carried routes: s0 occurrence-only, s1
+    analysis-only. Run with the REAL router (no `route` patch) so the split proves
+    `_route` actually restored the envelope and honored the carried decision — if
+    `apply_envelope` were dropped, both segments would fail safe to occurrence and
+    the assertion would break."""
+
+    def to_silver_inputs(self, record, source_id):
+        rid = record["id"]
+        return [self._segment(source_id, rid, 0, occ=True, ana=False),
+                self._segment(source_id, rid, 1, occ=False, ana=True)]
+
+
+def _run_doc_with_context(tmp_path, route_fn=None, *, source=None, context_active, gate_active=False):
+    """Like `_run_with_context` but for a fan-out document source. ``route_fn=None``
+    uses the REAL router (so a pre-routed segment drives its own branch); passing a
+    function patches ``route`` to it (fixed routing)."""
+    import contextlib
+
+    fake_s3 = FakeS3()
+    created, kb_upserts = [], []
+
+    def fake_create_signal(input_data):
+        row = {**input_data, "id": f"sig-{len(created)}",
+               "generalLocation": {"id": "loc-1", "level": 2, "ancestorIds": []}}
+        created.append(row)
+        return row
+
+    def fake_upsert(**kwargs):
+        kb_upserts.append(kwargs)
+        return {"reportId": kwargs["report_id"], "chunksDeleted": 0,
+                "chunksInserted": len(kwargs["chunks"])}
+
+    with patch("clear_pipeline.defs.gx_pipeline.factory.ROUTER_SOURCES", frozenset({"fakesrc"})):
+        defs_list = build_gx_source_assets(source or DocFakeSource())
+    assets = [d for d in defs_list if isinstance(d, dg.AssetsDefinition)]
+    checks = [d for d in defs_list if isinstance(d, dg.AssetChecksDefinition)]
+    with contextlib.ExitStack() as stack:
+        p = stack.enter_context
+        p(patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=fake_s3))
+        p(patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"))
+        p(patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"))
+        p(patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"))
+        p(patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=fake_create_signal))
+        p(patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_gate_active", gate_active))
+        p(patch("clear_pipeline.defs.gx_pipeline.factory.settings.router_context_active", context_active))
+        p(patch("clear_pipeline.providers.embedding.make_embedding_provider", return_value=_FakeEmbedder()))
+        p(patch("clear_pipeline.providers.clear_api.upsert_knowledgebase_chunks", side_effect=fake_upsert))
+        p(patch("clear_pipeline.providers.nominatim.reverse", return_value=None))
+        mock_classify = p(patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal"))
+        mock_classify.return_value.relevance = 0.9
+        mock_classify.return_value.type_level_2 = "conflict"
+        mock_classify.return_value.disaster_types = ["cv"]
+        if route_fn is not None:
+            p(patch("clear_pipeline.defs.gx_pipeline.factory.route", side_effect=route_fn))
+        else:
+            # Real router: a pre-routed segment short-circuits before any gate, so
+            # no LLM is needed — stub the provider so construction never reaches out.
+            p(patch("clear_pipeline.defs.gx_pipeline.factory.make_llm_provider", return_value=object()))
+        result = dg.materialize(assets + checks)
+    assert result.success
+    return created, kb_upserts
+
+
+def test_document_envelope_reaches_context_as_carried_chunks(tmp_path):
+    # The envelope rides a SEPARATE `envelope` column through silver → classify →
+    # route → context; `_context` restores it, so the KB embeds the CARRIED chunks
+    # (not a re-chunk of title+lead). Both segments share one report-level key.
+    created, kb_upserts = _run_doc_with_context(
+        tmp_path, lambda *a, **k: _BOTH, context_active=True,
+    )
+    assert len(kb_upserts) == 1                     # two segments, one report upsert
+    (up,) = kb_upserts
+    assert up["report_id"] == "rep1"                # #s<i> + source prefix stripped → bare native id
+    texts = [c["chunkText"] for c in up["chunks"]]
+    assert texts == ["CARRIED chunk rep1 s0", "CARRIED chunk rep1 s1"]
+    assert "PLACEHOLDER LEAD" not in " ".join(texts)  # the lead was NOT embedded
+
+
+def test_document_envelope_never_leaks_into_pushed_signals(tmp_path):
+    # The envelope is OFF the clear-api/gold/push path: a `both` segment materializes
+    # a Signal whose signalInput carries no `_envelope` key.
+    created, _ = _run_doc_with_context(
+        tmp_path, lambda *a, **k: _BOTH, context_active=True, gate_active=True,
+    )
+    assert len(created) == 2                         # both segments → event branch
+    for sig in created:
+        assert "_envelope" not in sig
+        # also not hidden one level down (the input dict itself is the signal row)
+        assert not any(k == "_envelope" for k in sig)
+
+
+def test_real_router_honors_carried_routes_per_segment(tmp_path):
+    # No `route` patch — the REAL router runs. s0 (occurrence-only) reaches the
+    # event branch and NOT context; s1 (analysis-only) reaches context and, with
+    # the gate active, creates NO signal. This holds ONLY because `_route` restored
+    # the envelope (apply_envelope) so each segment is pre-routed to its carried
+    # label — drop that and both segments fail safe to occurrence and this breaks.
+    created, kb_upserts = _run_doc_with_context(
+        tmp_path, source=MixedRouteDocFakeSource(), context_active=True, gate_active=True,
+    )
+    assert [c["externalId"] for c in created] == ["fakesrc:rep1#s0"]  # occurrence-only
+    assert len(kb_upserts) == 1
+    (up,) = kb_upserts
+    assert up["report_id"] == "rep1"
+    assert [c["chunkText"] for c in up["chunks"]] == ["CARRIED chunk rep1 s1"]  # analysis-only
+
+
+def test_reliefweb_gx_has_a_stopped_weekly_schedule_not_a_poll_sensor():
+    # ReliefWeb's cadence is weekly, so the factory builds a cron ScheduleDefinition
+    # (default STOPPED) rather than a poll sensor — nothing auto-runs on deploy; the
+    # operator enables it for the dev validation, then the cutover.
+    from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
+
+    defs = build_gx_source_assets(ReliefWebGXSource())
+    scheds = [d for d in defs if isinstance(d, dg.ScheduleDefinition)]
+    assert len(scheds) == 1
+    (sched,) = scheds
+    assert sched.name == "reliefweb_gx_schedule"
+    assert sched.cron_schedule == "0 7 * * TUE"
+    assert sched.default_status == dg.DefaultScheduleStatus.STOPPED
+    assert not [d for d in defs if isinstance(d, dg.SensorDefinition)]  # no poll sensor
+    # A source without a schedule_cron (FakeSource) gets no schedule.
+    assert not [d for d in build_gx_source_assets(FakeSource()) if isinstance(d, dg.ScheduleDefinition)]

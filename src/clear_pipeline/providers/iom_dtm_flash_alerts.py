@@ -117,8 +117,8 @@ def _decode_html_entities(value: Any) -> Any:
 
 
 def _content_hash(raw: dict) -> str:
-    """Fingerprint of the pristine record: a bulletin IOM edits (summary,
-    period, file) gets a new hash, so gx pushes it as a revision."""
+    """Fingerprint of the pristine record: any change to the record gives a
+    new hash, which gx pushes as a revision."""
     serialized = json.dumps(raw, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:16]
 

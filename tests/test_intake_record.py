@@ -145,3 +145,94 @@ def test_each_location_anchor_shape_round_trips(anchor):
     si = {"externalId": "s:1", "title": "t", **anchor}
     rec = IntakeRecord.from_signal_input(si, external_id="1", source="s")
     assert rec.to_signal_input() == si
+
+
+# ── Document-segment intake (C-1661 slice 3) ─────────────────────────────────
+from clear_pipeline.providers.document import ImageRef, Segment  # noqa: E402
+
+
+def _chunk(i: int, text: str, p0: int, p1: int) -> dict:
+    return {"chunk_index": i, "page_start": p0, "page_end": p1, "text": text}
+
+
+def _img(page: int) -> ImageRef:
+    return ImageRef(page=page, s3_key=f"s3://f/{page}.png", content_hash=f"h{page}",
+                    kind_hint="chart", is_full_page=False, bbox=(0.0, 0.0, 1.0, 1.0))
+
+
+def _segment(occ: bool, ana: bool, *, chunks=None, images=()) -> Segment:
+    chunks = chunks or (_chunk(0, "para one", 1, 1), _chunk(1, "para two", 1, 2))
+    return Segment(occ, ana, tuple(chunks), tuple(images))
+
+
+def test_from_segment_carries_the_envelope_and_the_intake_route():
+    seg = _segment(True, False, images=(_img(1),))
+    rec = IntakeRecord.from_segment(
+        seg, source="reliefweb", external_id="rw-999", segment_index=2,
+        published_at="2026-11-01T00:00:00Z", url="http://x/999", title="Sudan sitrep",
+        country_ids=["loc-sdn"],
+    )
+    assert (rec.source, rec.external_id, rec.segment_index) == ("reliefweb", "rw-999", 2)
+    assert rec.chunks == list(seg.chunks)       # the parsed payload travels on the record
+    assert rec.images == [seg.images[0]]
+    assert (rec.occurrence, rec.analysis) == (True, False)  # routed at intake
+    assert rec.pre_routed is True
+    assert rec.lead == seg.text                 # defaults to the segment's text
+    assert rec.country_ids == ["loc-sdn"]
+
+
+def test_from_segment_lead_can_be_overridden():
+    rec = IntakeRecord.from_segment(
+        _segment(False, True), source="reliefweb", external_id="rw-1",
+        segment_index=0, lead="short summary",
+    )
+    assert rec.lead == "short summary"
+
+
+@pytest.mark.parametrize("occ,ana", [(True, False), (False, True), (True, True), (False, False)])
+def test_from_segment_carries_each_route_combination(occ, ana):
+    rec = IntakeRecord.from_segment(
+        _segment(occ, ana), source="reliefweb", external_id="rw-1", segment_index=0,
+    )
+    assert (rec.occurrence, rec.analysis) == (occ, ana)
+    assert rec.pre_routed is True  # a document segment is always pre-routed, even 'neither'
+
+
+def test_from_segment_has_no_signal_input_yet():
+    # Event-branch materialization is slice 4; a document segment carries no
+    # retained clear-api dict.
+    rec = IntakeRecord.from_segment(
+        _segment(True, False), source="reliefweb", external_id="rw-1", segment_index=0,
+    )
+    assert rec.to_signal_input() == {}
+
+
+def test_signal_record_is_not_pre_routed():
+    # A gate-routed source leaves occurrence/analysis None → the cascade decides.
+    rec = IntakeRecord.from_signal_input({"externalId": "s:1", "title": "t"},
+                                         external_id="1", source="dataminr")
+    assert rec.pre_routed is False
+    assert rec.chunks == [] and rec.images == [] and rec.segment_index is None
+
+
+def test_envelope_round_trips_through_the_signalinput_dict():
+    seg = _segment(True, False, images=(_img(1),))
+    rec = IntakeRecord.from_segment(seg, source="reliefweb", external_id="rw-1",
+                                    segment_index=2, published_at="2026-11-01", title="t")
+    si = {"externalId": "reliefweb:rw-1#s2", "title": "t", "description": "d",
+          "_envelope": rec.envelope_payload()}
+    rebuilt = IntakeRecord.from_signal_input(si, external_id="rw-1#s2", source="reliefweb",
+                                             published_at="2026-11-01")
+    assert rebuilt.chunks == list(seg.chunks) and rebuilt.images == list(seg.images)
+    assert (rebuilt.occurrence, rebuilt.analysis, rebuilt.segment_index) == (True, False, 2)
+    assert rebuilt.pre_routed
+    # The envelope is stripped from the retained dict → never reaches clear-api.
+    assert "_envelope" not in rebuilt.signal_input
+    assert rebuilt.to_signal_input() == {"externalId": "reliefweb:rw-1#s2", "title": "t", "description": "d"}
+
+
+def test_signalinput_without_envelope_is_unchanged():
+    rec = IntakeRecord.from_signal_input({"externalId": "s:1", "title": "t"},
+                                         external_id="1", source="dataminr")
+    assert rec.chunks == [] and rec.images == [] and rec.segment_index is None
+    assert rec.occurrence is None and rec.pre_routed is False
