@@ -39,17 +39,16 @@ would close that; the retry loop handles the common (transient) case.
     one ``report_id`` and are upserted together (see :func:`ingest_intake_records`).
 **Figures.** A document segment also carries its figure crops (``rec.images`` —
 already cropped + stored upstream by the absorber). When ``KB_CAPTURE_FIGURES`` is
-set, after a report's text upsert this module transcribes those crops and upserts
-the report's ``report_figures`` under the SAME source-qualified ``report_id`` the
-chunks use (``figure_capture.capture_report_figures``), then merges them into the
-KB **inline** (``merge_report_figures_to_kb``) so they are searchable immediately —
-C-1661 retired the standalone weekly figure→KB sync; this path owns the live merge.
-Off (the default), capture is skipped and no vision/LLM cost is paid.
+set, after a report's text upsert this module transcribes those crops, upserts the
+report's ``report_figures`` under the SAME ``report_id`` the chunks use
+(``figure_capture.capture_report_figures``), and merges them into the KB **inline**
+(``merge_report_figures_to_kb``) so they're searchable immediately (C-1661 retired
+the standalone weekly sync; this path owns the live merge). Off (the default),
+capture is skipped.
 **Datapoints + aggregation.** For document reports it also extracts datapoints
 (reusing the weekly 6-domain extractor) and, after the batch, refreshes clear-api's
-four-tier aggregation once per country touched — reusing the weekly rollup, since
-the weekly ``kb_fetch_sensor`` that used to trigger it is retired. The gx
-``_context`` asset calls
+four-tier aggregation once per country touched (reusing the weekly rollup — the
+weekly ``kb_fetch_sensor`` that triggered it is retired). The gx ``_context`` asset calls
 :func:`ingest_intake_records`; it is SHADOW by default
 (``settings.router_context_active``), so landing this is behavior-neutral.
 """
@@ -407,10 +406,8 @@ def ingest_intake_records(
     figures_captured = 0
     figures_merged = 0
     datapoints_extracted = 0
-    # Reports that extracted datapoints this batch, grouped by country, for the
-    # per-country aggregation back-half after the loop. Each value is the list of
-    # extraction summaries — they carry ``reporting_period_end``, which the rollup
-    # needs for its retrospective window.
+    # Countries touched this batch → their extraction summaries (which carry
+    # reporting_period_end), for the per-country aggregation back-half after the loop.
     agg_by_country: dict[str, list[dict]] = {}
     countries_aggregated = 0
     for report_id in order:
@@ -448,13 +445,10 @@ def ingest_intake_records(
         chunks_inserted += int(result["chunksInserted"])
 
         # Figure back-half: transcribe + upsert this report's crops under the SAME
-        # report_id the chunks just used (so figures and chunks stay joinable), then
-        # merge their transcriptions into the KB INLINE so they are searchable now
-        # (C-1661 retired the standalone weekly figure→KB sync — the gx path owns the
-        # live merge, like manual_ingest). Runs AFTER the text upsert, so its
-        # replace-all never wipes the just-merged figure rows. Capture failure is
-        # isolated inside capture_report_figures (returns (0, [])); the inline merge
-        # is isolated here — the crops persist in report_figures either way.
+        # report_id the chunks used, then merge them into the KB inline so they're
+        # searchable now (C-1661 retired the weekly sync). After the text upsert, so
+        # its replace-all can't wipe the figure rows. Both capture and merge are
+        # best-effort — crops persist in report_figures either way.
         if figure_deps is not None:
             images = [img for rec, _ in members for img in rec.images]
             if images:
@@ -493,35 +487,26 @@ def ingest_intake_records(
                             report_id, exc,
                         )
 
-        # Datapoint back-half: the reused 6-domain weekly extraction over the
-        # report's carried ``doc_text``, keyed by the SAME bare report_id the chunks
-        # used (so it coincides with the weekly ``report_datapoints`` rows). Only
-        # after the text upsert, only for a document report; best-effort inside the
-        # helper. The country-level aggregation runs once per country AFTER the loop
-        # (grouped below), reusing the weekly rollup — the former weekly-path trigger
-        # (kb_fetch_sensor) is retired.
+        # Datapoint back-half: reuse the weekly 6-domain extraction over the carried
+        # doc_text, keyed by the same bare report_id (so it coincides with the weekly
+        # report_datapoints rows). Document reports only, best-effort. Per-country
+        # aggregation runs after the loop (grouped below).
         if datapoint_deps is not None and head.doc_text:
             summary = document_datapoints.extract_report_datapoints(
                 head, report_id=report_id, deps=datapoint_deps, log=log,
             )
             if summary is not None:
-                # A truthy return means the report HAS stored datapoints — freshly
-                # extracted this run (a full summary carrying ``reporting_period_end``)
-                # or reused from a prior run (the ``{"reused": True}`` marker). BOTH
-                # must re-key this country into the post-loop aggregation: on a rerun
-                # after a failed refresh, the reports come back reused, and the rollup
-                # recomputes from the STORED rows — so dropping reused reports here
-                # would leave the country's totals stale (C-1661 P1). Only count the
-                # fresh writes in ``datapoints_extracted``; a report whose country
-                # didn't resolve can't be keyed to an aggregation — skip it, never
-                # default a country.
+                # Non-None = the report has stored datapoints (fresh summary or the
+                # reused marker). Both re-key the country into the aggregation so a
+                # rerun recomputes from stored rows (C-1661 P1); only fresh writes
+                # count. A report with no resolved country can't be keyed — skip it,
+                # never default a country.
                 if not summary.get("reused"):
                     datapoints_extracted += 1
                 iso3 = head.country_iso3
                 if iso3:
-                    # Fresh summaries widen the retrospective window via their
-                    # ``reporting_period_end``; the reused marker carries none but
-                    # still makes the batch non-empty so the refresh runs.
+                    # Fresh summaries carry reporting_period_end (widens the window);
+                    # the reused marker carries none but keeps the batch non-empty.
                     agg_by_country.setdefault(iso3, []).append(summary)
                 else:
                     log.warning(
@@ -530,11 +515,9 @@ def ingest_intake_records(
                     )
 
     # Aggregation back-half: refresh clear-api's four-tier rollup once per country
-    # that extracted datapoints this batch, reusing the SAME function the weekly
-    # ``kb_datapoint_aggregations`` asset runs (C-1661 retired the weekly
-    # kb_fetch_sensor that used to trigger it). Best-effort per country — a 4xx for
-    # one country never aborts the batch or the other countries. Lazy import: the
-    # aggregate module pulls dagster + runs load_dotenv at import.
+    # touched this batch, reusing the weekly kb_datapoint_aggregations function
+    # (C-1661 retired the kb_fetch_sensor that triggered it). Best-effort per country.
+    # Lazy import — the aggregate module pulls dagster + runs load_dotenv at import.
     if agg_by_country:
         from clear_pipeline.defs.knowledgebase.datapoints_aggregate import (
             refresh_country_datapoint_aggregation,

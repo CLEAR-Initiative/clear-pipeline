@@ -15,13 +15,12 @@ It runs **only** when ``KB_CAPTURE_FIGURES`` is set — the same gate, the same
 ``report_figures`` write, and (crucially) the **same source-qualified
 ``report_id``** the context branch keys its KB chunks on
 (``router_context._report_id`` → ``reliefweb:rw-1``, *not* the legacy weekly
-path's bare numeric id). Keying figures and chunks identically is what lets the
-context path merge a report's figures into the KB **inline** right after capture
-(``router_context`` → ``merge_report_figures_to_kb``) and keeps them joinable to
-its text. (The ``report_figures_pending_kb_merge`` queue + the
-``reliefweb_weekly_figure_kb_sync`` asset remain only as the backfill / manual
-recovery drain for a report whose inline merge raised — C-1661 retired the weekly
-sync as the live path.)
+path's bare numeric id). Identical keying lets the context path merge a report's
+figures into the KB **inline** right after capture (``router_context`` →
+``merge_report_figures_to_kb``) and keeps them joinable to its text. The
+``report_figures_pending_kb_merge`` queue + ``reliefweb_weekly_figure_kb_sync``
+asset remain only as backfill / recovery for a report whose inline merge raised
+(C-1661 retired the weekly sync as the live path).
 
 Everything a real run needs — the S3 fetch, the vision call, the enrichment LLM,
 the source/location resolvers, the clear-api upsert — is bundled in
@@ -148,9 +147,9 @@ def capture_report_figures(
     log: "Logger",
 ) -> "tuple[int, list[dict]]":
     """Transcribe + enrich + upsert one report's figure crops; return
-    ``(written, rows)`` — the count written and the ``ReportFigureInput`` rows that
-    landed (``(0, [])`` when none). The caller uses ``rows`` to merge the figures
-    into the KB inline (``merge_report_figures_to_kb``, via ``_normalize_figure_input``).
+    ``(written, rows)`` — the count and the ``ReportFigureInput`` rows that landed
+    (``(0, [])`` when none). The caller merges ``rows`` into the KB inline via
+    ``merge_report_figures_to_kb`` (``_normalize_figure_input``).
 
     ``images`` are this report's crops across all its segments (deduped here by
     content hash). Each is fetched from S3, transcribed (best-effort: a vision or

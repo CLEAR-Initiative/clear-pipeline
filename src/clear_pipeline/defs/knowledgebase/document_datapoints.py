@@ -9,14 +9,12 @@ without re-reading the PDF: the context branch is "the back half of
 ``kb_downstream_job``" (plan §4), reusing the function layer rather than the
 country-partitioned assets (which re-parse).
 
-**Aggregation is NOT here.** The four-tier rollup is an inherently periodic,
-country-level operation (window + first-run detection) that reads the
-``report_datapoints`` rows this writes. This module only does the per-report
-*extraction*; the context path re-triggers the rollup once per batch country via
-the shared :func:`~clear_pipeline.defs.knowledgebase.datapoints_aggregate.refresh_country_datapoint_aggregation`
-(the same code the weekly ``kb_datapoint_aggregations`` asset runs) — which is why
-this returns the extraction summary (it carries ``reporting_period_end``, needed
-for that rollup's retrospective window).
+**Aggregation is NOT here** — only per-report extraction. The context path runs the
+four-tier rollup once per batch country via the shared
+:func:`~clear_pipeline.defs.knowledgebase.datapoints_aggregate.refresh_country_datapoint_aggregation`
+(same code as the weekly ``kb_datapoint_aggregations`` asset), which is why this
+returns the extraction summary — it carries ``reporting_period_end`` for that
+rollup's retrospective window.
 
 All I/O is injected (:class:`DatapointDeps`) so the orchestration — the kill
 switch, idempotency, per-report failure isolation — is unit-tested without an LLM
@@ -80,40 +78,26 @@ def build_datapoint_deps(log: "Logger") -> DatapointDeps:
 def extract_report_datapoints(
     rec: "IntakeRecord", *, report_id: str, deps: DatapointDeps, log: "Logger",
 ) -> "dict | None":
-    """Extract datapoints for ONE document report (reusing the weekly function)
-    over its carried ``doc_text``; return the per-report extraction summary when a
-    row was freshly written, a lightweight ``{"reused": True}`` marker when the
-    report was already extracted at this schema version, or ``None`` when there was
-    nothing to extract.
+    """Extract datapoints for ONE document report over its carried ``doc_text``,
+    reusing the weekly extractor. Returns:
 
-    The fresh summary is the weekly extractor's own dict — it carries
-    ``reporting_period_end``, which the context path's aggregation back-half needs
-    for retrospective window widening (the ``IntakeRecord`` does NOT carry it). The
-    ``reused`` marker carries no period but is deliberately non-``None`` so the
-    context path still groups the country and re-triggers its aggregation (see the
-    ``already_extracted`` branch below). Only a genuine nothing — no ``doc_text``,
-    an extraction failure, or all domains empty — returns ``None``.
+    - the extractor's summary dict on a fresh write (carries ``reporting_period_end``,
+      which the context path's aggregation needs — the ``IntakeRecord`` doesn't);
+    - ``{"reused": True}`` when already extracted at this schema version — non-``None``
+      so the context path still re-triggers that country's aggregation (see below);
+    - ``None`` when there's nothing to extract (no ``doc_text``, failure, all domains empty).
 
-    ``report_id`` is the report-level KB key (the bare native id — same key the
-    weekly ``report_datapoints`` rows use, so extraction is idempotent and the two
-    paths' rows coincide). No ``doc_text`` (a routed signal, not a document) →
-    nothing to extract. Idempotent (a report already extracted at this schema
-    version returns the ``reused`` marker, not a re-extraction). Best-effort: any
-    failure logs and returns ``None`` rather than breaking the KB/context write
-    (``_NothingExtracted`` — all domains failed — included)."""
+    ``report_id`` is the bare native id — the same key the weekly ``report_datapoints``
+    rows use, so extraction is idempotent and the two paths' rows coincide. Best-effort:
+    any failure logs and returns ``None`` rather than breaking the KB/context write."""
     if not rec.doc_text:
         return None
     if deps.already_extracted(report_id):
-        # Already extracted at this schema version: don't re-run the LLM, but DON'T
-        # drop the report either. Return a marker so the context path still keys this
-        # country into the post-loop aggregation refresh — a prior run may have
-        # written the datapoints but failed (or never reached) the refresh, and the
-        # rollup recomputes from the STORED rows, so a rerun must re-trigger it.
-        # A bare ``None`` here left totals permanently stale once the weekly
-        # kb_fetch_sensor trigger is retired (C-1661 P1). The marker carries no
-        # ``reporting_period_end`` — reused reports don't widen the retrospective
-        # window; per-country first-run detection still backfills a country whose
-        # aggregation never completed.
+        # Already extracted: skip the LLM, but return a marker (not None) so the
+        # context path still re-keys this country into the aggregation — the rollup
+        # recomputes from the stored rows, so a rerun after a failed refresh retries
+        # it. A bare None left totals stale once the weekly trigger retired (C-1661
+        # P1). No reporting_period_end, so reused reports don't widen the window.
         return {"reused": True}
     try:
         return deps.extract(
