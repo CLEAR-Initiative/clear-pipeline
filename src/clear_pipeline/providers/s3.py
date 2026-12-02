@@ -32,9 +32,16 @@ from botocore.exceptions import ClientError
 logger = logging.getLogger(__name__)
 
 # A wrong secret fails identically every attempt, so only the gateway's
-# validation blip is retried. "" is the unparseable 400 the same outage threw;
-# every operation we issue is idempotent.
+# validation blip is retried; every operation we issue is idempotent. "" covers
+# an <Error> element whose Code is empty.
 _TRANSIENT_SIGNATURE_CODES = frozenset({"SignatureDoesNotMatch", ""})
+
+# Given an empty or unparseable body botocore reports the bare HTTP status as
+# the code (`_parse_error_from_http_status`), so the blip can also arrive as
+# "400"/"403" with nothing else to go on. 404 is deliberately absent:
+# `lake.read_json` reads it as "absent", and retrying would delay every
+# missing-key lookup.
+_TRANSIENT_STATUS_FALLBACKS = frozenset({400, 403})
 
 # Short: these calls sit in per-record loops. A failing record adds ≤ 1.5s.
 _MAX_ATTEMPTS = 3
@@ -49,8 +56,13 @@ def _is_transient_signature_error(exc: ClientError) -> bool:
     response = getattr(exc, "response", None)
     if not isinstance(response, dict):
         return False
-    code = (response.get("Error") or {}).get("Code") or ""
-    return code.strip() in _TRANSIENT_SIGNATURE_CODES
+    code = ((response.get("Error") or {}).get("Code") or "").strip()
+    if code in _TRANSIENT_SIGNATURE_CODES:
+        return True
+    # No S3 error code is a bare number, so code == status means botocore
+    # recovered no code at all and fell back to the HTTP status.
+    status = (response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+    return code == str(status) and status in _TRANSIENT_STATUS_FALLBACKS
 
 
 def _with_signature_retry(call):
