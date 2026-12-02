@@ -4,7 +4,8 @@ Questions are the source of truth for both RAG retrieval queries and
 generation prompts. Generators must not invent parallel topic prompts —
 look up the question by schema key instead.
 
-Loaded from ``data/analysis_questions_first_level.json``, the repository's
+Loaded from the ``analysis_questions_first_level.json`` artifact (not in this
+repository — see :mod:`clear_pipeline.artifacts`), a generated copy of the
 **generated copy** of the framework's question set. It replaced the two CSVs
 the framework owner committed in ``0bfce7f``, which were partner working
 documents and were removed from this repository and its history by clear
@@ -20,9 +21,12 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-_DEFAULT_DATA = (
-    Path(__file__).resolve().parent / "data" / "analysis_questions_first_level.json"
-)
+from clear_pipeline import artifacts
+
+# Not in this repository: the question text is partner-derived and lives in the
+# private S3 artifact store (clear #1806). An explicit `path` still wins, which
+# is how the tests feed their own rows.
+_ARTIFACT = "analysis_questions_first_level.json"
 
 # Map question-set ``name`` → pipeline schema keys. Every first-level row must
 # appear here so generators can look up analysis questions by schema key.
@@ -92,9 +96,13 @@ def _schema_key_for(pillar_type: str, name: str) -> str | None:
 
 def load_analysis_questions(path: Path | str | None = None) -> list[AnalysisQuestion]:
     """Read the first-level question set (no answer field)."""
-    data_path = Path(path) if path else _DEFAULT_DATA
-    with data_path.open(encoding="utf-8") as f:
-        doc = json.load(f)
+    if path:
+        data_path: Path | str = Path(path)
+        with Path(path).open(encoding="utf-8") as f:
+            doc = json.load(f)
+    else:
+        data_path = _ARTIFACT
+        doc = artifacts.load_json(_ARTIFACT)
     raw_rows = doc.get("questions") if isinstance(doc, dict) else None
     if not isinstance(raw_rows, list):
         raise ValueError(

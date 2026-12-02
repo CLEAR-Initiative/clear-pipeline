@@ -1,8 +1,10 @@
 """Regenerate the per-node output-schema registry (ADR-0015).
 
-Writes ``src/clear_pipeline/defs/analysis/data/node_output_schemas.json`` — one
+Writes ``node_output_schemas.json`` into an artifact export directory — one
 entry per taxonomy node (``node_key → {archetype, v5_path?, pinned}``) that the
-agents resolve to a Pydantic archetype at generation time.
+agents resolve to a Pydantic archetype at generation time. The registry is an
+artifact, not a repository file (clear #1806): regenerate it, then upload it
+with ``scripts/upload_artifacts.py``.
 
 - The v5-contract nodes (the reconciliation table + the 9 Context domains) are
   **pinned**: their archetype + publish path are fixed to the v5 shape and this
@@ -11,23 +13,42 @@ agents resolve to a Pydantic archetype at generation time.
   heuristic — a deterministic first pass; refine with an LLM-assisted review on
   the diff, per ADR-0015).
 
-Run after any taxonomy change:  uv run python scripts/build_node_schemas.py
-Deterministic: same taxonomy → byte-identical output.
+Run after any taxonomy change, against a REAL taxonomy export:
+
+    CLEAR_ARTIFACTS_DIR=~/clear-artifacts \
+        uv run python scripts/build_node_schemas.py
+
+Deterministic: same taxonomy → byte-identical output. It classifies each node
+from its analytical question, so running it against the committed test fixtures
+— whose questions are placeholders — would produce a uniform, meaningless
+registry. It refuses to, rather than writing one.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
 import re
 from pathlib import Path
 
 from clear_pipeline.defs.analysis import reconciliation as rec
 from clear_pipeline.defs.analysis.taxonomy import TaxonomyNode, get_taxonomy
 
-_OUT = (
-    Path(__file__).resolve().parent.parent
-    / "src/clear_pipeline/defs/analysis/data/node_output_schemas.json"
-)
+_ARTIFACT = "node_output_schemas.json"
+
+
+def _out_path(explicit: Path | None) -> Path:
+    """Where to write. ``--out`` wins, else the artifact export directory."""
+    if explicit:
+        return explicit if explicit.suffix else explicit / _ARTIFACT
+    env = os.environ.get("CLEAR_ARTIFACTS_DIR")
+    if not env:
+        raise SystemExit(
+            "set CLEAR_ARTIFACTS_DIR to your artifact export directory, or pass "
+            "--out: the registry is no longer a repository file (clear #1806)."
+        )
+    return Path(env) / _ARTIFACT
 
 # Keyword → archetype, tried in order (first match wins). Lower-cased substring
 # match on the analytical question. The order encodes precedence: a question that
@@ -70,17 +91,25 @@ def _pinned_entry(node: TaxonomyNode) -> dict | None:
     return None
 
 
-def _load_existing() -> dict[str, dict]:
+def _load_existing(out: Path) -> dict[str, dict]:
     """The current on-disk registry (``{node_key: entry}``), or empty on first run."""
     try:
-        return json.loads(_OUT.read_text(encoding="utf-8")).get("nodes", {})
+        return json.loads(out.read_text(encoding="utf-8")).get("nodes", {})
     except Exception:  # noqa: BLE001 — missing/unreadable → treat as a first build
         return {}
 
 
-def build() -> dict[str, dict]:
+def build(out: Path) -> dict[str, dict]:
     nodes = get_taxonomy()
-    existing = _load_existing()
+    # The classifier reads each node's analytical question. The test fixtures
+    # carry placeholders, so classifying them would assign one archetype to
+    # everything and look like a working run (clear #1806).
+    if all(n.question.startswith("<fixture") for n in nodes):
+        raise SystemExit(
+            "the loaded taxonomy is the test fixture (placeholder questions) — "
+            "point CLEAR_ARTIFACTS_DIR at a real export before regenerating."
+        )
+    existing = _load_existing(out)
     registry: dict[str, dict] = {}
     for n in nodes:
         pinned = _pinned_entry(n)
@@ -101,9 +130,15 @@ def build() -> dict[str, dict]:
 
 
 def main() -> None:
-    registry = build()
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--out", type=Path, default=None,
+                    help="output file or directory (default: $CLEAR_ARTIFACTS_DIR)")
+    args = ap.parse_args()
+    out = _out_path(args.out)
+    registry = build(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
     # Stable, sorted, trailing newline → byte-stable diffs.
-    _OUT.write_text(
+    out.write_text(
         json.dumps({"nodes": dict(sorted(registry.items()))}, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
@@ -111,7 +146,8 @@ def main() -> None:
     by_arch: dict[str, int] = {}
     for e in registry.values():
         by_arch[e["archetype"]] = by_arch.get(e["archetype"], 0) + 1
-    print(f"wrote {len(registry)} nodes ({pinned} pinned) to {_OUT.name}")
+    print(f"wrote {len(registry)} nodes ({pinned} pinned) to {out}")
+    print("upload it with scripts/upload_artifacts.py — it is not a repository file")
     print("by archetype:", dict(sorted(by_arch.items(), key=lambda kv: -kv[1])))
     # Guard: the heuristic drifted if 'Described' swallows everything.
     if by_arch.get("Described", 0) > 0.6 * len(registry):
