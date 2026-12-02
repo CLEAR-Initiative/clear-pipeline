@@ -11,7 +11,26 @@ import json
 from clear_pipeline.defs.knowledgebase.upsert import (
     FIGURE_CHUNK_INDEX_BASE,
     _figure_kb_rows,
+    _normalize_figure_input,
 )
+
+
+def test_normalize_figure_input_maps_report_figure_input_to_merge_shape():
+    # The shared ReportFigureInput (camelCase) → merge-shape (snake_case) map used by
+    # both the gx context path and manual_ingest's inline figure→KB merge.
+    row = {
+        "pageNumber": 4, "bbox": [], "isFullPage": True, "s3Key": "s3://f/4.png",
+        "kind": "map", "title": "T", "description": "D", "transcription": {"kind": "map"},
+        "sourceId": "src-1", "locationIds": ["loc-1"], "locationPcodes": ["SD01"],
+        "eventTypes": ["flood"], "needSectors": ["wash"],
+        "timeRangeStart": "2024-01-01", "timeRangeEnd": "2024-02-01",
+    }
+    assert _normalize_figure_input(row) == {
+        "s3_key": "s3://f/4.png", "kind": "map", "page": 4, "title": "T",
+        "transcription": {"kind": "map"}, "location_ids": ["loc-1"],
+        "location_pcodes": ["SD01"], "event_types": ["flood"], "need_sectors": ["wash"],
+        "time_range_start": "2024-01-01", "time_range_end": "2024-02-01",
+    }
 
 
 class _Body:

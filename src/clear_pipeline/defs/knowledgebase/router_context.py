@@ -39,13 +39,16 @@ would close that; the retry loop handles the common (transient) case.
     one ``report_id`` and are upserted together (see :func:`ingest_intake_records`).
 **Figures.** A document segment also carries its figure crops (``rec.images`` —
 already cropped + stored upstream by the absorber). When ``KB_CAPTURE_FIGURES`` is
-set, after a report's text upsert this module transcribes those crops and upserts
-the report's ``report_figures`` under the SAME source-qualified ``report_id`` the
-chunks use (``figure_capture.capture_report_figures``), so the two stay joinable
-for the figure→KB merge. Off (the default), capture is skipped and no vision/LLM
-cost is paid. Still deferred: per-document location resolution (the gx ``_context``
-asset supplies the report's country from its partition key). The gx ``_context``
-asset calls
+set, after a report's text upsert this module transcribes those crops, upserts the
+report's ``report_figures`` under the SAME ``report_id`` the chunks use
+(``figure_capture.capture_report_figures``), and merges them into the KB **inline**
+(``merge_report_figures_to_kb``) so they're searchable immediately (C-1661 retired
+the standalone weekly sync; this path owns the live merge). Off (the default),
+capture is skipped.
+**Datapoints + aggregation.** For document reports it also extracts datapoints
+(reusing the weekly 6-domain extractor) and, after the batch, refreshes clear-api's
+four-tier aggregation once per country touched (reusing the weekly rollup — the
+weekly ``kb_fetch_sensor`` that triggered it is retired). The gx ``_context`` asset calls
 :func:`ingest_intake_records`; it is SHADOW by default
 (``settings.router_context_active``), so landing this is behavior-neutral.
 """
@@ -314,7 +317,8 @@ def ingest_intake_records(
 
     if not prepared:
         return {"records_ingested": 0, "chunks_inserted": 0, "skipped": skipped,
-                "failed": 0, "figures_captured": 0, "datapoints_extracted": 0}
+                "failed": 0, "figures_captured": 0, "figures_merged": 0,
+                "datapoints_extracted": 0, "countries_aggregated": 0}
 
     # Enrich a DOCUMENT report's chunks (context prefix + extracted params), reusing
     # the weekly enrich functions over the carried chunks — so the context branch
@@ -400,7 +404,12 @@ def ingest_intake_records(
     chunks_inserted = 0
     failed = 0
     figures_captured = 0
+    figures_merged = 0
     datapoints_extracted = 0
+    # Countries touched this batch → their extraction summaries (which carry
+    # reporting_period_end), for the per-country aggregation back-half after the loop.
+    agg_by_country: dict[str, list[dict]] = {}
+    countries_aggregated = 0
     for report_id in order:
         members = groups[report_id]
         head = members[0][0]
@@ -436,13 +445,14 @@ def ingest_intake_records(
         chunks_inserted += int(result["chunksInserted"])
 
         # Figure back-half: transcribe + upsert this report's crops under the SAME
-        # report_id the chunks just used (so figures and chunks stay joinable).
-        # Only after the text upsert succeeded, and only when enabled. A capture
-        # failure is isolated inside capture_report_figures (returns 0).
+        # report_id the chunks used, then merge them into the KB inline so they're
+        # searchable now (C-1661 retired the weekly sync). After the text upsert, so
+        # its replace-all can't wipe the figure rows. Both capture and merge are
+        # best-effort — crops persist in report_figures either way.
         if figure_deps is not None:
             images = [img for rec, _ in members for img in rec.images]
             if images:
-                figures_captured += figure_capture.capture_report_figures(
+                written, figures_input = figure_capture.capture_report_figures(
                     report_id=report_id,
                     report_title=head.title or f"{head.source} {head.external_id}",
                     source_url=head.url or "",
@@ -450,17 +460,74 @@ def ingest_intake_records(
                     deps=figure_deps,
                     log=log,
                 )
+                figures_captured += written
+                if figures_input:
+                    from clear_pipeline.defs.knowledgebase.upsert import (
+                        _normalize_figure_input,
+                        merge_report_figures_to_kb,
+                    )
+                    try:
+                        figures_merged += merge_report_figures_to_kb(
+                            report_id=report_id,
+                            report_title=head.title or f"{head.source} {head.external_id}",
+                            source_url=head.url or "",
+                            # Same bronze raw object the text upsert used (above).
+                            report_s3_key=(head.signal_input or {}).get("rawS3Key") or "",
+                            published_at=head.published_at,
+                            figures=[_normalize_figure_input(f) for f in figures_input],
+                            # Same embedder as the report's text chunks — one coherent index.
+                            embedder=embedder,
+                            team_id=team_id,
+                        )
+                    except Exception as exc:  # noqa: BLE001 — merge best-effort; crops persist in report_figures
+                        log.warning(
+                            "[context] figure→KB merge failed for %s (crops remain in "
+                            "report_figures; recover via a manual reliefweb_weekly_figure_kb_sync "
+                            "run): %s",
+                            report_id, exc,
+                        )
 
-        # Datapoint back-half: the reused 6-domain weekly extraction over the
-        # report's carried ``doc_text``, keyed by the SAME bare report_id the chunks
-        # used (so it coincides with the weekly ``report_datapoints`` rows). Only
-        # after the text upsert, only for a document report; best-effort inside the
-        # helper. The country-level aggregation is a separate rollup asset.
+        # Datapoint back-half: reuse the weekly 6-domain extraction over the carried
+        # doc_text, keyed by the same bare report_id (so it coincides with the weekly
+        # report_datapoints rows). Document reports only, best-effort. Per-country
+        # aggregation runs after the loop (grouped below).
         if datapoint_deps is not None and head.doc_text:
-            if document_datapoints.extract_report_datapoints(
+            summary = document_datapoints.extract_report_datapoints(
                 head, report_id=report_id, deps=datapoint_deps, log=log,
-            ):
-                datapoints_extracted += 1
+            )
+            if summary is not None:
+                # Non-None = the report has stored datapoints (fresh summary or the
+                # reused marker). Both re-key the country into the aggregation so a
+                # rerun recomputes from stored rows (C-1661 P1); only fresh writes
+                # count. A report with no resolved country can't be keyed — skip it,
+                # never default a country.
+                if not summary.get("reused"):
+                    datapoints_extracted += 1
+                iso3 = head.country_iso3
+                if iso3:
+                    # Fresh summaries carry reporting_period_end (widens the window);
+                    # the reused marker carries none but keeps the batch non-empty.
+                    agg_by_country.setdefault(iso3, []).append(summary)
+                else:
+                    log.warning(
+                        "[context] %s has datapoints but no country_iso3 — "
+                        "excluding it from the aggregation refresh", report_id,
+                    )
+
+    # Aggregation back-half: refresh clear-api's four-tier rollup once per country
+    # touched this batch, reusing the weekly kb_datapoint_aggregations function
+    # (C-1661 retired the kb_fetch_sensor that triggered it). Best-effort per country.
+    # Lazy import — the aggregate module pulls dagster + runs load_dotenv at import.
+    if agg_by_country:
+        from clear_pipeline.defs.knowledgebase.datapoints_aggregate import (
+            refresh_country_datapoint_aggregation,
+        )
+        for iso3, batch in agg_by_country.items():
+            try:
+                refresh_country_datapoint_aggregation(iso3, batch, log)
+                countries_aggregated += 1
+            except Exception as exc:  # noqa: BLE001 — aggregation never breaks the context write
+                log.warning("[context] aggregation refresh failed for %s: %s", iso3, exc)
 
     return {
         "records_ingested": records_ingested,
@@ -468,5 +535,7 @@ def ingest_intake_records(
         "skipped": skipped,
         "failed": failed,
         "figures_captured": figures_captured,
+        "figures_merged": figures_merged,
         "datapoints_extracted": datapoints_extracted,
+        "countries_aggregated": countries_aggregated,
     }

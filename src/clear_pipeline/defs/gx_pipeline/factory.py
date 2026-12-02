@@ -216,6 +216,9 @@ def build_gx_source_assets(source: GXSource) -> list:
         rows: list[dict] = []
         written = failed = quarantined = 0
         for record in records:
+            # Bound here so a failure can name the record even when it is
+            # `external_id` or `raw_key` itself that raised.
+            ext_id = key = None
             try:
                 ext_id = source.external_id(record)
                 pub_at = source.published_at(record)
@@ -235,8 +238,17 @@ def build_gx_source_assets(source: GXSource) -> list:
                     lake.write_json(s3, bucket, lake.sidecar_key(key), meta)
                 rows.append({"externalId": ext_id, "publishedAt": pub_at, "s3Key": key})
                 written += 1
-            except Exception:
-                context.log.exception("[%s bronze] failed to write a record", src)
+            except Exception as exc:
+                # A bare "failed to write a record" left the 2026-12-02 S3
+                # outage untraceable (clear #1833, as #1821 for signals).
+                http_status = None
+                response = getattr(exc, "response", None)
+                if isinstance(response, dict):
+                    http_status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                context.log.exception(
+                    "[%s bronze] failed to write a record (external_id=%s key=%s http_status=%s)",
+                    src, ext_id, key, http_status,
+                )
                 failed += 1
 
         # Skip rows Postgres already holds unchanged (their blob was rewritten
@@ -557,9 +569,11 @@ def build_gx_source_assets(source: GXSource) -> list:
         summary = ingest_intake_records(records, embedder=make_embedding_provider(), log=context.log)
         context.log.info(
             "[%s context] router context ACTIVE — ingested %d/%d analysis row(s) into the "
-            "knowledgebase (chunks_inserted=%d skipped=%d failed=%d)",
+            "knowledgebase (chunks_inserted=%d skipped=%d failed=%d figures_merged=%d "
+            "countries_aggregated=%d)",
             src, summary["records_ingested"], n, summary["chunks_inserted"],
-            summary["skipped"], summary["failed"],
+            summary["skipped"], summary["failed"], summary["figures_merged"],
+            summary["countries_aggregated"],
         )
         return dg.MaterializeResult(
             metadata={
@@ -569,6 +583,10 @@ def build_gx_source_assets(source: GXSource) -> list:
                 "chunks_inserted": summary["chunks_inserted"],
                 "skipped": summary["skipped"],
                 "failed": summary["failed"],
+                "figures_captured": summary["figures_captured"],
+                "figures_merged": summary["figures_merged"],
+                "datapoints_extracted": summary["datapoints_extracted"],
+                "countries_aggregated": summary["countries_aggregated"],
                 "mode": "active",
             },
         )
