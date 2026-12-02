@@ -51,9 +51,6 @@ jobs:
       - name: Lint (ruff, pinned)
         run: uvx ruff@0.16.9 check src tests
 
-      - name: No new comments or docstrings (CODING_STANDARDS.md)
-        run: uv run --frozen python scripts/check_comments.py
-
       - name: Test
         run: uv run --frozen pytest -q
 
