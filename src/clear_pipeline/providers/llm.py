@@ -540,11 +540,17 @@ class AnthropicProvider:
         system_blocks: list[dict[str, Any]] = [{"type": "text", "text": system}]
         if cache_key is not None:
             system_blocks[0]["cache_control"] = {"type": "ephemeral"}
+        # Haiku 5.5 thinks by default and thinking counts toward max_tokens,
+        # which would starve short replies such as the chunk context prefix.
+        thinking: dict[str, Any] = (
+            {"thinking": {"type": "disabled"}} if "claude-haiku-5-5" in self.model else {}
+        )
         response = self._client.messages.create(
             model=self.model,
             max_tokens=max_tokens,
             system=system_blocks,
             messages=[{"role": "user", "content": _anthropic_user_content(user, images)}],
+            **thinking,
         )
         self._note_usage(response)
         self.last_stop_reason = _normalise_stop_reason(getattr(response, "stop_reason", None))

@@ -39,6 +39,8 @@ _PRICES_PER_1M: dict[str, tuple[float, float]] = {
     "deepseek/deepseek-v4-flash": (0.14, 0.28),
     # Anthropic fallback (via the extraction role).
     "claude-haiku-4-5": (1.00, 5.00),
+    # Rate for prompts up to 100K tokens; longer prompts bill at (0.50, 2.50).
+    "claude-haiku-5-5": (0.10, 0.50),
     "claude-sonnet-4-6": (3.00, 15.00),
 }
 
