@@ -43,7 +43,14 @@ _TRANSIENT_SIGNATURE_CODES = frozenset({"SignatureDoesNotMatch", ""})
 # missing-key lookup.
 _TRANSIENT_STATUS_FALLBACKS = frozenset({400, 403})
 
-# Short: these calls sit in per-record loops. A failing record adds ≤ 1.5s.
+# The default is short because most callers sit in per-record loops, where a
+# failing record must not stall a batch of 80: 3 attempts add ≤ 1.5s.
+#
+# A caller for whom one failure is fatal rather than per-record passes a wider
+# budget to `s3_client`. The artifact loader does — a blip observed on
+# 2026-12-02 outlasted 1.5s and cleared within ~5s, and it fetches once per
+# process, so exhausting the retry there fails an entire analysis run rather
+# than one record (clear #1806).
 _MAX_ATTEMPTS = 3
 _BACKOFF_BASE_SECONDS = 0.5
 
@@ -65,7 +72,8 @@ def _is_transient_signature_error(exc: ClientError) -> bool:
     return code == str(status) and status in _TRANSIENT_STATUS_FALLBACKS
 
 
-def _with_signature_retry(call):
+def _with_signature_retry(call, *, max_attempts: int = _MAX_ATTEMPTS,
+                          backoff_base: float = _BACKOFF_BASE_SECONDS):
     """Retry an S3 call on a transient gateway signature failure.
 
     Anything else — ``NoSuchKey``, ``AccessDenied``, ``InvalidAccessKeyId`` —
@@ -76,19 +84,19 @@ def _with_signature_retry(call):
 
     @functools.wraps(call)
     def _retrying(*args: Any, **kwargs: Any) -> Any:
-        for attempt in range(1, _MAX_ATTEMPTS + 1):
+        for attempt in range(1, max_attempts + 1):
             try:
                 return call(*args, **kwargs)
             except ClientError as exc:
-                if attempt == _MAX_ATTEMPTS or not _is_transient_signature_error(exc):
+                if attempt == max_attempts or not _is_transient_signature_error(exc):
                     raise
-                wait = _BACKOFF_BASE_SECONDS * 2 ** (attempt - 1)
+                wait = backoff_base * 2 ** (attempt - 1)
                 logger.warning(
                     "[S3] %s: gateway rejected a signed request (%s), retry %d/%d in %.2fs",
                     args[0] if args else "operation",
                     (exc.response.get("Error") or {}).get("Code") or "<no code>",
                     attempt,
-                    _MAX_ATTEMPTS,
+                    max_attempts,
                     wait,
                 )
                 time.sleep(wait)
@@ -104,8 +112,13 @@ def has_signature_retry(client) -> bool:
     return getattr(getattr(client, "_make_api_call", None), _RETRY_ATTR, False)
 
 
-def s3_client():
-    """The pipeline's S3 client, built from the ``S3_*`` environment."""
+def s3_client(*, max_attempts: int = _MAX_ATTEMPTS,
+              backoff_base: float = _BACKOFF_BASE_SECONDS):
+    """The pipeline's S3 client, built from the ``S3_*`` environment.
+
+    ``max_attempts``/``backoff_base`` widen the signature retry for a caller
+    whose single failure is fatal rather than per-record — see the constants.
+    """
     client = boto3.client(
         "s3",
         endpoint_url=os.environ["S3_ENDPOINT"],
@@ -120,5 +133,7 @@ def s3_client():
     # Methods and paginators resolve ``self._make_api_call`` at call time, so
     # this covers every call site. Private API — `test_s3_signature_retry.py`
     # fails if boto3 moves it.
-    client._make_api_call = _with_signature_retry(client._make_api_call)
+    client._make_api_call = _with_signature_retry(
+        client._make_api_call, max_attempts=max_attempts, backoff_base=backoff_base,
+    )
     return client

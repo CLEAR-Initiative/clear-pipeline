@@ -9,6 +9,18 @@ def test_registry_has_one_entry_per_taxonomy_node():
     assert len(sr.registry()) == len(get_taxonomy()) == 695
 
 
+def test_registry_keys_are_exactly_the_taxonomy_keys():
+    """Counts alone would miss a renamed node, and the two are now separate
+    artifacts in the S3 store that can be uploaded independently — so a stale
+    registry beside a fresh taxonomy is a real possibility (clear #1806). Every
+    node must resolve to a schema, and no entry may name a node that is gone.
+    """
+    nodes = {n.key for n in get_taxonomy()}
+    entries = set(sr.registry())
+    assert sorted(nodes - entries)[:5] == [], "taxonomy nodes with no schema entry"
+    assert sorted(entries - nodes)[:5] == [], "schema entries for nodes that no longer exist"
+
+
 def test_every_entry_resolves_to_a_real_archetype():
     for e in sr.registry().values():
         assert e.archetype in ARCHETYPES

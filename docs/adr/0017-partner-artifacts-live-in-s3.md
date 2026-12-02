@@ -66,6 +66,37 @@ Notion remains a reasonable home for the **human-editable** copy. If that
 happens, it is the editorial source and a job syncs it to S3; the runtime still
 reads S3.
 
+## The retry axis is the client, not the call
+
+Fetching from the real store exposed something the stubbed tests could not. The
+RGW behind `S3_ENDPOINT` rejects a fraction of **freshly built clients** with
+`SignatureDoesNotMatch`, and the condition is **sticky**: a client that fails
+goes on failing, while one built moments later succeeds.
+
+Measured on 2026-12-02, interleaved so both share the same time window, against
+one object with one credential:
+
+| | result |
+|---|---|
+| fresh client per request | 8 / 10 ok |
+| one reused client | 10 / 10 ok |
+| retry on a client that just failed | 0 / 4 ok, twice over |
+| retry on a newly built client | 4 / 4 ok, twice over |
+
+So `providers/s3.py`'s in-call retry (clear #1833) cannot clear this: it
+re-issues on the same client. That also explains why the 2026-12-02 ingest
+incidents only recovered when Dagster retried the whole **step** — a new
+process, hence a new client.
+
+The artifact loader therefore retries by **rebuilding the client**, one attempt
+each, and does not sit through the client-level backoff first. Eight rebuilds
+make a failure vanishingly unlikely; measured 25/25 cold fetches, two of which
+needed a second or third build.
+
+**The write paths still carry the ineffective retry.** Fixing
+`providers/s3.py` so its retry rebuilds the client is a separate change — it
+touches every S3 caller — and is tracked separately.
+
 ## Tests read a structure-only fixture
 
 Ten test files name real node keys and the loader validates the declared counts

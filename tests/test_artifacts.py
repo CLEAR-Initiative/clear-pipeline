@@ -97,7 +97,73 @@ def _client_error(code: str, status: int) -> ClientError:
 def _use_s3(monkeypatch, fake: FakeS3, bucket: str = "test-bucket"):
     monkeypatch.delenv(artifacts.LOCAL_DIR_ENV, raising=False)
     monkeypatch.setenv("S3_BUCKET", bucket)
-    monkeypatch.setattr("clear_pipeline.providers.s3.s3_client", lambda: fake)
+    # Accepts the retry-budget keywords: the artifact fetch asks for a wider
+    # budget than the per-record default (clear #1806).
+    monkeypatch.setattr("clear_pipeline.providers.s3.s3_client", lambda **_kw: fake)
+
+
+def test_a_signature_rejection_rebuilds_the_client(monkeypatch):
+    """The condition is sticky per client, so re-issuing on the same one does
+    not clear it. Measured on 2026-12-02: a client that failed kept failing
+    4/4 while one built moments later in the same window succeeded 4/4. So the
+    retry axis is the client, and each attempt must be a fresh build."""
+    monkeypatch.delenv(artifacts.LOCAL_DIR_ENV, raising=False)
+    monkeypatch.setenv("S3_BUCKET", "test-bucket")
+    monkeypatch.setattr(artifacts, "_S3_REBUILD_BACKOFF_SECONDS", 0.0)
+
+    built: list[FakeS3] = []
+
+    def factory(**kw):
+        # Re-issuing is known not to help, so each build must not also sit
+        # through the client-level backoff first.
+        assert kw.get("max_attempts") == 1
+        fake = (FakeS3(error=_client_error("SignatureDoesNotMatch", 403))
+                if len(built) < 2 else FakeS3(body=b'{"ok": true}'))
+        built.append(fake)
+        return fake
+
+    monkeypatch.setattr("clear_pipeline.providers.s3.s3_client", factory)
+
+    assert artifacts.load_json("taxonomy.json") == {"ok": True}
+    assert len(built) == 3, "each attempt must build a new client"
+    # Each failing client was tried exactly once, not retried in place.
+    assert [len(f.calls) for f in built] == [1, 1, 1]
+
+
+def test_it_gives_up_after_the_rebuild_budget(monkeypatch):
+    monkeypatch.delenv(artifacts.LOCAL_DIR_ENV, raising=False)
+    monkeypatch.setenv("S3_BUCKET", "test-bucket")
+    monkeypatch.setattr(artifacts, "_S3_REBUILD_BACKOFF_SECONDS", 0.0)
+    monkeypatch.setattr(artifacts, "_S3_CLIENT_ATTEMPTS", 3)
+    builds = {"n": 0}
+
+    def factory(**_kw):
+        builds["n"] += 1
+        return FakeS3(error=_client_error("SignatureDoesNotMatch", 403))
+
+    monkeypatch.setattr("clear_pipeline.providers.s3.s3_client", factory)
+
+    with pytest.raises(ClientError):
+        artifacts.load_json("taxonomy.json")
+    assert builds["n"] == 3
+
+
+def test_a_non_transient_error_is_not_retried_by_rebuilding(monkeypatch):
+    """AccessDenied is a credentials problem: rebuilding eight clients would
+    only make a hard failure eight times slower."""
+    monkeypatch.delenv(artifacts.LOCAL_DIR_ENV, raising=False)
+    monkeypatch.setenv("S3_BUCKET", "test-bucket")
+    builds = {"n": 0}
+
+    def factory(**_kw):
+        builds["n"] += 1
+        return FakeS3(error=_client_error("AccessDenied", 403))
+
+    monkeypatch.setattr("clear_pipeline.providers.s3.s3_client", factory)
+
+    with pytest.raises(ClientError):
+        artifacts.load_json("taxonomy.json")
+    assert builds["n"] == 1
 
 
 def test_it_fetches_the_prefixed_key_from_the_bucket(monkeypatch):
