@@ -439,7 +439,6 @@ def _run_context(llm, doc_text: str, chunk_text: str, *, cache_key: str) -> str:
     text = llm.complete_text(
         system=system,
         user=user,
-        max_tokens=200,
         cache_key=cache_key,
     )
     return text.strip()
