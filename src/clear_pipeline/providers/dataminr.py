@@ -195,6 +195,8 @@ def _fetch_signals_current(since: datetime) -> list[DataminrSignal]:
     token = _get_token()
 
     all_signals: list[DataminrSignal] = []
+    # Alert ids appended during THIS poll — see the dedup comment below.
+    seen_this_poll: set[str] = set()
     latest_seen: datetime | None = None
     url: str | None = settings.dataminr_alerts_url
     page = 0
@@ -227,11 +229,20 @@ def _fetch_signals_current(since: datetime) -> list[DataminrSignal]:
                 url = None
                 break
 
-            dedup_key = f"dataminr:seen:{signal.alertId}"
-            if _redis.exists(dedup_key):
+            # The seen-set is READ here and written only by mark_seen(), after
+            # createSignal has confirmed the signal. Writing it at fetch time
+            # made a record that failed to persist unreachable: the ingest
+            # factory holds the watermark for a retry, but the re-poll skipped
+            # the record as already seen, and the first poll that then succeeded
+            # advanced the watermark past it for good (clear #1821).
+            # `seen_this_poll` keeps the within-poll guarantee the Redis write
+            # used to provide, since one alert can appear on two pages.
+            if signal.alertId in seen_this_poll or _redis.exists(
+                f"dataminr:seen:{signal.alertId}"
+            ):
                 continue
 
-            _redis.setex(dedup_key, settings.dedup_ttl_hours * 3600, "1")
+            seen_this_poll.add(signal.alertId)
             all_signals.append(signal)
 
         else:
@@ -378,6 +389,8 @@ def _fetch_signals_legacy(since: datetime) -> list[DataminrSignal]:
     token = _get_legacy_token()
 
     all_signals: list[DataminrSignal] = []
+    # Alert ids appended during THIS poll — see the dedup comment below.
+    seen_this_poll: set[str] = set()
     latest_seen: datetime | None = None
     alerts_url = f"{settings.dataminr_legacy_base_url}/alerts/1/alerts"
     page = 0
@@ -425,11 +438,20 @@ def _fetch_signals_legacy(since: datetime) -> list[DataminrSignal]:
                 cursor_to = None
                 break
 
-            dedup_key = f"dataminr:seen:{signal.alertId}"
-            if _redis.exists(dedup_key):
+            # The seen-set is READ here and written only by mark_seen(), after
+            # createSignal has confirmed the signal. Writing it at fetch time
+            # made a record that failed to persist unreachable: the ingest
+            # factory holds the watermark for a retry, but the re-poll skipped
+            # the record as already seen, and the first poll that then succeeded
+            # advanced the watermark past it for good (clear #1821).
+            # `seen_this_poll` keeps the within-poll guarantee the Redis write
+            # used to provide, since one alert can appear on two pages.
+            if signal.alertId in seen_this_poll or _redis.exists(
+                f"dataminr:seen:{signal.alertId}"
+            ):
                 continue
 
-            _redis.setex(dedup_key, settings.dedup_ttl_hours * 3600, "1")
+            seen_this_poll.add(signal.alertId)
             all_signals.append(signal)
 
         if not cursor_to:
@@ -480,6 +502,12 @@ def fetch_signals(since: datetime | None = None) -> list[DataminrSignal]:
         except Exception as legacy_err:
             logger.error("[DATAMINR] Legacy API also failed: %s", legacy_err)
             raise
+
+
+def mark_seen(alert_id: str) -> None:
+    """Mark an alert ingested (Redis seen-set) — called only after createSignal
+    is confirmed, so a failed persistence leaves the alert eligible for re-poll."""
+    _redis.setex(f"dataminr:seen:{alert_id}", settings.dedup_ttl_hours * 3600, "1")
 
 
 def get_last_synced() -> datetime | None:
