@@ -129,3 +129,15 @@ def test_silver_keeps_each_revision_once_even_when_stored_twice(tmp_path):
         rows = catalog().load_table("silver.idmc_displacement_flows").scan().to_arrow().to_pylist()
 
     assert sorted((r["extractor_version"], r["value"], r["is_latest"]) for r in rows) == [("h1", 120, False), ("h2", 150, True)]
+
+
+def test_silver_skips_the_revisions_gx_quarantined(tmp_path):
+    s3 = _FakeS3({
+        "raw/idmc/2026-10-05/900001/h1.json": _record(content_hash="h1", event_id=None),
+        "quarantine/idmc/2026-10-05/900001/h1.json": _record(content_hash="h1", event_id=None),
+        "raw/idmc/2026-10-05/900001/h2.json": _record(content_hash="h2"),
+    })
+    with patch.object(settings, "s3_bucket", "b"):
+        stored = silver.stored_revisions(s3)
+
+    assert [r["content_hash"] for _, r in stored] == ["h2"]

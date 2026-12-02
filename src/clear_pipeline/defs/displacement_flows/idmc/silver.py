@@ -12,6 +12,7 @@ from clear_pipeline.providers.idmc import _ROLE_RECOMMENDED, ID_PREFIX, _parse_c
 from clear_pipeline.signals.config import settings
 
 RAW_PREFIX = f"raw/{settings.idmc_source_name}/"
+QUARANTINE_PREFIX = f"quarantine/{settings.idmc_source_name}/"
 # IDU's qualifier words in value_qualifier's terms.
 QUALIFIERS = {"approximately": "approximately", "more than or equal to": "at_least", "total": "estimate"}
 # IDU's accuracy words in location_accuracy's terms.
@@ -43,9 +44,14 @@ def places(raw: dict) -> dict[str, list[dict]]:
 
 
 def stored_revisions(s3) -> list[tuple[datetime, dict]]:
-    """Every IDU revision in raw/idmc/ with the time S3 stored it."""
+    """Every IDU revision in raw/idmc/ that gx didn't quarantine, with the time S3 stored it."""
+    # gx quarantines a copy, under the raw key with quarantine/ in place of raw/.
+    quarantined = {k.replace("quarantine/", "raw/", 1) for k in lake.list_keys(s3, settings.s3_bucket, QUARANTINE_PREFIX)}
     pages = s3.get_paginator("list_objects_v2").paginate(Bucket=settings.s3_bucket, Prefix=RAW_PREFIX)
-    objects = [o for page in pages for o in page.get("Contents", []) if not o["Key"].endswith(".meta.json")]
+    objects = [
+        o for page in pages for o in page.get("Contents", [])
+        if not o["Key"].endswith(".meta.json") and o["Key"] not in quarantined
+    ]
     return [(o["LastModified"], lake.read_json(s3, settings.s3_bucket, o["Key"])) for o in objects]
 
 
