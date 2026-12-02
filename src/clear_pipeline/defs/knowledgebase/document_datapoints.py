@@ -81,24 +81,40 @@ def extract_report_datapoints(
     rec: "IntakeRecord", *, report_id: str, deps: DatapointDeps, log: "Logger",
 ) -> "dict | None":
     """Extract datapoints for ONE document report (reusing the weekly function)
-    over its carried ``doc_text``; return the per-report extraction summary, or
-    ``None`` when nothing was written.
+    over its carried ``doc_text``; return the per-report extraction summary when a
+    row was freshly written, a lightweight ``{"reused": True}`` marker when the
+    report was already extracted at this schema version, or ``None`` when there was
+    nothing to extract.
 
-    The returned summary is the weekly extractor's own dict — it carries
+    The fresh summary is the weekly extractor's own dict — it carries
     ``reporting_period_end``, which the context path's aggregation back-half needs
-    for retrospective window widening (the ``IntakeRecord`` does NOT carry it). A
-    truthy return still reads as "a row was written" for the caller's counter.
+    for retrospective window widening (the ``IntakeRecord`` does NOT carry it). The
+    ``reused`` marker carries no period but is deliberately non-``None`` so the
+    context path still groups the country and re-triggers its aggregation (see the
+    ``already_extracted`` branch below). Only a genuine nothing — no ``doc_text``,
+    an extraction failure, or all domains empty — returns ``None``.
 
     ``report_id`` is the report-level KB key (the bare native id — same key the
     weekly ``report_datapoints`` rows use, so extraction is idempotent and the two
     paths' rows coincide). No ``doc_text`` (a routed signal, not a document) →
-    nothing to extract. Idempotent (skips a report already extracted at this schema
-    version). Best-effort: any failure logs and returns ``None`` rather than breaking
-    the KB/context write (``_NothingExtracted`` — all domains failed — included)."""
+    nothing to extract. Idempotent (a report already extracted at this schema
+    version returns the ``reused`` marker, not a re-extraction). Best-effort: any
+    failure logs and returns ``None`` rather than breaking the KB/context write
+    (``_NothingExtracted`` — all domains failed — included)."""
     if not rec.doc_text:
         return None
     if deps.already_extracted(report_id):
-        return None
+        # Already extracted at this schema version: don't re-run the LLM, but DON'T
+        # drop the report either. Return a marker so the context path still keys this
+        # country into the post-loop aggregation refresh — a prior run may have
+        # written the datapoints but failed (or never reached) the refresh, and the
+        # rollup recomputes from the STORED rows, so a rerun must re-trigger it.
+        # A bare ``None`` here left totals permanently stale once the weekly
+        # kb_fetch_sensor trigger is retired (C-1661 P1). The marker carries no
+        # ``reporting_period_end`` — reused reports don't widen the retrospective
+        # window; per-country first-run detection still backfills a country whose
+        # aggregation never completed.
+        return {"reused": True}
     try:
         return deps.extract(
             report_id=report_id,

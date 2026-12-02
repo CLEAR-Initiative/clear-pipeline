@@ -505,17 +505,27 @@ def ingest_intake_records(
                 head, report_id=report_id, deps=datapoint_deps, log=log,
             )
             if summary is not None:
-                datapoints_extracted += 1
-                # Group the extraction summary by country for the post-loop
-                # aggregation (the summary carries ``reporting_period_end``). A report
-                # whose country didn't resolve can't be keyed to an aggregation
-                # partition — skip it, never default a country.
+                # A truthy return means the report HAS stored datapoints — freshly
+                # extracted this run (a full summary carrying ``reporting_period_end``)
+                # or reused from a prior run (the ``{"reused": True}`` marker). BOTH
+                # must re-key this country into the post-loop aggregation: on a rerun
+                # after a failed refresh, the reports come back reused, and the rollup
+                # recomputes from the STORED rows — so dropping reused reports here
+                # would leave the country's totals stale (C-1661 P1). Only count the
+                # fresh writes in ``datapoints_extracted``; a report whose country
+                # didn't resolve can't be keyed to an aggregation — skip it, never
+                # default a country.
+                if not summary.get("reused"):
+                    datapoints_extracted += 1
                 iso3 = head.country_iso3
                 if iso3:
+                    # Fresh summaries widen the retrospective window via their
+                    # ``reporting_period_end``; the reused marker carries none but
+                    # still makes the batch non-empty so the refresh runs.
                     agg_by_country.setdefault(iso3, []).append(summary)
                 else:
                     log.warning(
-                        "[context] %s extracted datapoints but has no country_iso3 — "
+                        "[context] %s has datapoints but no country_iso3 — "
                         "excluding it from the aggregation refresh", report_id,
                     )
 

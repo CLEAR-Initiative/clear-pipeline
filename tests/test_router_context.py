@@ -523,6 +523,36 @@ def test_aggregation_failure_is_isolated(monkeypatch):
     assert len(calls) == 1  # KB upsert still happened
 
 
+def test_reused_report_still_triggers_aggregation(monkeypatch):
+    # C-1661 P1 regression: on a RERUN every report comes back reused (its datapoints
+    # are already stored), so extraction returns the ``{"reused": True}`` marker, not a
+    # fresh summary. The marker must still key the country into the aggregation so the
+    # rollup recomputes from the stored rows — otherwise a refresh that failed on the
+    # first run would leave the country's totals stale forever once the weekly
+    # kb_fetch_sensor trigger retires.
+    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log: None)
+    monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: True)
+    monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps", lambda log: "DP")
+    monkeypatch.setattr(
+        router_context.document_datapoints, "extract_report_datapoints",
+        lambda rec, *, report_id, deps, log: {"reused": True},
+    )
+    calls = []
+    monkeypatch.setattr(agg_mod, "refresh_country_datapoint_aggregation",
+                        lambda iso3, batch, log: calls.append((iso3, batch)) or {})
+    patcher, _ = _capture_upsert()
+    with patcher:
+        summary = ingest_intake_records([_doc_seg("rw-1", "sdn")], embedder=_FakeEmbedder(), log=_LOG)
+    # The country is refreshed even though nothing was freshly extracted this run...
+    assert summary["countries_aggregated"] == 1
+    assert len(calls) == 1 and calls[0][0] == "sdn"
+    # ...the reused marker makes the batch non-empty (so the refresh runs) but carries
+    # no reporting_period_end to widen the window.
+    assert calls[0][1] == [{"reused": True}]
+    # A reused report is not a fresh write, so it is NOT counted as extracted.
+    assert summary["datapoints_extracted"] == 0
+
+
 # ── figure→KB inline merge (C-1661 cutover) ───────────────────────────────────
 def test_figures_merged_into_kb_after_capture(monkeypatch):
     monkeypatch.setattr(router_context.figure_capture, "figures_enabled", lambda: True)
