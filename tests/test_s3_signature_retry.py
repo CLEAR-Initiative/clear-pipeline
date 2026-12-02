@@ -12,9 +12,13 @@ from __future__ import annotations
 import boto3
 import pytest
 from botocore.exceptions import ClientError
+from botocore.parsers import create_parser
 
 from clear_pipeline.defs.signals import lake
 from clear_pipeline.providers import s3 as s3mod
+
+# S3 speaks rest-xml; `test_boto3_still_exposes_the_interception_point` pins it.
+_PARSER = create_parser("rest-xml")
 
 
 def _client_error(code: str, status: int, op: str = "PutObject") -> ClientError:
@@ -23,6 +27,17 @@ def _client_error(code: str, status: int, op: str = "PutObject") -> ClientError:
          "ResponseMetadata": {"HTTPStatusCode": status}},
         op,
     )
+
+
+def _parsed_client_error(status: int, body: bytes, op: str = "PutObject") -> ClientError:
+    """The ClientError botocore would really raise, built by running its own
+    parser over the response.
+
+    Hand-writing the dict is what hid the gap this covers: given an empty or
+    unparseable body botocore reports the bare HTTP status as the code, not the
+    empty string a fabricated response suggests."""
+    parsed = _PARSER.parse({"status_code": status, "headers": {}, "body": body}, None)
+    return ClientError(parsed, op)
 
 
 @pytest.fixture(autouse=True)
@@ -67,14 +82,45 @@ def test_a_transient_signature_failure_is_retried_and_then_succeeds() -> None:
     assert len(inner.calls) == 2  # failed once, succeeded on the retry
 
 
-def test_an_unparseable_error_body_is_retried() -> None:
-    """The outage's second record raised an empty code and message: a 400
-    with no parseable XML body."""
-    inner = Recorder(_client_error("", 400))
+@pytest.mark.parametrize(
+    ("status", "body", "shape"),
+    [
+        (403, b"<Error><Code>SignatureDoesNotMatch</Code><Message>no</Message></Error>",
+         "the signed-request rejection itself"),
+        (400, b"", "an empty 400 body — code becomes the bare status"),
+        (400, b"not xml at all", "an unparseable 400 body — likewise"),
+        (403, b"", "an empty 403 body — likewise"),
+        (400, b"<Error><Code></Code><Message></Message></Error>", "an <Error> with an empty Code"),
+    ],
+)
+def test_the_shapes_botocore_really_raises_are_retried(status, body, shape) -> None:
+    """Built through botocore's own parser. A fabricated response dict gets the
+    empty-body case wrong — botocore reports the bare HTTP status as the code,
+    not the empty string, which the first version of this retry did not
+    match."""
+    inner = Recorder(_parsed_client_error(status, body))
     wrapped = s3mod._with_signature_retry(inner)
 
-    assert wrapped("PutObject", {"Bucket": "b", "Key": "k"}) == {"ETag": '"ok"'}
-    assert len(inner.calls) == 2
+    assert wrapped("PutObject", {"Bucket": "b", "Key": "k"}) == {"ETag": '"ok"'}, shape
+    assert len(inner.calls) == 2, shape
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "shape"),
+    [
+        (404, b"", "an empty 404 stays a first-attempt miss, for read_json"),
+        (403, b"<Error><Code>AccessDenied</Code><Message>no</Message></Error>", "a permissions error"),
+        (403, b"<Error><Code>InvalidAccessKeyId</Code><Message>no</Message></Error>", "an unknown key"),
+    ],
+)
+def test_the_parsed_shapes_that_must_not_be_retried(status, body, shape) -> None:
+    inner = Recorder(*[_parsed_client_error(status, body)] * 10)
+    wrapped = s3mod._with_signature_retry(inner)
+
+    with pytest.raises(ClientError):
+        wrapped("GetObject", {"Bucket": "b", "Key": "k"})
+
+    assert len(inner.calls) == 1, shape
 
 
 def test_it_gives_up_after_the_attempt_budget() -> None:
@@ -153,3 +199,5 @@ def test_boto3_still_exposes_the_interception_point() -> None:
     )
     assert callable(getattr(plain, "_make_api_call", None)), "boto3 moved the funnel"
     assert not s3mod.has_signature_retry(plain)
+    # The parser the error-shape tests build their responses with.
+    assert plain.meta.service_model.protocol == "rest-xml"
