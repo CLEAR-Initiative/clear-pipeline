@@ -216,6 +216,9 @@ def build_gx_source_assets(source: GXSource) -> list:
         rows: list[dict] = []
         written = failed = quarantined = 0
         for record in records:
+            # Bound here so a failure can name the record even when it is
+            # `external_id` or `raw_key` itself that raised.
+            ext_id = key = None
             try:
                 ext_id = source.external_id(record)
                 pub_at = source.published_at(record)
@@ -235,8 +238,17 @@ def build_gx_source_assets(source: GXSource) -> list:
                     lake.write_json(s3, bucket, lake.sidecar_key(key), meta)
                 rows.append({"externalId": ext_id, "publishedAt": pub_at, "s3Key": key})
                 written += 1
-            except Exception:
-                context.log.exception("[%s bronze] failed to write a record", src)
+            except Exception as exc:
+                # A bare "failed to write a record" left the 2026-12-02 S3
+                # outage untraceable (clear #1833, as #1821 for signals).
+                http_status = None
+                response = getattr(exc, "response", None)
+                if isinstance(response, dict):
+                    http_status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                context.log.exception(
+                    "[%s bronze] failed to write a record (external_id=%s key=%s http_status=%s)",
+                    src, ext_id, key, http_status,
+                )
                 failed += 1
 
         # Skip rows Postgres already holds unchanged (their blob was rewritten
