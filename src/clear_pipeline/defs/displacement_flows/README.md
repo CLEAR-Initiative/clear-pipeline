@@ -1,6 +1,6 @@
 # displacement_flows
 
-`displacement_flows_job` runs the whole group, from the flash alerts to the push tables:
+`displacement_flows_job` runs the whole group, from the flash alerts and IDMC's IDUs to the push tables:
 
 ```mermaid
 flowchart TD
@@ -10,6 +10,10 @@ flowchart TD
     quar[("S3 quarantine/iom_dtm_flash_alerts_displacement_flows/<br/>&lt;logic_version&gt;/&lt;external_id&gt;.json")]
     src["iom_dtm_flash_alerts_displacement_flows_silver"]
     srcT[("silver.iom_dtm_flash_alerts_displacement_flows")]
+    idu[("S3 raw/idmc/<br/>upstream, owned by idmc_gx: never delete here")]
+    iduQ[("S3 quarantine/idmc/<br/>upstream, owned by idmc_gx")]
+    idmc["idmc_displacement_flows_silver<br/>no LLM, one row per IDU revision"]
+    idmcT[("silver.idmc_displacement_flows")]
     sil["displacement_flows_silver"]
     silT[("silver.displacement_flows")]
     gold["displacement_flows_gold"]
@@ -23,6 +27,8 @@ flowchart TD
     ext -->|passes checks| ok
     ext -->|fails checks| quar
     ok --> src --> srcT --> sil --> silT --> gold --> goldT
+    idu --> idmc --> idmcT --> sil
+    iduQ -.->|revisions to skip| idmc
     goldT --> loc --> locT
     goldT --> flows --> flowsT
     loc -.->|runs first| flows
@@ -32,10 +38,11 @@ S3 prefixes are relative to the pipeline bucket. Iceberg tables live under `s3:/
 
 ## What survives a rerun
 
-- **Iceberg tables:** every asset rewrites its table in full, so a rerun refreshes all five. A column removed from a schema stays in the table, empty: `ensure_table` never drops a column.
+- **Iceberg tables:** every asset rewrites its table in full, so a rerun refreshes all six. A column removed from a schema stays in the table, empty: `ensure_table` never drops a column.
 - **LLM answers:** extraction skips a flash alert that already has an answer under the current logic version. The logic version is a hash of the model, prompts, answer schema and `max_tokens`, so changing any of them re-asks every flash alert, in a new folder, with no deletion.
 - **Quarantined answers:** retried on every run; the quarantine folder is only a record.
 - **Old logic versions:** silver reads every version folder and flags the current one in `uses_latest_extractor`; only current rows can be `is_latest`, the flag gold keeps.
+- **IDU revisions:** IDMC silver reads every revision idmc_gx stored, minus the ones it quarantined, and sets `is_latest` by IDMC's rule: each IDU's last stored revision, then per `event_id` its Recommended figures, or without one the latest `created_at` of each (`locations_coordinates`, `locations_type`) pair. Nothing here deletes a revision.
 
 ## Reset recipes
 
@@ -45,7 +52,7 @@ Local runs use MinIO and the `mc` CLI. Dev uses Infomaniak OpenStack Object Stor
 |---|---|---|---|
 | Refresh every table from the saved answers | nothing | nothing | run the job |
 | Remove a column dropped from a schema | nothing | purge that table | run the job |
-| Rebuild every table from scratch | nothing | purge all five | run the job |
+| Rebuild every table from scratch | nothing | purge all six | run the job |
 | Shrink silver to the current logic version | `extracted/…/<old_version>/` | nothing | run the job |
 | Re-ask the LLM with unchanged logic | `extracted/…/<current_version>/` | nothing | run the job (costs one LLM call per flash alert) |
 | Clear the quarantine record | `quarantine/iom_dtm_flash_alerts_displacement_flows/` | nothing | nothing |
@@ -64,8 +71,8 @@ RUN="uv run python -"
 
 $RUN <<'PY'
 from clear_pipeline.defs.iceberg_catalog import catalog
-for t in ['silver.iom_dtm_flash_alerts_displacement_flows', 'silver.displacement_flows', 'gold.displacement_flows',
-          'push.displacement_flow_locations', 'push.displacement_flows']:
+for t in ['silver.iom_dtm_flash_alerts_displacement_flows', 'silver.idmc_displacement_flows', 'silver.displacement_flows',
+          'gold.displacement_flows', 'push.displacement_flow_locations', 'push.displacement_flows']:
     catalog().purge_table(t)
 PY
 ```
