@@ -290,10 +290,17 @@ class IDMCGXSource:
         return json.dumps(record).encode("utf-8")
 
     def parse(self, raw: bytes) -> Any:
-        return json.loads(raw)
+        record = json.loads(raw)
+        if record.get("event_id") is None:
+            raise Quarantined("no event_id")
+        return record
 
     def api_source_id(self) -> str:
         return get_source_id_by_name(settings.idmc_source_name)
+
+    def quarantine_reason(self, record: Any) -> str | None:
+        # Only turns quarantine on: bronze keeps every IDU in raw/, `parse` quarantines at silver.
+        return None
 
     def last_synced(self) -> datetime | None:
         return idmc.get_last_synced()
