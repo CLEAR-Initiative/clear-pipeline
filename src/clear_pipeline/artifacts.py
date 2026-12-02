@@ -37,13 +37,23 @@ ARTIFACT_PREFIX = "artifacts/"
 #: Point this at a directory to read artifacts from disk instead of S3.
 LOCAL_DIR_ENV = "CLEAR_ARTIFACTS_DIR"
 
-#: Every artifact the pipeline loads. The upload script and the fixture test
+#: Every artifact the pipeline LOADS. The upload script and the fixture test
 #: both read this, so a new artifact cannot be added to one and missed by the
 #: other.
 ARTIFACT_NAMES: tuple[str, ...] = (
     "taxonomy.json",
     "node_output_schemas.json",
     "analysis_questions_first_level.json",
+)
+
+#: Partner-derived files the pipeline does NOT load — reference material kept in
+#: the store so untracking it does not lose it. The indicator lists are cited by
+#: ADR-0009 and were the source the categorical axes in
+#: `defs/knowledgebase/datapoints_schemas.py` were transcribed from; no code has
+#: ever read them. They are uploaded, never fetched, and so have no fixture.
+REFERENCE_NAMES: tuple[str, ...] = (
+    "indicators_complete.csv",
+    "indicators_constrained.csv",
 )
 
 
