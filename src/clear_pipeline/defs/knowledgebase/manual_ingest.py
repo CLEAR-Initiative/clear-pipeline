@@ -493,9 +493,8 @@ def manual_document_capture_figures(
         context.log.warning("upsert_report_figures failed for %s: %s", report_id, exc)
         return {**kb_result, "figures_captured": False, "figure_chunks_merged": 0}
 
-    # Inline KB merge so the upload's infographics are searchable now. Normalize
-    # the report_figures input shape to the merge helper's shape (the shared
-    # ReportFigureInput→merge-shape map the gx context path also uses).
+    # Inline KB merge so the upload's infographics are searchable now (shared
+    # normalize with the gx context path).
     normalized = [_normalize_figure_input(f) for f in figures_input]
 
     merged = 0

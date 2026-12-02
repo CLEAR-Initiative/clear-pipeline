@@ -58,10 +58,9 @@ def test_skips_a_record_without_doc_text():
 
 
 def test_reused_report_returns_marker_without_re_extracting():
-    # Already extracted at this schema version: no LLM re-pay (sink stays empty), but
-    # the return is a non-None ``reused`` marker — NOT ``None`` — so the context path
-    # still keys this country into its aggregation refresh on a rerun. A bare ``None``
-    # here left totals stale after the weekly trigger retires (C-1661 P1).
+    # Already extracted: no LLM re-pay (sink empty), but the return is a non-None
+    # reused marker so the context path still re-keys this country into aggregation
+    # on a rerun (C-1661 P1).
     sink: list = []
     summary = extract_report_datapoints(_rec(), report_id="rw-1", deps=_deps(sink, already=True), log=log)
     assert summary == {"reused": True} and sink == []  # idempotent — no re-pay

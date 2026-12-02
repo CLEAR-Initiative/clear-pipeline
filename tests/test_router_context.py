@@ -524,12 +524,10 @@ def test_aggregation_failure_is_isolated(monkeypatch):
 
 
 def test_reused_report_still_triggers_aggregation(monkeypatch):
-    # C-1661 P1 regression: on a RERUN every report comes back reused (its datapoints
-    # are already stored), so extraction returns the ``{"reused": True}`` marker, not a
-    # fresh summary. The marker must still key the country into the aggregation so the
-    # rollup recomputes from the stored rows — otherwise a refresh that failed on the
-    # first run would leave the country's totals stale forever once the weekly
-    # kb_fetch_sensor trigger retires.
+    # C-1661 P1 regression: on a rerun every report comes back reused, so extraction
+    # returns the marker, not a fresh summary. It must still key the country into the
+    # aggregation so the rollup recomputes from the stored rows — else a refresh that
+    # failed once leaves totals stale after the weekly trigger retires.
     monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log: None)
     monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: True)
     monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps", lambda log: "DP")
