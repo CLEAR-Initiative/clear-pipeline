@@ -40,9 +40,18 @@ import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "src"))
+
+from dotenv import load_dotenv  # noqa: E402
 
 from clear_pipeline.artifacts import ARTIFACT_NAMES, s3_key  # noqa: E402
+
+# Same as the defs/ modules: the S3 credentials live in `.env` locally. It does
+# not override what is already set, so `S3_BUCKET=clear-prod-media ...` on the
+# command line still wins over the dev bucket in the file — which is how one
+# checkout uploads to both environments.
+load_dotenv(dotenv_path=REPO / ".env")
 
 # artifact name -> (provenance key, required fields)
 PROVENANCE: dict[str, tuple[str, tuple[str, ...]]] = {
