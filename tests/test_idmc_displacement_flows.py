@@ -1,6 +1,6 @@
 import io
 import json
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import patch
 
 import dagster as dg
@@ -12,6 +12,9 @@ from clear_pipeline.defs.iceberg_catalog import catalog
 from clear_pipeline.signals.config import settings
 
 
+STORED = datetime(2026, 10, 6, tzinfo=UTC)
+
+
 class _FakeS3:
     def __init__(self, objects: dict[str, dict]):
         self.objects = {k: json.dumps(v).encode() for k, v in objects.items()}
@@ -20,11 +23,12 @@ class _FakeS3:
         return {"Body": io.BytesIO(self.objects[Key])}
 
     def get_paginator(self, _op):
-        keys = list(self.objects)
+        # Stored one minute apart, in the order given.
+        stored = {k: STORED + timedelta(minutes=i) for i, k in enumerate(self.objects)}
 
         class _P:
             def paginate(self, Bucket, Prefix):
-                yield {"Contents": [{"Key": k} for k in keys if k.startswith(Prefix)]}
+                yield {"Contents": [{"Key": k, "LastModified": t} for k, t in stored.items() if k.startswith(Prefix)]}
 
         return _P()
 
@@ -71,6 +75,44 @@ def test_places_with_more_names_than_coordinates_fail():
         silver.places(_record(locations_coordinates="13.7, 30.4")["raw"])
 
 
+def _stored(*records: dict) -> list[tuple[datetime, dict]]:
+    """`records` as stored one minute apart, in the order given."""
+    return [(STORED + timedelta(minutes=i), r) for i, r in enumerate(records)]
+
+
+def test_an_events_recommended_figures_are_its_latest():
+    stored = _stored(
+        _record("1", "h1", role="Recommended figure"),
+        _record("2", "h2", role="Triangulation", created_at="2026-10-09T08:00:00Z"),
+    )
+
+    assert silver.latest_revisions(stored) == {("1", "h1")}
+
+
+def test_an_idu_counts_by_its_last_stored_revision():
+    stored = _stored(
+        _record("1", "h1", role="Recommended figure"),
+        _record("2", "h2", role="Triangulation", locations_coordinates="1.0, 1.0; 2.0, 2.0; 3.0, 3.0"),
+        _record("1", "h3", role="Triangulation"),
+    )
+
+    assert silver.latest_revisions(stored) == {("1", "h3"), ("2", "h2")}
+
+
+def test_without_a_recommended_figure_the_latest_idu_of_each_place_pair_is_latest():
+    stored = _stored(
+        _record("1", "h1", created_at="2026-10-05T08:00:00Z"),
+        _record("2", "h2", created_at="2026-10-07T08:00:00Z"),
+        _record("3", "h3", created_at="2026-10-06T08:00:00Z", locations_type="Origin; Destination; Origin"),
+    )
+
+    assert silver.latest_revisions(stored) == {("2", "h2"), ("3", "h3")}
+
+
+def test_an_idu_without_an_event_is_never_latest():
+    assert silver.latest_revisions(_stored(_record(event_id=None))) == set()
+
+
 def test_silver_keeps_each_revision_once_even_when_stored_twice(tmp_path):
     s3 = _FakeS3({
         "raw/idmc/2026-10-05/900001.json": _record(content_hash="h1"),
@@ -86,4 +128,4 @@ def test_silver_keeps_each_revision_once_even_when_stored_twice(tmp_path):
         assert dg.materialize([silver.idmc_displacement_flows_silver]).success
         rows = catalog().load_table("silver.idmc_displacement_flows").scan().to_arrow().to_pylist()
 
-    assert sorted((r["extractor_version"], r["value"]) for r in rows) == [("h1", 120), ("h2", 150)]
+    assert sorted((r["extractor_version"], r["value"], r["is_latest"]) for r in rows) == [("h1", 120, False), ("h2", 150, True)]
