@@ -9,17 +9,92 @@ behind ``S3_ENDPOINT`` rejects with ``NotImplemented: Transfering payloads
 in multiple chunks using aws-chunked is not supported``. ``when_required``
 attaches a checksum only when the operation mandates one — PutObject does
 not — so uploads go as a single, unchunked payload.
+
+Signature retry: the RGW behind ``S3_ENDPOINT`` intermittently rejects a
+*correctly* signed request with ``SignatureDoesNotMatch`` (403). botocore
+retries sockets, 5xx and throttling — not a 403 — and both ingest factories
+swallow per-record failures before Dagster's retry policy sees them, so two
+blips on 2026-12-02 each cost a record, one batch losing two Dataminr alerts.
+Wrapped here because every operation, paginators included, funnels through
+``_make_api_call`` (clear #1833).
 """
 
+import functools
+import logging
 import os
+import time
+from typing import Any
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
+
+logger = logging.getLogger(__name__)
+
+# A wrong secret fails identically every attempt, so only the gateway's
+# validation blip is retried. "" is the unparseable 400 the same outage threw;
+# every operation we issue is idempotent.
+_TRANSIENT_SIGNATURE_CODES = frozenset({"SignatureDoesNotMatch", ""})
+
+# Short: these calls sit in per-record loops. A failing record adds ≤ 1.5s.
+_MAX_ATTEMPTS = 3
+_BACKOFF_BASE_SECONDS = 0.5
+
+# Our own marker — botocore already sets ``__wrapped__`` on ``_make_api_call``,
+# so that alone cannot tell whether the retry is applied.
+_RETRY_ATTR = "_clear_signature_retry"
+
+
+def _is_transient_signature_error(exc: ClientError) -> bool:
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return False
+    code = (response.get("Error") or {}).get("Code") or ""
+    return code.strip() in _TRANSIENT_SIGNATURE_CODES
+
+
+def _with_signature_retry(call):
+    """Retry an S3 call on a transient gateway signature failure.
+
+    Anything else — ``NoSuchKey``, ``AccessDenied``, ``InvalidAccessKeyId`` —
+    raises on the first attempt, so a wrong secret fails fast and
+    ``lake.read_json``'s NoSuchKey → None path is untouched. Each attempt
+    re-enters botocore, so the request is signed afresh.
+    """
+
+    @functools.wraps(call)
+    def _retrying(*args: Any, **kwargs: Any) -> Any:
+        for attempt in range(1, _MAX_ATTEMPTS + 1):
+            try:
+                return call(*args, **kwargs)
+            except ClientError as exc:
+                if attempt == _MAX_ATTEMPTS or not _is_transient_signature_error(exc):
+                    raise
+                wait = _BACKOFF_BASE_SECONDS * 2 ** (attempt - 1)
+                logger.warning(
+                    "[S3] %s: gateway rejected a signed request (%s), retry %d/%d in %.2fs",
+                    args[0] if args else "operation",
+                    (exc.response.get("Error") or {}).get("Code") or "<no code>",
+                    attempt,
+                    _MAX_ATTEMPTS,
+                    wait,
+                )
+                time.sleep(wait)
+        raise RuntimeError("unreachable: the retry loop exits by return or raise")
+
+    # After @functools.wraps, which copies the wrapped callable's __dict__.
+    setattr(_retrying, _RETRY_ATTR, True)
+    return _retrying
+
+
+def has_signature_retry(client) -> bool:
+    """Whether ``client``'s operations go through :func:`_with_signature_retry`."""
+    return getattr(getattr(client, "_make_api_call", None), _RETRY_ATTR, False)
 
 
 def s3_client():
     """The pipeline's S3 client, built from the ``S3_*`` environment."""
-    return boto3.client(
+    client = boto3.client(
         "s3",
         endpoint_url=os.environ["S3_ENDPOINT"],
         region_name=os.environ["S3_REGION"],
@@ -30,3 +105,8 @@ def s3_client():
             response_checksum_validation="when_required",
         ),
     )
+    # Methods and paginators resolve ``self._make_api_call`` at call time, so
+    # this covers every call site. Private API — `test_s3_signature_retry.py`
+    # fails if boto3 moves it.
+    client._make_api_call = _with_signature_retry(client._make_api_call)
+    return client
