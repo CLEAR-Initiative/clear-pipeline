@@ -23,7 +23,10 @@ the pipeline at a distance and the error surfaces as a failed analysis run
 rather than as a bad upload:
 
 - every artifact in :data:`clear_pipeline.artifacts.ARTIFACT_NAMES` is present
-  and parses as JSON;
+  and parses as JSON, and every file in
+  :data:`clear_pipeline.artifacts.REFERENCE_NAMES` is present — those are
+  reference material the pipeline never loads (the indicator lists cited by
+  ADR-0009), uploaded so that untracking them does not lose them;
 - the taxonomy's declared ``counts`` match the nodes it actually carries, and
   every node has a definition and an analytical question — the same checks the
   loader makes, run here so a bad regeneration is caught before it ships;
@@ -45,7 +48,11 @@ sys.path.insert(0, str(REPO / "src"))
 
 from dotenv import load_dotenv  # noqa: E402
 
-from clear_pipeline.artifacts import ARTIFACT_NAMES, s3_key  # noqa: E402
+from clear_pipeline.artifacts import (  # noqa: E402
+    ARTIFACT_NAMES,
+    REFERENCE_NAMES,
+    s3_key,
+)
 
 # Same as the defs/ modules: the S3 credentials live in `.env` locally. It does
 # not override what is already set, so `S3_BUCKET=clear-prod-media ...` on the
@@ -115,20 +122,26 @@ def main() -> int:
         print("S3_BUCKET is not set — refusing to guess an environment", file=sys.stderr)
         return 2
 
-    docs: dict[str, tuple[bytes, dict]] = {}
+    payloads: dict[str, bytes] = {}
     problems: list[str] = []
-    for name in ARTIFACT_NAMES:
+    for name in (*ARTIFACT_NAMES, *REFERENCE_NAMES):
         path = args.src / name
         if not path.is_file():
             problems.append(f"{name}: not found at {path}")
             continue
         raw = path.read_bytes()
+        payloads[name] = raw
+        if name in REFERENCE_NAMES:
+            # Never parsed by the pipeline, so there is nothing to validate
+            # beyond it being present and non-empty.
+            if not raw.strip():
+                problems.append(f"{name}: empty")
+            continue
         try:
             doc = json.loads(raw)
         except json.JSONDecodeError as exc:
             problems.append(f"{name}: not valid JSON ({exc})")
             continue
-        docs[name] = (raw, doc)
         problems += _check_provenance(name, doc)
         if name == "taxonomy.json":
             problems += _check_taxonomy(doc)
@@ -140,9 +153,10 @@ def main() -> int:
         return 1
 
     print(f"bucket: {bucket}")
-    for name, (raw, _doc) in docs.items():
+    for name, raw in payloads.items():
+        kind = "reference" if name in REFERENCE_NAMES else "loaded"
         print(f"  {'would upload' if args.dry_run else 'uploading'} "
-              f"{name} ({len(raw):,} bytes) -> s3://{bucket}/{s3_key(name)}")
+              f"{name} ({len(raw):,} bytes, {kind}) -> s3://{bucket}/{s3_key(name)}")
     if args.dry_run:
         print("dry run — nothing written")
         return 0
@@ -150,11 +164,12 @@ def main() -> int:
     from clear_pipeline.providers.s3 import s3_client
 
     client = s3_client()
-    for name, (raw, _doc) in docs.items():
+    for name, raw in payloads.items():
+        content_type = "text/csv" if name.endswith(".csv") else "application/json"
         client.put_object(
-            Bucket=bucket, Key=s3_key(name), Body=raw, ContentType="application/json",
+            Bucket=bucket, Key=s3_key(name), Body=raw, ContentType=content_type,
         )
-    print(f"uploaded {len(docs)} artifact(s)")
+    print(f"uploaded {len(payloads)} file(s)")
     return 0
 
 

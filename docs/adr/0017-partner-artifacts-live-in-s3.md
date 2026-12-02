@@ -22,10 +22,24 @@ The artifacts live under `artifacts/` in the private bucket the pipeline already
 uses (`S3_BUCKET`), and `clear_pipeline.artifacts` fetches them.
 
 ```
-s3://$S3_BUCKET/artifacts/taxonomy.json
-s3://$S3_BUCKET/artifacts/node_output_schemas.json
-s3://$S3_BUCKET/artifacts/analysis_questions_first_level.json
+s3://$S3_BUCKET/artifacts/taxonomy.json                        loaded
+s3://$S3_BUCKET/artifacts/node_output_schemas.json             loaded
+s3://$S3_BUCKET/artifacts/analysis_questions_first_level.json  loaded
+s3://$S3_BUCKET/artifacts/indicators_complete.csv              reference
+s3://$S3_BUCKET/artifacts/indicators_constrained.csv           reference
 ```
+
+Two categories, and the distinction matters. The **loaded** three are fetched by
+code, so they have fixtures and the loader validates them. The **reference** two
+— the indicator lists ADR-0009 cites — have never been read by any code; they
+are kept so that untracking them does not lose them. They are uploaded, never
+fetched, and so have no fixture and no loader path.
+
+The categorical axes in `defs/knowledgebase/datapoints_schemas.py` were
+transcribed from the constrained list. Those stay in code: they are short
+controlled-vocabulary tokens rather than the CSV's prose columns, and they are
+Pydantic `Literal`s resolved at import — moving them would mean building the
+extraction schemas dynamically from a fetched artifact.
 
 Two sources, in order:
 

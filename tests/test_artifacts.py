@@ -148,6 +148,17 @@ def test_every_declared_artifact_has_a_fixture():
         assert artifacts.load_json(name) is not None
 
 
+def test_reference_files_are_uploaded_but_never_loaded():
+    """The indicator lists ADR-0009 cites are kept in the store as reference and
+    read by no code, so they get no fixture — and must not drift into the loaded
+    set, where `test_every_declared_artifact_has_a_fixture` would then demand
+    one and `load_json` would try to parse a CSV."""
+    assert not set(artifacts.ARTIFACT_NAMES) & set(artifacts.REFERENCE_NAMES)
+    for name in artifacts.REFERENCE_NAMES:
+        assert name.endswith(".csv")
+        assert not (FIXTURES / name).exists(), f"{name} is reference-only; no fixture"
+
+
 def test_the_taxonomy_fixture_keeps_the_structure():
     doc = artifacts.load_json("taxonomy.json")
     assert doc["counts"] == {"tasks": 3, "l1": 22, "l2": 97, "l3": 576}
