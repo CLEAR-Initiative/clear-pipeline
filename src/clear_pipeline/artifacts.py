@@ -26,16 +26,26 @@ S3 being reachable.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 #: Key prefix inside ``S3_BUCKET``.
 ARTIFACT_PREFIX = "artifacts/"
 
 #: Point this at a directory to read artifacts from disk instead of S3.
 LOCAL_DIR_ENV = "CLEAR_ARTIFACTS_DIR"
+
+#: How many times to rebuild the S3 client on a sticky signature rejection.
+#: Each rebuild is an independent ~70-80% chance, so eight attempts leave a
+#: failure probability well under one in ten thousand.
+_S3_CLIENT_ATTEMPTS = 8
+_S3_REBUILD_BACKOFF_SECONDS = 0.25
 
 #: Every artifact the pipeline LOADS. The upload script and the fixture test
 #: both read this, so a new artifact cannot be added to one and missed by the
@@ -83,7 +93,7 @@ def _read_s3(name: str) -> bytes:
     # SDKs eagerly, and this module is imported by pure, dependency-light code.
     from botocore.exceptions import ClientError
 
-    from clear_pipeline.providers.s3 import s3_client
+    from clear_pipeline.providers.s3 import _is_transient_signature_error, s3_client
 
     bucket = os.environ.get("S3_BUCKET")
     if not bucket:
@@ -92,16 +102,38 @@ def _read_s3(name: str) -> bytes:
             f"pointing at a local copy."
         )
     key = s3_key(name)
-    try:
-        return s3_client().get_object(Bucket=bucket, Key=key)["Body"].read()
-    except ClientError as exc:
-        code = ((getattr(exc, "response", None) or {}).get("Error") or {}).get("Code")
-        if code in ("NoSuchKey", "404"):
-            raise FileNotFoundError(
-                f"s3://{bucket}/{key} is missing. Upload this environment's "
-                f"artifacts with scripts/upload_artifacts.py (clear #1806)."
-            ) from exc
-        raise
+    # Retry by REBUILDING the client, not by re-issuing on it.
+    #
+    # The RGW behind S3_ENDPOINT rejects ~20-30% of freshly built clients with
+    # SignatureDoesNotMatch, and the condition is sticky: measured on
+    # 2026-12-02, a client that failed went on failing 4/4 while a client built
+    # a moment later succeeded 4/4, interleaved so the two share the same time
+    # window. So `providers.s3`'s in-call retry cannot clear it — which is also
+    # why the 2026-12-02 ingest incidents only recovered when Dagster retried
+    # the whole step, i.e. in a new process with a new client (clear #1833).
+    #
+    # Hence max_attempts=1 per client: re-issuing is known not to help, and
+    # waiting out its backoff first would only delay the rebuild that does.
+    last: ClientError | None = None
+    for attempt in range(1, _S3_CLIENT_ATTEMPTS + 1):
+        try:
+            return s3_client(max_attempts=1).get_object(Bucket=bucket, Key=key)["Body"].read()
+        except ClientError as exc:
+            code = ((getattr(exc, "response", None) or {}).get("Error") or {}).get("Code")
+            if code in ("NoSuchKey", "404"):
+                raise FileNotFoundError(
+                    f"s3://{bucket}/{key} is missing. Upload this environment's "
+                    f"artifacts with scripts/upload_artifacts.py (clear #1806)."
+                ) from exc
+            if not _is_transient_signature_error(exc) or attempt == _S3_CLIENT_ATTEMPTS:
+                raise
+            last = exc
+            logger.warning(
+                "[artifacts] %s: %s on a fresh client, rebuilding (%d/%d)",
+                name, code or "<no code>", attempt, _S3_CLIENT_ATTEMPTS,
+            )
+            time.sleep(_S3_REBUILD_BACKOFF_SECONDS)
+    raise last or RuntimeError("unreachable")
 
 
 @lru_cache(maxsize=None)
