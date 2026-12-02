@@ -1,3 +1,13 @@
+"""Per-source defs — generated from the source registry.
+
+Each source's 9 assets + 6 checks + 1 job come from
+``build_gx_source_assets(source)`` over ``sources.GX_SOURCES``; bound
+to module-level names so ``load_from_defs_folder`` auto-discovers them.
+
+**Add a data source = add a ``GXSource`` to ``sources.GX_SOURCES``**
+— this module needs no change. Mirrors ``defs/signals/assets.py``.
+"""
+
 from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets
 from clear_pipeline.defs.gx_pipeline.sources import GX_SOURCES
 

@@ -59,7 +59,7 @@ def test_required_names_union_both_registries(monkeypatch):
     the union is redundant *today* — dropping it would not change the pinned set
     above, and would not fail a test. It is not redundant by design: a gx-only
     source (no `defs/signals` connector, which is where that package is headed —
-    see docs/adr/from-wiped-comments/gx_pipeline-sources.md) would then go unchecked. Stub both registries
+    see the GX_SOURCES docstring) would then go unchecked. Stub both registries
     so each contributes a name the other does not."""
 
     class _Src:

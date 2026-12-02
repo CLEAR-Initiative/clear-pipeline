@@ -20,8 +20,6 @@ Single-context: `CONTEXT.md` (domain terms) and `docs/adr/` (decisions). Before 
 
 `.claude/rules/`: before creating or editing a file, read every rule whose `paths:` matches it.
 
-[`CODING_STANDARDS.md`](CODING_STANDARDS.md): read it before writing Python. No comments and no docstrings; CI enforces it.
-
 ### Git flow
 
 `dev` → `prod`. Branch from `dev` and PR into `dev`; "Sync prod with dev" PRs ship `dev` to `prod`, which is production and the deploy trigger: a Ticket is `DONE` only once its commit is on `prod`. `master` is legacy; do not target it. See `docs/agents/git-flow.md`.
