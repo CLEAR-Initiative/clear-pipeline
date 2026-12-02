@@ -71,7 +71,10 @@ from clear_pipeline.defs.knowledgebase.figures import (
     _resolve_source_id,
     fig_kind_from_hint,
 )
-from clear_pipeline.defs.knowledgebase.upsert import merge_report_figures_to_kb
+from clear_pipeline.defs.knowledgebase.upsert import (
+    _normalize_figure_input,
+    merge_report_figures_to_kb,
+)
 from clear_pipeline.providers.vision import FigureTranscription
 
 load_dotenv(dotenv_path=Path(__file__).resolve().parents[4] / ".env")
@@ -491,20 +494,9 @@ def manual_document_capture_figures(
         return {**kb_result, "figures_captured": False, "figure_chunks_merged": 0}
 
     # Inline KB merge so the upload's infographics are searchable now. Normalize
-    # the report_figures input shape to the merge helper's shape.
-    normalized = [{
-        "s3_key": f["s3Key"],
-        "kind": f["kind"],
-        "page": f["pageNumber"],
-        "title": f["title"],
-        "transcription": f["transcription"],
-        "location_ids": f["locationIds"],
-        "location_pcodes": f["locationPcodes"],
-        "event_types": f["eventTypes"],
-        "need_sectors": f["needSectors"],
-        "time_range_start": f["timeRangeStart"],
-        "time_range_end": f["timeRangeEnd"],
-    } for f in figures_input]
+    # the report_figures input shape to the merge helper's shape (the shared
+    # ReportFigureInput→merge-shape map the gx context path also uses).
+    normalized = [_normalize_figure_input(f) for f in figures_input]
 
     merged = 0
     try:
@@ -520,10 +512,12 @@ def manual_document_capture_figures(
             uploaded_by_user_id=kb_result.get("uploaded_by_user_id") or None,
         )
     except Exception as exc:  # noqa: BLE001 — figures are in report_figures regardless;
-        # the weekly figure→KB sync will merge them on its next run.
+        # recover via a manual reliefweb_weekly_figure_kb_sync drain (the weekly
+        # sync is retired, so it no longer retries automatically).
         context.log.warning(
             "figure→KB merge failed for %s (figures still in report_figures; "
-            "weekly sync will retry): %s", report_id, exc,
+            "recover via a manual reliefweb_weekly_figure_kb_sync run): %s",
+            report_id, exc,
         )
 
     context.log.info(

@@ -437,6 +437,28 @@ def merge_report_figures_to_kb(
     return result["chunksInserted"]
 
 
+def _normalize_figure_input(fig: dict) -> dict:
+    """``ReportFigureInput`` row (the camelCase shape ``capture_report_figures`` and
+    ``kb_figures`` build and ``upsert_report_figures`` takes) → the normalized figure
+    dict ``merge_report_figures_to_kb`` consumes. Shared by the gx context path's
+    inline figure→KB merge and the manual-upload inline merge so both normalize
+    identically (a different source shape — the pending-queue row — uses
+    :func:`_normalize_pending_figure`)."""
+    return {
+        "s3_key": fig["s3Key"],
+        "kind": fig["kind"],
+        "page": fig["pageNumber"],
+        "title": fig["title"],
+        "transcription": fig["transcription"],
+        "location_ids": fig["locationIds"],
+        "location_pcodes": fig["locationPcodes"],
+        "event_types": fig["eventTypes"],
+        "need_sectors": fig["needSectors"],
+        "time_range_start": fig["timeRangeStart"],
+        "time_range_end": fig["timeRangeEnd"],
+    }
+
+
 def _normalize_pending_figure(fig: dict) -> dict:
     """clear-api ``ReportFigureForMerge`` row → the normalized figure dict
     ``merge_report_figures_to_kb`` consumes."""
@@ -457,13 +479,19 @@ def _normalize_pending_figure(fig: dict) -> dict:
 
 @dg.asset(group_name="reliefweb_kb_figures")
 def reliefweb_weekly_figure_kb_sync(context: AssetExecutionContext) -> dg.MaterializeResult:
-    """Merge captured figures into the KB independently of the weekly text run.
+    """Backfill / manual recovery drain for the figure→KB merge.
 
-    Drains clear-api's ``reportFiguresPendingKbMerge`` queue: for each pending
-    report, embed its figure transcriptions and upsert them ``figures_only=True``
-    (deletes only that report's figure rows, never its text). Idempotent — a
-    merged figure drops out of the queue, so re-running only advances. Doubles as
-    the one-shot backfill for figures captured before this asset existed."""
+    The LIVE merge is now inline on each ingest path (the gx context path and
+    manual upload both call :func:`merge_report_figures_to_kb` right after capture —
+    C-1661 retired the standalone weekly sync). This asset remains as the recovery
+    path: it drains clear-api's ``reportFiguresPendingKbMerge`` queue — any report
+    whose inline merge raised still has its crops in ``report_figures``, so a manual
+    run of this asset merges them. For each pending report, embed its figure
+    transcriptions and upsert them ``figures_only=True`` (deletes only that report's
+    figure rows, never its text). Idempotent — a merged figure drops out of the
+    queue, so re-running only advances. Also the one-shot backfill for figures
+    captured before the inline merge existed. Its schedule stays STOPPED; run on
+    demand."""
     embedder = make_embedding_provider()
 
     pending = clear_api.report_figures_pending_kb_merge(limit=_FIGURE_SYNC_MAX_REPORTS)
@@ -552,10 +580,12 @@ reliefweb_weekly_figure_kb_sync_job = dg.define_asset_job(
     tags=_FIGURE_SYNC_TAGS,
 )
 
-# Tuesday 12:00 UTC — six hours after the per-country KB run (06:00) so this
-# week's text is in the KB before the sync looks for unmerged figures. It is
-# idempotent and only ever ADDS figure rows to reports already in the KB, so the
-# exact offset isn't load-bearing: anything it misses this week it catches next.
+# Retained as the backfill / manual-recovery drain (the live merge is inline on
+# each ingest path since C-1661). Kept STOPPED by default — run on demand to drain
+# any report whose inline merge raised; it is idempotent and only ADDS figure rows
+# to reports already in the KB. The Tuesday 12:00 UTC cron is vestigial (the weekly
+# per-country text run it used to trail is itself retired) and fires only if an
+# operator ever enables the schedule.
 reliefweb_weekly_figure_kb_sync_schedule = dg.ScheduleDefinition(
     name="reliefweb_weekly_figure_kb_sync_schedule",
     job=reliefweb_weekly_figure_kb_sync_job,

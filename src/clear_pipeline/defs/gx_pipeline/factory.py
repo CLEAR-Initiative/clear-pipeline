@@ -557,9 +557,11 @@ def build_gx_source_assets(source: GXSource) -> list:
         summary = ingest_intake_records(records, embedder=make_embedding_provider(), log=context.log)
         context.log.info(
             "[%s context] router context ACTIVE — ingested %d/%d analysis row(s) into the "
-            "knowledgebase (chunks_inserted=%d skipped=%d failed=%d)",
+            "knowledgebase (chunks_inserted=%d skipped=%d failed=%d figures_merged=%d "
+            "countries_aggregated=%d)",
             src, summary["records_ingested"], n, summary["chunks_inserted"],
-            summary["skipped"], summary["failed"],
+            summary["skipped"], summary["failed"], summary["figures_merged"],
+            summary["countries_aggregated"],
         )
         return dg.MaterializeResult(
             metadata={
@@ -569,6 +571,10 @@ def build_gx_source_assets(source: GXSource) -> list:
                 "chunks_inserted": summary["chunks_inserted"],
                 "skipped": summary["skipped"],
                 "failed": summary["failed"],
+                "figures_captured": summary["figures_captured"],
+                "figures_merged": summary["figures_merged"],
+                "datapoints_extracted": summary["datapoints_extracted"],
+                "countries_aggregated": summary["countries_aggregated"],
                 "mode": "active",
             },
         )
