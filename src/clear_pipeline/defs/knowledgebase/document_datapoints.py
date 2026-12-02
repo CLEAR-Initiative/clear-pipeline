@@ -11,9 +11,12 @@ country-partitioned assets (which re-parse).
 
 **Aggregation is NOT here.** The four-tier rollup is an inherently periodic,
 country-level operation (window + first-run detection) that reads the
-``report_datapoints`` rows this writes — it stays the separate
-``kb_datapoint_aggregations`` asset, whose trigger is reconnected at the weekly
-retirement (slice 6). This module only does the per-report *extraction*.
+``report_datapoints`` rows this writes. This module only does the per-report
+*extraction*; the context path re-triggers the rollup once per batch country via
+the shared :func:`~clear_pipeline.defs.knowledgebase.datapoints_aggregate.refresh_country_datapoint_aggregation`
+(the same code the weekly ``kb_datapoint_aggregations`` asset runs) — which is why
+this returns the extraction summary (it carries ``reporting_period_end``, needed
+for that rollup's retrospective window).
 
 All I/O is injected (:class:`DatapointDeps`) so the orchestration — the kill
 switch, idempotency, per-report failure isolation — is unit-tested without an LLM
@@ -76,22 +79,28 @@ def build_datapoint_deps(log: "Logger") -> DatapointDeps:
 
 def extract_report_datapoints(
     rec: "IntakeRecord", *, report_id: str, deps: DatapointDeps, log: "Logger",
-) -> bool:
+) -> "dict | None":
     """Extract datapoints for ONE document report (reusing the weekly function)
-    over its carried ``doc_text``; return whether a row was written.
+    over its carried ``doc_text``; return the per-report extraction summary, or
+    ``None`` when nothing was written.
+
+    The returned summary is the weekly extractor's own dict — it carries
+    ``reporting_period_end``, which the context path's aggregation back-half needs
+    for retrospective window widening (the ``IntakeRecord`` does NOT carry it). A
+    truthy return still reads as "a row was written" for the caller's counter.
 
     ``report_id`` is the report-level KB key (the bare native id — same key the
     weekly ``report_datapoints`` rows use, so extraction is idempotent and the two
     paths' rows coincide). No ``doc_text`` (a routed signal, not a document) →
     nothing to extract. Idempotent (skips a report already extracted at this schema
-    version). Best-effort: any failure logs and returns False rather than breaking
+    version). Best-effort: any failure logs and returns ``None`` rather than breaking
     the KB/context write (``_NothingExtracted`` — all domains failed — included)."""
     if not rec.doc_text:
-        return False
+        return None
     if deps.already_extracted(report_id):
-        return False
+        return None
     try:
-        deps.extract(
+        return deps.extract(
             report_id=report_id,
             report_title=rec.title or f"{rec.source} {report_id}",
             source_url=rec.url or "",
@@ -104,7 +113,6 @@ def extract_report_datapoints(
             publisher_homepage=rec.publisher_homepage,
             log_context=log,
         )
-        return True
     except Exception as exc:  # noqa: BLE001 — datapoints never break the KB/context write
         log.warning("[datapoints] extraction failed for %s: %s", report_id, exc)
-        return False
+        return None
