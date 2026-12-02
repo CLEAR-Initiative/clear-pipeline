@@ -63,6 +63,7 @@ def _deps(*, upsert_sink, transcribe=None, fetch=None, enrich=None,
 
 
 def _capture(images, deps):
+    """Returns ``(written, rows)`` — the count and the ReportFigureInput rows."""
     return capture_report_figures(
         report_id="reliefweb:rw-1", report_title="A Report",
         source_url="https://x/rw-1", images=images, deps=deps, log=log,
@@ -72,12 +73,15 @@ def _capture(images, deps):
 # ── happy path + shape ───────────────────────────────────────────────────────
 def test_captures_each_figure_and_upserts_once():
     sink: list = []
-    n = _capture([_ref(2, "a"), _ref(5, "b")], _deps(upsert_sink=sink))
+    n, rows = _capture([_ref(2, "a"), _ref(5, "b")], _deps(upsert_sink=sink))
     assert n == 2
     assert len(sink) == 1  # one upsert for the report
     figs = sink[0]["figures"]
     assert [f["pageNumber"] for f in figs] == [2, 5]
     assert sink[0]["report_id"] == "reliefweb:rw-1"  # source-qualified, joins the chunks
+    # The returned rows are the ReportFigureInput rows that landed (for the inline
+    # KB merge the caller does next).
+    assert rows == figs
 
 
 def test_figure_input_shape_carries_bbox_and_transcription():
@@ -100,15 +104,15 @@ def test_dedupes_same_hash_across_segments():
     # The same figure attaches to two overlapping segments → two ImageRefs with
     # one content_hash; the store wants it once.
     sink: list = []
-    n = _capture([_ref(3, "dup"), _ref(3, "dup")], _deps(upsert_sink=sink))
-    assert n == 1 and len(sink[0]["figures"]) == 1
+    n, rows = _capture([_ref(3, "dup"), _ref(3, "dup")], _deps(upsert_sink=sink))
+    assert n == 1 and len(sink[0]["figures"]) == 1 and len(rows) == 1
 
 
 def test_respects_per_report_cap():
     sink: list = []
-    n = _capture([_ref(1, "a"), _ref(2, "b"), _ref(3, "c")],
-                 _deps(upsert_sink=sink, max_figures=2))
-    assert n == 2 and len(sink[0]["figures"]) == 2
+    n, rows = _capture([_ref(1, "a"), _ref(2, "b"), _ref(3, "c")],
+                       _deps(upsert_sink=sink, max_figures=2))
+    assert n == 2 and len(sink[0]["figures"]) == 2 and len(rows) == 2
 
 
 # ── never wipe on empty ──────────────────────────────────────────────────────
@@ -119,13 +123,14 @@ def test_all_fetches_fail_means_no_upsert():
         raise RuntimeError("s3 down")
 
     sink: list = []
-    n = _capture([_ref(1, "a"), _ref(2, "b")], _deps(upsert_sink=sink, fetch=_boom))
-    assert n == 0 and sink == []  # no upsert attempted
+    n, rows = _capture([_ref(1, "a"), _ref(2, "b")], _deps(upsert_sink=sink, fetch=_boom))
+    assert n == 0 and rows == [] and sink == []  # no upsert attempted
 
 
 def test_no_images_means_no_upsert():
     sink: list = []
-    assert _capture([], _deps(upsert_sink=sink)) == 0 and sink == []
+    n, rows = _capture([], _deps(upsert_sink=sink))
+    assert n == 0 and rows == [] and sink == []
 
 
 # ── best-effort isolation ────────────────────────────────────────────────────
@@ -133,8 +138,8 @@ def test_failed_transcription_still_stores_with_hint_kind():
     # Vision failed (None) → the crop is still stored; kind falls back to the hint
     # ('table' → table, else infographic), transcription is null.
     sink: list = []
-    n = _capture([_ref(4, "a", kind="table")],
-                 _deps(upsert_sink=sink, transcribe=lambda **_k: None))
+    n, _rows = _capture([_ref(4, "a", kind="table")],
+                        _deps(upsert_sink=sink, transcribe=lambda **_k: None))
     assert n == 1
     f = sink[0]["figures"][0]
     assert f["kind"] == "table" and f["transcription"] is None
@@ -145,7 +150,7 @@ def test_transcription_raising_is_isolated_not_fatal():
         raise RuntimeError("model blew up")
 
     sink: list = []
-    n = _capture([_ref(1, "a")], _deps(upsert_sink=sink, transcribe=_raise))
+    n, _rows = _capture([_ref(1, "a")], _deps(upsert_sink=sink, transcribe=_raise))
     assert n == 1 and sink[0]["figures"][0]["transcription"] is None
 
 
@@ -179,7 +184,8 @@ def test_upsert_failure_returns_zero_not_raise():
         resolve_source=deps.resolve_source, resolve_location=deps.resolve_location,
         upsert=_boom,
     )
-    assert _capture([_ref(1, "a")], deps) == 0
+    n, rows = _capture([_ref(1, "a")], deps)
+    assert n == 0 and rows == []
 
 
 # ── gate ─────────────────────────────────────────────────────────────────────

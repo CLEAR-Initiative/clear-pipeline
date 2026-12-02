@@ -9,11 +9,12 @@ without re-reading the PDF: the context branch is "the back half of
 ``kb_downstream_job``" (plan §4), reusing the function layer rather than the
 country-partitioned assets (which re-parse).
 
-**Aggregation is NOT here.** The four-tier rollup is an inherently periodic,
-country-level operation (window + first-run detection) that reads the
-``report_datapoints`` rows this writes — it stays the separate
-``kb_datapoint_aggregations`` asset, whose trigger is reconnected at the weekly
-retirement (slice 6). This module only does the per-report *extraction*.
+**Aggregation is NOT here** — only per-report extraction. The context path runs the
+four-tier rollup once per batch country via the shared
+:func:`~clear_pipeline.defs.knowledgebase.datapoints_aggregate.refresh_country_datapoint_aggregation`
+(same code as the weekly ``kb_datapoint_aggregations`` asset), which is why this
+returns the extraction summary — it carries ``reporting_period_end`` for that
+rollup's retrospective window.
 
 All I/O is injected (:class:`DatapointDeps`) so the orchestration — the kill
 switch, idempotency, per-report failure isolation — is unit-tested without an LLM
@@ -76,22 +77,30 @@ def build_datapoint_deps(log: "Logger") -> DatapointDeps:
 
 def extract_report_datapoints(
     rec: "IntakeRecord", *, report_id: str, deps: DatapointDeps, log: "Logger",
-) -> bool:
-    """Extract datapoints for ONE document report (reusing the weekly function)
-    over its carried ``doc_text``; return whether a row was written.
+) -> "dict | None":
+    """Extract datapoints for ONE document report over its carried ``doc_text``,
+    reusing the weekly extractor. Returns:
 
-    ``report_id`` is the report-level KB key (the bare native id — same key the
-    weekly ``report_datapoints`` rows use, so extraction is idempotent and the two
-    paths' rows coincide). No ``doc_text`` (a routed signal, not a document) →
-    nothing to extract. Idempotent (skips a report already extracted at this schema
-    version). Best-effort: any failure logs and returns False rather than breaking
-    the KB/context write (``_NothingExtracted`` — all domains failed — included)."""
+    - the extractor's summary dict on a fresh write (carries ``reporting_period_end``,
+      which the context path's aggregation needs — the ``IntakeRecord`` doesn't);
+    - ``{"reused": True}`` when already extracted at this schema version — non-``None``
+      so the context path still re-triggers that country's aggregation (see below);
+    - ``None`` when there's nothing to extract (no ``doc_text``, failure, all domains empty).
+
+    ``report_id`` is the bare native id — the same key the weekly ``report_datapoints``
+    rows use, so extraction is idempotent and the two paths' rows coincide. Best-effort:
+    any failure logs and returns ``None`` rather than breaking the KB/context write."""
     if not rec.doc_text:
-        return False
+        return None
     if deps.already_extracted(report_id):
-        return False
+        # Already extracted: skip the LLM, but return a marker (not None) so the
+        # context path still re-keys this country into the aggregation — the rollup
+        # recomputes from the stored rows, so a rerun after a failed refresh retries
+        # it. A bare None left totals stale once the weekly trigger retired (C-1661
+        # P1). No reporting_period_end, so reused reports don't widen the window.
+        return {"reused": True}
     try:
-        deps.extract(
+        return deps.extract(
             report_id=report_id,
             report_title=rec.title or f"{rec.source} {report_id}",
             source_url=rec.url or "",
@@ -104,7 +113,6 @@ def extract_report_datapoints(
             publisher_homepage=rec.publisher_homepage,
             log_context=log,
         )
-        return True
     except Exception as exc:  # noqa: BLE001 — datapoints never break the KB/context write
         log.warning("[datapoints] extraction failed for %s: %s", report_id, exc)
-        return False
+        return None
