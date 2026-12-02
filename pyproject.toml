@@ -84,10 +84,15 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/clear_pipeline"]
 
+# The partner-derived artifacts (taxonomy, its schema registry, the situation
+# questions) used to be force-included here, because the wheel would otherwise
+# ship without them and the deployed image would fail at startup rather than in
+# CI. They are no longer in the repository at all: `clear_pipeline.artifacts`
+# fetches them from the private S3 store at first use (clear #1806). Nothing to
+# include — but an environment whose bucket has no `artifacts/` prefix fails the
+# first analysis run, so upload before deploying.
 [tool.hatch.build.targets.wheel.force-include]
 "pyproject.toml" = "pyproject.toml"
-"src/clear_pipeline/defs/situation/data/analysis_questions_first_level.json" = "clear_pipeline/defs/situation/data/analysis_questions_first_level.json"
-"src/clear_pipeline/defs/analysis/data/taxonomy.json" = "clear_pipeline/defs/analysis/data/taxonomy.json"
 
 [tool.dg]
 directory_type = "project"

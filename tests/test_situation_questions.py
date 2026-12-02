@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
+from clear_pipeline import artifacts
 from clear_pipeline.defs.situation.questions import (
     CONTEXT_DOMAIN_KEYS,
     SECTOR_KEYS,
     SECTOR_SCHEMA_KEYS,
-    _DEFAULT_DATA,
     format_question_block,
     get_analysis_questions,
     load_analysis_questions,
@@ -32,7 +32,10 @@ class TestLoadAnalysisQuestions:
     def test_mapped_context_and_sector_keys(self):
         assert question_for_schema_key("demographics") is not None
         assert question_for_schema_key("demographics").name == "Demographics"
-        assert "population" in question_for_schema_key("demographics").question.lower()
+        # Not asserting the question's WORDS: the real text is partner-derived
+        # and the fixture carries a placeholder (clear #1806). The mapping from
+        # schema key to row is what this test is for.
+        assert question_for_schema_key("demographics").pillar_type == "Context pillar"
 
         health = sector_question_for("health")
         assert health is not None
@@ -68,7 +71,11 @@ class TestLoadAnalysisQuestions:
         assert query.startswith("Sudan ")
         assert q.question in query
         assert rag_query_for_schema_key("Sudan", "health").startswith("Sudan ")
-        assert "facilities" in rag_query_for_schema_key("Sudan", "health").lower()
+        # The property is that the query carries the node's question, not which
+        # words that question uses — the real text is partner-derived and the
+        # fixture carries a placeholder (clear #1806).
+        health = question_for_schema_key("health")
+        assert health.question in rag_query_for_schema_key("Sudan", "health")
 
     def test_situation_questions_are_the_three_pillars(self):
         names = {q.name for q in situation_questions()}
@@ -93,13 +100,20 @@ class TestLoadAnalysisQuestions:
         with pytest.raises(ValueError, match="missing a 'questions' list"):
             load_analysis_questions(bad)
 
-    def test_shipped_file_declares_its_provenance(self):
-        # clear-home ADR-0002 (clear #1806): the question set is the
-        # repository's generated copy of a framework owned outside it. A
-        # regenerated file that drops the provenance block loses the only
-        # record of where the questions came from and how to refresh them.
-        doc = json.loads(_DEFAULT_DATA.read_text(encoding="utf-8"))
+    def test_the_artifact_declares_its_provenance(self):
+        # clear-home ADR-0002 (clear #1806): the question set is a generated
+        # copy of a framework owned outside this repository, and it now lives in
+        # the S3 artifact store rather than in the tree. A copy that drops the
+        # provenance block loses the only record of where the questions came
+        # from and how to refresh them.
+        #
+        # Here that is asserted against whatever the loader serves, which under
+        # test is the fixture. The REAL artifact is gated by
+        # scripts/upload_artifacts.py, which refuses to upload one whose
+        # provenance block is missing a field — the fixture can only carry the
+        # block's shape, not its real values.
+        doc = artifacts.load_json("analysis_questions_first_level.json")
         gen = doc["_generated"]
         assert gen["count"] == len(doc["questions"]) == 22
-        assert "owner" in gen and gen["owner"].strip()
-        assert "regenerate" in gen and gen["regenerate"].strip()
+        assert gen["owner"].strip()
+        assert gen["regenerate"].strip()
