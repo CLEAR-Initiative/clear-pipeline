@@ -30,15 +30,20 @@ def _deps(sink, *, already=False, boom=False):
         if boom:
             raise RuntimeError("all domains failed")
         sink.append(kw)
-        return {"ok": True}
+        # The weekly extractor's summary — carries ``reporting_period_end``, which the
+        # context path's aggregation back-half needs for its retrospective window.
+        return {"report_id": kw["report_id"], "reporting_period_end": "2026-10-31", "ok": True}
 
     return DatapointDeps(extract=extract, already_extracted=lambda _rid: already, llm=object())
 
 
 def test_extracts_for_a_document_report():
     sink: list = []
-    ok = extract_report_datapoints(_rec(), report_id="rw-1", deps=_deps(sink), log=log)
-    assert ok is True and len(sink) == 1
+    summary = extract_report_datapoints(_rec(), report_id="rw-1", deps=_deps(sink), log=log)
+    # Returns the extractor's summary (truthy = a row was written); carries the
+    # period end the aggregation back-half groups on.
+    assert summary is not None and len(sink) == 1
+    assert summary["reporting_period_end"] == "2026-10-31"
     kw = sink[0]
     assert kw["report_id"] == "rw-1"                 # bare key, matches weekly rows
     assert kw["doc_text"].startswith("[page 1]")     # the carried report text
@@ -48,19 +53,22 @@ def test_extracts_for_a_document_report():
 def test_skips_a_record_without_doc_text():
     # A routed signal (no document body) has nothing to extract.
     sink: list = []
-    ok = extract_report_datapoints(_rec(doc_text=None), report_id="x", deps=_deps(sink), log=log)
-    assert ok is False and sink == []
+    summary = extract_report_datapoints(_rec(doc_text=None), report_id="x", deps=_deps(sink), log=log)
+    assert summary is None and sink == []
 
 
-def test_skips_a_report_already_extracted():
+def test_reused_report_returns_marker_without_re_extracting():
+    # Already extracted: no LLM re-pay (sink empty), but the return is a non-None
+    # reused marker so the context path still re-keys this country into aggregation
+    # on a rerun (C-1661 P1).
     sink: list = []
-    ok = extract_report_datapoints(_rec(), report_id="rw-1", deps=_deps(sink, already=True), log=log)
-    assert ok is False and sink == []  # idempotent — no re-pay
+    summary = extract_report_datapoints(_rec(), report_id="rw-1", deps=_deps(sink, already=True), log=log)
+    assert summary == {"reused": True} and sink == []  # idempotent — no re-pay
 
 
 def test_extraction_failure_is_isolated():
-    ok = extract_report_datapoints(_rec(), report_id="rw-1", deps=_deps([], boom=True), log=log)
-    assert ok is False  # logged, not raised — never breaks the KB/context write
+    summary = extract_report_datapoints(_rec(), report_id="rw-1", deps=_deps([], boom=True), log=log)
+    assert summary is None  # logged, not raised — never breaks the KB/context write
 
 
 def test_storage_iso3_falls_back_when_no_country():
