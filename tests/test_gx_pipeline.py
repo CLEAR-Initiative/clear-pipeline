@@ -916,7 +916,7 @@ def test_gx_pipeline_rerun_does_not_repush_already_pushed_signal(tmp_path):
 
 def test_iceberg_events_stubbed():
     """Gold events (SCD2) persistence is paused pending the clear-api sync
-    decision — see iceberg_events.py's module docstring. Every function is
+    decision — see docs/adr/from-wiped-comments/gx_pipeline-iceberg_events.md. Every function is
     a no-op; nothing is ever created or read back."""
     from clear_pipeline.defs.gx_pipeline import iceberg_events
 
