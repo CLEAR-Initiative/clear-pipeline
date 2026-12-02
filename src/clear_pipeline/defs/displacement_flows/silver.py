@@ -6,7 +6,10 @@ from clear_pipeline.defs.displacement_flows.schemas import SCHEMA
 from clear_pipeline.defs.iceberg_catalog import catalog, ensure_table, overwrite
 
 # Each per-source asset and the table it writes.
-SOURCE_TABLES = {"iom_dtm_flash_alerts_displacement_flows_silver": "silver.iom_dtm_flash_alerts_displacement_flows"}
+SOURCE_TABLES = {
+    "iom_dtm_flash_alerts_displacement_flows_silver": "silver.iom_dtm_flash_alerts_displacement_flows",
+    "idmc_displacement_flows_silver": "silver.idmc_displacement_flows",
+}
 
 
 @dg.asset(group_name="displacement_flows", deps=list(SOURCE_TABLES))

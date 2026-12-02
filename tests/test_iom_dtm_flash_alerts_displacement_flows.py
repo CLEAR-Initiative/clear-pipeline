@@ -337,9 +337,11 @@ def test_displacement_flows_silver_holds_the_rows_of_every_source_table(tmp_path
         patch.object(settings, "iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
         patch.object(settings, "iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
     ):
+        idmc_rows = [{**iom_rows[0], "flow_id": "idmc:900001", "source_provider": "idmc"}]
+        overwrite(ensure_table("silver", "idmc_displacement_flows", SCHEMA), idmc_rows)
         assert dg.materialize([flows_silver.displacement_flows_silver]).success
         rows = catalog().load_table("silver.displacement_flows").scan().to_arrow().to_pylist()
-    assert rows == iom_rows
+    assert sorted(rows, key=str) == sorted(iom_rows + idmc_rows, key=str)
 
 
 def test_silver_marks_the_newest_flash_alert_of_each_series_latest():
