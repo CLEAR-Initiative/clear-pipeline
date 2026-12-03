@@ -359,11 +359,15 @@ def classify(
             change = Change(key=key, kind=kind, before=old_value, after=new_value)
             if normalise(old_value) != normalise(new_value):
                 diff.changed.append(change)
-            elif "\n" in old_value and "\n" not in new_value:
-                # Same words, but a list collapsed into one paragraph. Notion
-                # holds these definitions in a single run with no newlines, so
-                # the breaks were lost on the import into Notion — restoring
-                # them is an edit there, not something this sync can undo.
+            elif old_value.count("\n") > new_value.count("\n"):
+                # Same words, but structure lost: a list collapsed into a
+                # paragraph. Counted rather than tested with `in`, because a
+                # PARTLY flattened list still holds a newline — `a\nb\nc`
+                # becoming `a\nb c` would otherwise read as cosmetic and let
+                # the candidate through without --allow-line-break-loss.
+                # Notion holds these in a single run with no newlines, so the
+                # breaks were lost on the import there; restoring them is an
+                # edit in Notion, not something this sync can undo.
                 diff.line_breaks_lost.append(change)
             else:
                 diff.whitespace_only.append(change)

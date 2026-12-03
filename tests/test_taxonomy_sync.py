@@ -199,6 +199,38 @@ def test_a_list_flattened_into_a_paragraph_is_reported_as_a_line_break_loss():
     assert not diff.is_cosmetic
 
 
+def test_a_partly_flattened_list_is_a_line_break_loss_not_whitespace():
+    """The bug this guards: testing `"\\n" in old and "\\n" not in new` reads a
+    list that lost SOME of its breaks as cosmetic, and the sync then writes the
+    candidate without --allow-line-break-loss. Counted instead."""
+    before = doc_from(
+        [group_row("p1", level=1, name="Casualties", l1="Casualties",
+                   definition="It can be:\n- a driver\n- a factor\n- a trigger")], [])
+    after = _nodes(
+        [group_row("p1", level=1, name="Casualties", l1="Casualties",
+                   definition="It can be:\n- a driver - a factor - a trigger")], [])
+    diff = tsync.classify(before, after)
+    assert len(diff.line_breaks_lost) == 1
+    assert diff.whitespace_only == []
+    assert diff.changed == []
+    assert not diff.is_cosmetic
+
+
+def test_structure_ADDED_in_notion_is_not_reported_as_a_loss():
+    """The counting fix must not fire in reverse: breaks gained in Notion are
+    an improvement to the source of truth, not something to refuse."""
+    before = doc_from(
+        [group_row("p1", level=1, name="Casualties", l1="Casualties",
+                   definition="It can be: - a driver - a factor")], [])
+    after = _nodes(
+        [group_row("p1", level=1, name="Casualties", l1="Casualties",
+                   definition="It can be:\n- a driver\n- a factor")], [])
+    diff = tsync.classify(before, after)
+    assert diff.line_breaks_lost == []
+    assert len(diff.whitespace_only) == 1
+    assert diff.is_cosmetic
+
+
 def test_a_reworded_definition_is_a_content_change():
     before = doc_from(
         [group_row("p1", level=1, name="Casualties", l1="Casualties",

@@ -27,13 +27,29 @@ s3://$S3_BUCKET/artifacts/node_output_schemas.json             loaded
 s3://$S3_BUCKET/artifacts/analysis_questions_first_level.json  loaded
 s3://$S3_BUCKET/artifacts/indicators_complete.csv              reference
 s3://$S3_BUCKET/artifacts/indicators_constrained.csv           reference
+s3://$S3_BUCKET/artifacts/taxonomy_identity.json               sidecar
 ```
 
-Two categories, and the distinction matters. The **loaded** three are fetched by
-code, so they have fixtures and the loader validates them. The **reference** two
-— the indicator lists ADR-0009 cites — have never been read by any code; they
-are kept so that untracking them does not lose them. They are uploaded, never
-fetched, and so have no fixture and no loader path.
+Three categories, and the distinctions matter.
+
+The **loaded** three are fetched by code, so they have fixtures and the loader
+validates them.
+
+The **reference** two — the indicator lists ADR-0009 cites — have never been
+read by any code; they are kept so that untracking them does not lose them.
+They are uploaded, never fetched, and so have no fixture and no loader path.
+
+The **sidecar** is read by one script and no asset: `taxonomy_identity.json`
+maps a Notion page id to the node key that page last produced (clear #1855). A
+node's key is derived from its path, and those keys are persisted outside the
+artifact, so a label renamed in Notion silently re-keys the node and orphans its
+stored analysis. Page ids survive a rename and keys do not, which makes this
+file the only thing that can tell "renamed — migrate the old key" from "one node
+added, one removed". It therefore has to reach the store even though nothing
+loads it: `upload_artifacts.py` sends it when the export carries one, and
+refuses the whole upload when it describes a different taxonomy than the
+`taxonomy.json` beside it. It is not in `ARTIFACT_NAMES`, so it has no fixture
+and no loader path.
 
 The categorical axes in `defs/knowledgebase/datapoints_schemas.py` were
 transcribed from the constrained list. Those stay in code: they are short

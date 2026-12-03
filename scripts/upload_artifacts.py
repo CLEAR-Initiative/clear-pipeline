@@ -62,9 +62,11 @@ from dotenv import load_dotenv  # noqa: E402
 from clear_pipeline import artifacts  # noqa: E402
 from clear_pipeline.artifacts import (  # noqa: E402
     ARTIFACT_NAMES,
+    IDENTITY_SIDECAR,
     REFERENCE_NAMES,
     s3_key,
 )
+from clear_pipeline.defs.analysis.taxonomy import node_key  # noqa: E402
 
 # Same as the defs/ modules: the S3 credentials live in `.env` locally. It does
 # not override what is already set, so `S3_BUCKET=clear-prod-media ...` on the
@@ -77,6 +79,36 @@ PROVENANCE: dict[str, tuple[str, tuple[str, ...]]] = {
     "taxonomy.json": ("source", ("what", "owner", "regenerate")),
     "analysis_questions_first_level.json": ("_generated", ("what", "owner", "regenerate")),
 }
+
+
+def _check_identity_sidecar(doc: object, taxonomy: dict | None) -> list[str]:
+    """The sidecar must describe the taxonomy it is uploaded beside.
+
+    A sidecar from an earlier sync would quietly answer "renamed from" with a
+    key that no longer exists, so the check is equality of the key sets, not
+    merely that the file parses.
+    """
+    if not isinstance(doc, dict) or not doc:
+        return [f"{IDENTITY_SIDECAR}: expected a non-empty object of page id -> node key"]
+    bad = [k for k, v in doc.items() if not isinstance(v, str) or not v.strip()]
+    if bad:
+        return [f"{IDENTITY_SIDECAR}: {len(bad)} entr(ies) have no node key, e.g. {bad[0]!r}"]
+    if taxonomy is None:
+        return []
+    want = {
+        node_key((n.get("task"), n.get("l1"), n.get("l2"), n.get("l3")))
+        for n in taxonomy.get("nodes", ())
+    }
+    have = set(doc.values())
+    if have != want:
+        missing, extra = sorted(want - have)[:3], sorted(have - want)[:3]
+        return [
+            f"{IDENTITY_SIDECAR}: describes a different taxonomy than taxonomy.json "
+            f"({len(want)} nodes, {len(have)} mapped keys). "
+            f"Not mapped: {missing}. Unknown: {extra}. "
+            f"Re-run scripts/sync_taxonomy_from_notion.py --out to regenerate both."
+        ]
+    return []
 
 
 def _content_type(name: str) -> str:
@@ -187,23 +219,21 @@ def _check_not_fixtures(name: str, raw: bytes) -> list[str]:
     ]
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--from", dest="src", required=True, type=Path,
-                    help="directory holding the real artifact export")
-    ap.add_argument("--dry-run", action="store_true",
-                    help="validate and report, write nothing")
-    args = ap.parse_args()
+def collect_export(src: Path) -> tuple[dict[str, bytes], list[str]]:
+    """Every file to upload, and every reason not to.
 
-    bucket = os.environ.get("S3_BUCKET")
-    if not bucket:
-        print("S3_BUCKET is not set — refusing to guess an environment", file=sys.stderr)
-        return 2
-
+    Separate from `main` so the tests exercise what actually gets uploaded,
+    rather than a copy of the rule.
+    """
     payloads: dict[str, bytes] = {}
     problems: list[str] = []
-    for name in (*ARTIFACT_NAMES, *REFERENCE_NAMES):
-        path = args.src / name
+    docs: dict[str, object] = {}
+    # The sidecar is uploaded when the export carries one. Optional, because an
+    # export assembled by hand (the first upload of all, clear #1806) has no
+    # sidecar and should not be blocked; a sync run always writes one.
+    sidecar = [IDENTITY_SIDECAR] if (src / IDENTITY_SIDECAR).is_file() else []
+    for name in (*ARTIFACT_NAMES, *REFERENCE_NAMES, *sidecar):
+        path = src / name
         if not path.is_file():
             problems.append(f"{name}: not found at {path}")
             continue
@@ -220,14 +250,40 @@ def main() -> int:
         except json.JSONDecodeError as exc:
             problems.append(f"{name}: not valid JSON ({exc})")
             continue
+        docs[name] = doc
+        if name == IDENTITY_SIDECAR:
+            # No provenance block and no prose: it is a map of ids to slugs.
+            continue
         problems += _check_provenance(name, doc)
         problems += _check_not_fixtures(name, raw)
+
+    if IDENTITY_SIDECAR in docs:
+        taxonomy = docs.get("taxonomy.json")
+        problems += _check_identity_sidecar(
+            docs[IDENTITY_SIDECAR], taxonomy if isinstance(taxonomy, dict) else None
+        )
 
     # Only once every file is present and parses — the loaders would otherwise
     # fail on the missing one and bury the real problem.
     if not problems:
-        problems += _check_with_the_real_loaders(args.src)
+        problems += _check_with_the_real_loaders(src)
+    return payloads, problems
 
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--from", dest="src", required=True, type=Path,
+                    help="directory holding the real artifact export")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="validate and report, write nothing")
+    args = ap.parse_args()
+
+    bucket = os.environ.get("S3_BUCKET")
+    if not bucket:
+        print("S3_BUCKET is not set — refusing to guess an environment", file=sys.stderr)
+        return 2
+
+    payloads, problems = collect_export(args.src)
     if problems:
         print("refusing to upload:", file=sys.stderr)
         for p in problems:
@@ -235,8 +291,15 @@ def main() -> int:
         return 1
 
     print(f"bucket: {bucket}")
+    if IDENTITY_SIDECAR not in payloads:
+        print(
+            f"  note: no {IDENTITY_SIDECAR} in this export — until one is "
+            f"uploaded, a renamed node reads as one added and one removed "
+            f"(scripts/sync_taxonomy_from_notion.py --out writes it)"
+        )
     for name, raw in payloads.items():
-        kind = "reference" if name in REFERENCE_NAMES else "loaded"
+        kind = ("sidecar" if name == IDENTITY_SIDECAR
+                else "reference" if name in REFERENCE_NAMES else "loaded")
         print(f"  {'would upload' if args.dry_run else 'uploading'} "
               f"{name} ({len(raw):,} bytes, {kind}) -> s3://{bucket}/{s3_key(name)}")
     if args.dry_run:
