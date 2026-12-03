@@ -36,7 +36,7 @@ flowchart TD
 
 S3 prefixes are relative to the pipeline bucket. Iceberg tables live under `s3://<bucket>/gold-iceberg/<namespace>.db/<table>/`.
 
-Gold and push hold only the flows. Extraction metadata (`SILVER_ONLY_FIELDS` in `schemas.py`) stays in silver; join it back on `flow_id`.
+Gold holds the latest flows with the evidence behind each figure (`EXTRACTION_FIELDS` in `schemas.py`); push sends clear-api only the flows. The `is_latest` flags (`SELECTION_FIELDS`) stay in silver.
 
 ## What survives a rerun
 

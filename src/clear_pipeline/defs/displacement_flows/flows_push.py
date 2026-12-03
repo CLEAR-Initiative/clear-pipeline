@@ -8,7 +8,7 @@ from clear_pipeline.defs.iceberg_catalog import catalog, ensure_table, overwrite
 
 @dg.asset(group_name="displacement_flows", deps=["displacement_flow_locations_push"])
 def displacement_flows_push() -> dg.MaterializeResult:
-    """Gold without its place lists; the places are in push.displacement_flow_locations."""
+    """Gold without its place lists or extraction evidence; the places are in push.displacement_flow_locations."""
     flows = (
         catalog().load_table("gold.displacement_flows").to_polars()
         .select(f.name for f in FLOWS_PUSH_SCHEMA.fields)

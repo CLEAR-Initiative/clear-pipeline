@@ -11,7 +11,11 @@ from clear_pipeline.defs.iceberg_catalog import catalog, ensure_table, overwrite
 def displacement_flows_gold() -> dg.MaterializeResult:
     """Every source's flows, SCD Type 1: rebuilt in full, no history."""
     series = ["source_provider", "signal_series"]
-    latest = catalog().load_table("silver.displacement_flows").to_polars().filter(pl.col("is_latest")).collect()
-    kept = latest.select(f.name for f in GOLD_SCHEMA.fields)
+    kept = (
+        catalog().load_table("silver.displacement_flows").to_polars()
+        .filter(pl.col("is_latest"))
+        .select(f.name for f in GOLD_SCHEMA.fields)
+        .collect()
+    )
     overwrite(ensure_table("gold", "displacement_flows", GOLD_SCHEMA), kept.to_dicts())
-    return dg.MaterializeResult(metadata={"rows": kept.height, "series": latest.n_unique(subset=series)})
+    return dg.MaterializeResult(metadata={"rows": kept.height, "series": kept.n_unique(subset=series)})

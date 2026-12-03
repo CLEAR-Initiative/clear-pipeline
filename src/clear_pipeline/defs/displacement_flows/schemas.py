@@ -7,10 +7,11 @@ from pyiceberg.types import (
     BooleanType, DateType, DoubleType, ListType, LongType, NestedField, StringType, StructType, TimestamptzType,
 )
 
-# Extraction metadata: silver keeps it, gold holds only the flows.
-SILVER_ONLY_FIELDS = frozenset({
-    "uses_latest_extractor", "extractor_version", "is_latest", "signal_series", "relevant_text", "derivation",
-    "created_at", "updated_at",
+# Always true once gold has filtered on is_latest, so only silver keeps them.
+SELECTION_FIELDS = frozenset({"uses_latest_extractor", "is_latest"})
+# The evidence behind each figure: gold keeps it for analysts, push sends clear-api only the flows.
+EXTRACTION_FIELDS = frozenset({
+    "extractor_version", "signal_series", "relevant_text", "derivation", "created_at", "updated_at",
 })
 
 
@@ -77,8 +78,8 @@ SCHEMA = Schema(
     # The rows gold keeps; each source's silver sets it by that source's own rule.
     NestedField(51, "is_latest", BooleanType(), required=False),
 )
-GOLD_SCHEMA = Schema(*(f for f in SCHEMA.fields if f.name not in SILVER_ONLY_FIELDS))
-FLOWS_PUSH_SCHEMA = Schema(*(f for f in GOLD_SCHEMA.fields if f.name not in LocationList))
+GOLD_SCHEMA = Schema(*(f for f in SCHEMA.fields if f.name not in SELECTION_FIELDS))
+FLOWS_PUSH_SCHEMA = Schema(*(f for f in GOLD_SCHEMA.fields if f.name not in {*LocationList, *EXTRACTION_FIELDS}))
 FLOW_LOCATIONS_PUSH_SCHEMA = Schema(
     NestedField(1, "flow_id", StringType(), required=False),
     NestedField(2, "role", StringType(), required=False),
