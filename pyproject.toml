@@ -68,6 +68,7 @@ pythonpath = ["src"]
 # grows one set at a time: syntax errors, pyflakes (undefined names, unused
 # imports/variables) and bugbear (`B`, clear #1760). Add the next set in its own
 # PR, alongside the autofixes it needs. Do not add `# noqa` to make a set pass.
+# How: the add-ruff-rule-set skill (.claude/skills/add-ruff-rule-set/SKILL.md).
 #
 # ty runs in CI too, against ty-baseline.json (scripts/ty_baseline.py).
 [tool.ruff.lint]

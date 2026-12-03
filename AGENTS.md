@@ -28,6 +28,12 @@ Single-context: `CONTEXT.md` (domain terms) and `docs/adr/` (decisions). Before 
 
 Run logs for both environments are readable from the CLI with `scripts/dagster-logs` — the Dagster GraphQL event log, the same records the UI run page shows. Prefer it over asking a human to paste an excerpt: `scripts/dagster-logs runs -e prod -j translate_job -s FAILURE` to find a run, then `logs <run-id> -l WARNING` to read it. Needs one `~/.netrc` line per environment, and the password there is the plaintext, not the bcrypt hash in Vaultwarden. See `docs/agents/dagster-logs.md`.
 
+### Repo skills
+
+Skills that belong to this repo live as real directories in `.claude/skills/`, next to the symlinks of the installed ones:
+
+- `add-ruff-rule-set`: add one Ruff rule set to the lint in its own PR, with its fixes and no new `# noqa`. The open sets and their counts are in ticket 1857.
+
 ### Installed skills
 
 Configured via `/setup-matt-pocock-skills` on 2026-07-15. All are symlinked into `~/.claude/skills`, so they're available in every repo on this machine — not just this one.
