@@ -39,7 +39,7 @@ def parked_ids(r: redis.Redis, keys_by_id: dict[str, str], max_attempts: int) ->
         return set()
     ids = list(keys_by_id)
     values = r.mget([keys_by_id[i] for i in ids])
-    return {i for i, v in zip(ids, values) if v is not None and int(v) >= max_attempts}
+    return {i for i, v in zip(ids, values, strict=True) if v is not None and int(v) >= max_attempts}
 
 
 def record_failure(r: redis.Redis, key: str) -> int:

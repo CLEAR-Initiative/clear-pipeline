@@ -365,7 +365,7 @@ def _apply_llm_severity_at_drain(view: SignalView, created: dict) -> dict:
     # unsaved score would be lost there even though it stays in-memory for the
     # relevance classifier below. Retry rides out a transient clear-api blip.
     last_err: Exception | None = None
-    for attempt in range(_DRAIN_SEVERITY_WRITE_ATTEMPTS):
+    for _attempt in range(_DRAIN_SEVERITY_WRITE_ATTEMPTS):
         try:
             updated = update_signal_severity(created["id"], extracted.severity)
         except Exception as err:  # noqa: BLE001 — grouping can still proceed
