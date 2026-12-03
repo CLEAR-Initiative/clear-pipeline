@@ -65,11 +65,13 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 
 # Ruff runs in CI (.github/workflows/check.yml) at a pinned version. The rule set
-# is deliberately small — syntax errors + pyflakes (undefined names, unused
-# imports/variables) — so the check is green today. Widen it in its own PR,
-# alongside the autofixes it needs.
+# grows one set at a time: syntax errors, pyflakes (undefined names, unused
+# imports/variables) and bugbear (`B`, clear #1760). Add the next set in its own
+# PR, alongside the autofixes it needs. Do not add `# noqa` to make a set pass.
+#
+# ty runs in CI too, against ty-baseline.json (scripts/ty_baseline.py).
 [tool.ruff.lint]
-select = ["E9", "F"]
+select = ["E9", "F", "B"]
 
 [build-system]
 requires = ["hatchling"]
