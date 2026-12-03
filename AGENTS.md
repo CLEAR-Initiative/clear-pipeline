@@ -88,3 +88,5 @@ npx skills@latest add https://github.com/dagster-io/skills/tree/master/plugins/d
 
 - **`exponential tickets list --branch` / `--pr` are silently broken** in CLI 1.6.0 (verified 2026-07-15). Filters are ignored, so a nonexistent branch returns the whole product's tickets instead of none, with no error. Don't build automation on them. This affects `/setup-merge-hook`, whose GitHub Action promotes tickets by looking them up from the merged PR — if the Action calls the API directly rather than via the CLI it may be unaffected, but verify before trusting it.
 - `exponential --version` misreports `1.0.0` regardless of the installed version. Use `npm ls -g exponential-cli`.
+
+<!-- test for clear #1890; this PR will be closed -->
