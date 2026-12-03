@@ -197,7 +197,7 @@ def analyse_node(
     clean, per_bullet_ids, contributing = resolve_bullets(llm.findings, rag.hit_report_ids)
     bullets = [
         SourcedBullet(description=c, source_report_ids=ids)
-        for c, ids in zip(clean, per_bullet_ids)
+        for c, ids in zip(clean, per_bullet_ids, strict=True)
     ]
     source_ids = list(contributing.keys()) or rag.contributing_report_ids
 

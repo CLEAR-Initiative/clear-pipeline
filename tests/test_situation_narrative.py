@@ -175,7 +175,7 @@ class TestGenerateAISummary:
         assert all(c.kwargs["filters"] == {"countryLocationId": "sdn"} for c in themed)
         assert all(c.kwargs["mode"] == "TOPICAL" for c in themed)
         # Each themed search uses the CSV analysis question as the query.
-        for call, q in zip(themed, sit_qs):
+        for call, q in zip(themed, sit_qs, strict=True):
             assert call.kwargs["query"].startswith("Sudan ")
             assert q.question in call.kwargs["query"]
         call = llm.complete_structured.call_args.kwargs

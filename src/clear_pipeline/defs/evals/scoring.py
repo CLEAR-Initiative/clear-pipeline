@@ -62,7 +62,7 @@ def _get_embedder() -> Any:
 
 
 def _cosine(a: list[float], b: list[float]) -> float:
-    dot = sum(x * y for x, y in zip(a, b))
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
     na = math.sqrt(sum(x * x for x in a))
     nb = math.sqrt(sum(y * y for y in b))
     return (dot / (na * nb)) if (na and nb) else 0.0
@@ -89,7 +89,7 @@ def score_context(reference: dict, candidate: dict) -> dict[str, Any]:
             try:
                 ref_vecs = _embed_all(embedder, [reference[k] or "" for k in keys])
                 cand_vecs = _embed_all(embedder, [candidate[k] or "" for k in keys])
-                sims = [_cosine(r, c) for r, c in zip(ref_vecs, cand_vecs)]
+                sims = [_cosine(r, c) for r, c in zip(ref_vecs, cand_vecs, strict=True)]
                 method = "embedding_cosine"
             except Exception:  # noqa: BLE001 — fall back to lexical on any embed error
                 sims = None

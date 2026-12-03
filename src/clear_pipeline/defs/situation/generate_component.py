@@ -87,7 +87,7 @@ def sourced_bullets(
     clean, per_ids, contributing = resolve_bullets(raw_bullets, rag.hit_report_ids)
     bullets = [
         SourcedBullet(description=c, source_report_ids=ids)
-        for c, ids in zip(clean, per_ids)
+        for c, ids in zip(clean, per_ids, strict=True)
     ]
     return bullets, contributing
 
