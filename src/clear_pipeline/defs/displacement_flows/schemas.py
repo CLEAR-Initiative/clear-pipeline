@@ -71,10 +71,10 @@ SCHEMA = Schema(
     # The rows gold keeps; each source's silver sets it by that source's own rule.
     NestedField(51, "is_latest", BooleanType(), required=False),
 )
-# uses_latest_extractor and is_latest are always true once gold has filtered on them.
-FLOWS_PUSH_SCHEMA = Schema(
-    *(f for f in SCHEMA.fields if f.name not in {*LocationList, "uses_latest_extractor", "is_latest"}),
-)
+# uses_latest_extractor is the flash alerts' own flag, which their is_latest rule reads.
+GOLD_SCHEMA = Schema(*(f for f in SCHEMA.fields if f.name != "uses_latest_extractor"))
+# is_latest is always true once gold has filtered on it.
+FLOWS_PUSH_SCHEMA = Schema(*(f for f in GOLD_SCHEMA.fields if f.name not in {*LocationList, "is_latest"}))
 FLOW_LOCATIONS_PUSH_SCHEMA = Schema(
     NestedField(1, "flow_id", StringType(), required=False),
     NestedField(2, "role", StringType(), required=False),

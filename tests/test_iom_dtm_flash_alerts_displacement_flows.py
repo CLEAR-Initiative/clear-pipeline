@@ -23,7 +23,7 @@ from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts.extracted_flow_
     SavedExtractedFlowList,
 )
 from clear_pipeline.defs.gx_pipeline.signal_ids import signal_id
-from clear_pipeline.defs.displacement_flows.schemas import SCHEMA
+from clear_pipeline.defs.displacement_flows.schemas import GOLD_SCHEMA, SCHEMA
 from clear_pipeline.defs.iceberg_catalog import catalog, ensure_table, overwrite
 from clear_pipeline.signals.config import settings
 
@@ -378,6 +378,7 @@ def test_gold_keeps_the_latest_rows_of_every_source(tmp_path):
         result = dg.materialize([gold.displacement_flows_gold])
         rows = catalog().load_table("gold.displacement_flows").scan().to_arrow().to_pylist()
     assert sorted(r["flow_id"] for r in rows) == ["nd", "recommended"]
+    assert "uses_latest_extractor" not in rows[0]
     assert result.asset_materializations_for_node("displacement_flows_gold")[0].metadata["series"].value == 2
 
 
@@ -390,7 +391,7 @@ def test_push_splits_gold_into_flows_and_their_places(tmp_path):
         patch.object(settings, "iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
         patch.object(settings, "iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
     ):
-        overwrite(ensure_table("gold", "displacement_flows", SCHEMA), [
+        overwrite(ensure_table("gold", "displacement_flows", GOLD_SCHEMA), [
             row("a", ["El Fasher", "El Fasher", None], ["Tawila", "El Fasher"]),
             row("b", [], []),
         ])
