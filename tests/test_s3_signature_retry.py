@@ -9,6 +9,8 @@ retry with no other symptom.
 
 from __future__ import annotations
 
+import io
+
 import boto3
 import pytest
 from botocore.exceptions import ClientError
@@ -57,6 +59,46 @@ def s3_env(monkeypatch) -> None:
         monkeypatch.setenv(k, v)
 
 
+class FakeClient:
+    """Stands in for a boto3 client. Delegates the API call to ``delegate`` (a
+    `Recorder`), so assertions about attempt counts still read from one place
+    even though the retry now spreads them across rebuilt clients."""
+
+    def __init__(self, delegate, head: dict | None = None) -> None:
+        self.delegate = delegate
+        self.head = head
+        self.deleted: list[tuple] = []
+
+    def _make_api_call(self, operation_name, api_params=None, *a, **kw):
+        return self.delegate(operation_name, api_params)
+
+    def head_object(self, Bucket, Key):  # noqa: N803 — boto3's casing
+        if self.head is None:
+            raise _client_error("NoSuchKey", 404, "HeadObject")
+        return self.head
+
+    def delete_object(self, Bucket, Key):  # noqa: N803
+        self.deleted.append((Bucket, Key))
+        return {}
+
+
+def wrap(delegate, *, max_attempts: int = 3, head: dict | None = None):
+    """The wrapper under test, plus the list of clients it built.
+
+    The signature takes a builder because a retry must run on a NEW client —
+    the gateway fault is sticky per client (clear #1848).
+    """
+    clients: list[FakeClient] = []
+
+    def build() -> FakeClient:
+        client = FakeClient(delegate, head=head)
+        clients.append(client)
+        return client
+
+    wrapped = s3mod._with_signature_retry(build(), build, max_attempts, 0.0)
+    return wrapped, clients
+
+
 class Recorder:
     """A stand-in ``_make_api_call``: raises the queued errors, then succeeds."""
 
@@ -76,7 +118,7 @@ class Recorder:
 
 def test_a_transient_signature_failure_is_retried_and_then_succeeds() -> None:
     inner = Recorder(_client_error("SignatureDoesNotMatch", 403))
-    wrapped = s3mod._with_signature_retry(inner)
+    wrapped, _clients = wrap(inner, max_attempts=s3mod._MAX_ATTEMPTS)
 
     assert wrapped("PutObject", {"Bucket": "b", "Key": "k"}) == {"ETag": '"ok"'}
     assert len(inner.calls) == 2  # failed once, succeeded on the retry
@@ -99,7 +141,7 @@ def test_the_shapes_botocore_really_raises_are_retried(status, body, shape) -> N
     not the empty string, which the first version of this retry did not
     match."""
     inner = Recorder(_parsed_client_error(status, body))
-    wrapped = s3mod._with_signature_retry(inner)
+    wrapped, _clients = wrap(inner, max_attempts=s3mod._MAX_ATTEMPTS)
 
     assert wrapped("PutObject", {"Bucket": "b", "Key": "k"}) == {"ETag": '"ok"'}, shape
     assert len(inner.calls) == 2, shape
@@ -115,7 +157,7 @@ def test_the_shapes_botocore_really_raises_are_retried(status, body, shape) -> N
 )
 def test_the_parsed_shapes_that_must_not_be_retried(status, body, shape) -> None:
     inner = Recorder(*[_parsed_client_error(status, body)] * 10)
-    wrapped = s3mod._with_signature_retry(inner)
+    wrapped, _clients = wrap(inner, max_attempts=s3mod._MAX_ATTEMPTS)
 
     with pytest.raises(ClientError):
         wrapped("GetObject", {"Bucket": "b", "Key": "k"})
@@ -125,7 +167,7 @@ def test_the_parsed_shapes_that_must_not_be_retried(status, body, shape) -> None
 
 def test_it_gives_up_after_the_attempt_budget() -> None:
     inner = Recorder(*[_client_error("SignatureDoesNotMatch", 403)] * 10)
-    wrapped = s3mod._with_signature_retry(inner)
+    wrapped, _clients = wrap(inner, max_attempts=s3mod._MAX_ATTEMPTS)
 
     with pytest.raises(ClientError) as caught:
         wrapped("PutObject", {"Bucket": "b", "Key": "k"})
@@ -145,7 +187,7 @@ def test_a_real_error_raises_on_the_first_attempt(code: str, status: int) -> Non
     """A wrong secret fails identically every time — retrying only makes a hard
     failure slower."""
     inner = Recorder(*[_client_error(code, status)] * 10)
-    wrapped = s3mod._with_signature_retry(inner)
+    wrapped, _clients = wrap(inner, max_attempts=s3mod._MAX_ATTEMPTS)
 
     with pytest.raises(ClientError):
         wrapped("GetObject", {"Bucket": "b", "Key": "k"})
@@ -201,3 +243,105 @@ def test_boto3_still_exposes_the_interception_point() -> None:
     assert not s3mod.has_signature_retry(plain)
     # The parser the error-shape tests build their responses with.
     assert plain.meta.service_model.protocol == "rest-xml"
+
+
+# ── the body must survive a retry (clear #1848) ──────────────────────────────
+
+class BotocoreLike:
+    """Mimics the one behaviour that caused the corruption: botocore REPLACES
+    ``api_params["Body"]`` with a BytesIO and leaves it at EOF. Proven against
+    the real client — bytes in, BytesIO at EOF out."""
+
+    def __init__(self, fail_first: int = 1) -> None:
+        self.fail_first = fail_first
+        self.sent: list[bytes] = []
+
+    def __call__(self, operation_name, api_params=None):
+        body = (api_params or {}).get("Body")
+        raw = body.read() if hasattr(body, "read") else (body or b"")
+        self.sent.append(raw)
+        if api_params is not None and "Body" in api_params:
+            api_params["Body"] = io.BytesIO(raw)
+            api_params["Body"].read()  # leave it at EOF, as botocore does
+        if len(self.sent) <= self.fail_first:
+            raise _client_error("SignatureDoesNotMatch", 403)
+        return {"ETag": '"ok"'}
+
+
+def test_a_retried_put_sends_the_full_body_not_an_exhausted_stream():
+    """The regression. Before this fix the retry re-sent the BytesIO botocore
+    had left at EOF, so the object landed with 0 bytes — and the call returned
+    success, so the pipeline recorded the record as written (clear #1848)."""
+    delegate = BotocoreLike(fail_first=1)
+    wrapped, clients = wrap(delegate, max_attempts=3)
+
+    wrapped("PutObject", {"Bucket": "b", "Key": "k", "Body": b'{"n":1}'})
+
+    assert delegate.sent == [b'{"n":1}', b'{"n":1}'], "the retry sent a different body"
+    assert len(clients) == 2, "the retry must run on a newly built client"
+
+
+def test_a_seekable_stream_is_rewound_before_the_retry():
+    delegate = BotocoreLike(fail_first=1)
+    wrapped, _clients = wrap(delegate, max_attempts=3)
+
+    wrapped("PutObject", {"Bucket": "b", "Key": "k", "Body": io.BytesIO(b"abcd")})
+
+    assert delegate.sent == [b"abcd", b"abcd"]
+
+
+def test_a_non_seekable_body_is_not_retried():
+    """Replaying one is impossible, and pretending otherwise is the bug."""
+
+    class Unseekable:
+        def __init__(self) -> None:
+            self._data = b"xyz"
+
+        def read(self, *_a):
+            data, self._data = self._data, b""
+            return data
+
+        def seekable(self):
+            return False
+
+    delegate = BotocoreLike(fail_first=1)
+    wrapped, clients = wrap(delegate, max_attempts=3)
+
+    with pytest.raises(ClientError):
+        wrapped("PutObject", {"Bucket": "b", "Key": "k", "Body": Unseekable()})
+    assert len(delegate.sent) == 1, "must not re-send an unreplayable body"
+    assert len(clients) == 1
+
+
+# ── give-up cleanup, narrowly ────────────────────────────────────────────────
+
+def test_giving_up_discards_an_object_it_left_empty():
+    delegate = BotocoreLike(fail_first=99)
+    wrapped, clients = wrap(delegate, max_attempts=2, head={"ContentLength": 0})
+
+    with pytest.raises(ClientError):
+        wrapped("PutObject", {"Bucket": "b", "Key": "k", "Body": b'{"n":1}'})
+
+    assert clients[-1].deleted == [("b", "k")], "a 0-byte leftover must be removed"
+
+
+def test_giving_up_leaves_a_non_empty_object_alone():
+    """The dangerous case: a re-write of an existing good blob fails. Deleting
+    the key would destroy data that was fine before this call."""
+    delegate = BotocoreLike(fail_first=99)
+    wrapped, clients = wrap(delegate, max_attempts=2, head={"ContentLength": 4096})
+
+    with pytest.raises(ClientError):
+        wrapped("PutObject", {"Bucket": "b", "Key": "k", "Body": b'{"n":1}'})
+
+    assert clients[-1].deleted == [], "must not delete a non-empty object"
+
+
+def test_giving_up_on_a_read_deletes_nothing():
+    delegate = BotocoreLike(fail_first=99)
+    wrapped, clients = wrap(delegate, max_attempts=2, head={"ContentLength": 0})
+
+    with pytest.raises(ClientError):
+        wrapped("GetObject", {"Bucket": "b", "Key": "k"})
+
+    assert all(c.deleted == [] for c in clients)
