@@ -16,6 +16,7 @@ cd clear-pipeline
 uv sync                            # dependencies plus the dev group (dagster-dg-cli, pytest, ty)
 uv run --frozen pytest -q          # the test suite, as CI runs it
 uvx ruff@0.16.9 check src tests    # lint, at the version CI pins
+uv run --frozen python scripts/ty_baseline.py  # type check: fails on a ty diagnostic not in the baseline
 uv run dg check defs               # check that every Dagster definition loads
 uv run dg dev                      # the Dagster UI at http://localhost:3000
 ```
@@ -72,9 +73,12 @@ Run the same checks CI runs ([`.github/workflows/check.yml`](.github/workflows/c
 ```bash
 uv run --frozen pytest -q
 uvx ruff@0.16.9 check src tests
+uv run --frozen python scripts/ty_baseline.py
 ```
 
 Ruff is pinned to 0.16.9. Use that version so your result matches CI.
+
+ty is pinned to 0.0.79 in `scripts/ty_baseline.py`. CI fails on a ty diagnostic that is not in `ty-baseline.json`. Fix the new diagnostic; do not add `# type: ignore` or `# noqa`. After you fix baseline diagnostics, run `uv run --frozen python scripts/ty_baseline.py --update` to lower the baseline.
 
 ### Commit messages
 

@@ -51,6 +51,12 @@ jobs:
       - name: Lint (ruff, pinned)
         run: uvx ruff@0.16.9 check src tests
 
+      # Fails on a type diagnostic that is not in ty-baseline.json (clear #1760).
+      # The ty version is pinned in scripts/ty_baseline.py (TY_VERSION), as
+      # Ruff is pinned above.
+      - name: Type check (ty, pinned, against the baseline)
+        run: uv run --frozen python scripts/ty_baseline.py
+
       - name: Test
         run: uv run --frozen pytest -q
 
