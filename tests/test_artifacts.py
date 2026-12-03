@@ -14,6 +14,7 @@ repository. Two things need pinning:
 
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 from pathlib import Path
@@ -257,6 +258,22 @@ def test_every_declared_artifact_has_a_fixture():
         assert fixture_doc(name) is not None
 
 
+def _load_fixture_builder():
+    """The fixture builder, imported without running it.
+
+    Two tests read its allowlists and provenance block, so they assert against
+    the same constants the builder writes with rather than a copy that can
+    drift. `spec` and `spec.loader` are Optional in the stdlib's types, and a
+    None would surface as an unrelated AttributeError on the next line.
+    """
+    path = Path(__file__).resolve().parent.parent / "scripts" / "build_artifact_fixtures.py"
+    spec = importlib.util.spec_from_file_location("build_artifact_fixtures", path)
+    assert spec is not None and spec.loader is not None, f"cannot load {path}"
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    return builder
+
+
 def test_reference_files_are_uploaded_but_never_loaded():
     """The indicator lists ADR-0009 cites are kept in the store as reference and
     read by no code, so they get no fixture — and must not drift into the loaded
@@ -325,14 +342,7 @@ def test_a_fixture_row_carries_no_field_outside_the_allowlist():
     copy it into a repository slated to go public — and a test that only
     checked `definition` and `question` would still pass while it did.
     """
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location(
-        "build_artifact_fixtures",
-        Path(__file__).resolve().parent.parent / "scripts" / "build_artifact_fixtures.py",
-    )
-    builder = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(builder)
+    builder = _load_fixture_builder()
 
     allowed_nodes = {*builder.TAXONOMY_FIELDS, "definition", "question"}
     for node in fixture_doc("taxonomy.json")["nodes"]:
@@ -348,14 +358,7 @@ def test_a_fixture_row_carries_no_field_outside_the_allowlist():
 def test_the_fixture_provenance_block_is_exactly_the_fixture_constant():
     """Not just "contains the word fixture": the real block names the framework
     owner, and only an exact match rules that out."""
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location(
-        "build_artifact_fixtures",
-        Path(__file__).resolve().parent.parent / "scripts" / "build_artifact_fixtures.py",
-    )
-    builder = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(builder)
+    builder = _load_fixture_builder()
 
     assert fixture_doc("taxonomy.json")["source"] == dict(builder.FIXTURE_PROVENANCE)
     generated = fixture_doc("analysis_questions_first_level.json")["_generated"]

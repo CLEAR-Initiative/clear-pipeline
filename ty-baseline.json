@@ -163,7 +163,6 @@
   "tests/test_situation_helpers.py error[unresolved-attribute]": 18,
   "tests/test_situation_helpers.py error[unresolved-import]": 4,
   "tests/test_situation_narrative.py error[unresolved-import]": 1,
-  "tests/test_situation_questions.py error[unresolved-attribute]": 4,
   "tests/test_situation_rag_filter.py error[unresolved-attribute]": 2,
   "tests/test_situation_sectors.py error[invalid-argument-type]": 1,
   "tests/test_situation_sectors.py error[unresolved-import]": 1,
