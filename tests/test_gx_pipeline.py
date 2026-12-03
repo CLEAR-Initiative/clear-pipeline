@@ -814,18 +814,18 @@ def test_reconcile_leaves_ungrouped_rows_alone(tmp_path):
     assert harness.gold["solo"]["retracted"] is False
 
 
-def test_reconcile_fails_rather_than_overwrite_a_concurrent_gold_write(tmp_path):
-    """Second line of defence behind the pool: if another run commits to the
-    group between `_reconcile`'s read and its write, Iceberg rejects the stale
-    commit (validated against the snapshot the read used) instead of silently
-    reverting the other run. Holds only while the read and the write share one
-    table handle; reloading the table before `upsert_signals` breaks this."""
+def test_reconcile_retries_from_a_fresh_read_after_a_concurrent_gold_write(tmp_path):
+    """Iceberg rejects `_reconcile`'s commit when another run wrote the group after its read;
+    the retry reads gold again, so the other run's write survives and the retraction lands."""
     from clear_pipeline.defs.gx_pipeline import iceberg_signals
 
-    harness = _GroupHarness(tmp_path, batches=[
-        [_group_record("t1", "ev-1", "Triangulation", "2026-09-01T00:00:00Z")],
-        [_group_record("r1", "ev-1", "Recommended figure", "2026-09-02T00:00:00Z")],
-    ])
+    with patch(
+        "clear_pipeline.defs.gx_pipeline.factory.GX_RETRY_POLICY", dg.RetryPolicy(max_retries=2, delay=0)
+    ):
+        harness = _GroupHarness(tmp_path, batches=[
+            [_group_record("t1", "ev-1", "Triangulation", "2026-09-01T00:00:00Z")],
+            [_group_record("r1", "ev-1", "Recommended figure", "2026-09-02T00:00:00Z")],
+        ])
     harness.poll()
 
     real_read = iceberg_signals.signals_in_groups
@@ -854,12 +854,14 @@ def test_reconcile_fails_rather_than_overwrite_a_concurrent_gold_write(tmp_path)
         mock_classify.return_value.disaster_types = ["cv"]
         result = dg.materialize(harness.assets + harness.checks, raise_on_error=False)
 
-    failures = {e.step_key: e.event_specific_data.error.cause.cls_name
-                for e in result.all_events if e.is_step_failure}
-    assert failures == {"fakesrc_reconcile": "ValidationException"}, "the stale reconcile commit must be rejected"
+    retries = {e.step_key: e.event_specific_data.error.cause.cls_name
+               for e in result.all_events if e.event_type_value == "STEP_UP_FOR_RETRY"}
+    assert retries == {"fakesrc_reconcile": "ValidationException"}, "the stale reconcile commit must be rejected"
+    assert result.success
     gold = harness.gold
     assert gold["t1"]["eventId"] == "ev-concurrent", "the concurrent write survives"
-    assert gold["t1"]["retracted"] is False, "the stale run's retraction never landed"
+    assert gold["t1"]["retracted"] is True, "the retry's retraction lands"
+    assert gold["r1"]["retracted"] is False
 
 
 class DupSource(FakeSource):
