@@ -14,6 +14,14 @@
 /src/clear_pipeline/defs/analysis/data/                  @pranman @Prajjawalk
 /src/clear_pipeline/defs/knowledgebase/datapoints_schemas.py  @pranman @Prajjawalk
 
+# Prompts that live outside prompts.py
+/src/clear_pipeline/providers/translate.py               @pranman @Prajjawalk
+/src/clear_pipeline/providers/inso.py                    @pranman @Prajjawalk
+/src/clear_pipeline/defs/analysis/registry.py            @pranman @Prajjawalk
+/src/clear_pipeline/defs/analysis/judge.py               @pranman @Prajjawalk
+/src/clear_pipeline/defs/knowledgebase/datapoints_extract.py  @pranman @Prajjawalk
+/src/clear_pipeline/defs/displacement_flows/iom_dtm_flash_alerts_displacement_flows_silver/extracted_flow_store.py  @pranman @Prajjawalk
+
 # Pipeline core, part 2: signal and event processing
 /src/clear_pipeline/providers/signal*.py                 @pranman @Prajjawalk
 /src/clear_pipeline/providers/event*                     @pranman @Prajjawalk
