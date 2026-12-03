@@ -43,17 +43,6 @@ Simplifications, each with an upgrade path (details in the doc §5):
     clear-api-resolved location, which only exists post-push). The
     authoritative admin-2 is resolved in ``<source>_push`` instead.
   - No LLM rewrite of merged event title/description — bootstrap only.
-  - Single-flight per source: ``_reconcile``, ``_gold`` and ``_push`` share
-    the ``gx_<source>_gold`` pool, and ``deploy/dagster.yaml`` runs pools at
-    run granularity with a limit of 1, so a run containing any of them queues
-    while another holds the slot. Pools sit on the assets, not the job, so an
-    ad-hoc UI materialization of a subset is queued too (a job run tag would
-    miss it). Load-bearing because ``_reconcile`` read-modify-writes whole
-    groups: Iceberg rejects the stale writer's commit (it validates against
-    the snapshot its table handle read), so an overlap fails a run rather than
-    corrupting gold — but only while the read and the write share one handle,
-    and ``_push`` calls clear-api before its own commit. In-process execution
-    (``dg launch``) skips the run queue and is not guarded.
 """
 
 import uuid
@@ -89,15 +78,18 @@ _BRONZE_COLUMNS = ["externalId", "publishedAt", "s3Key"]
 _SILVER_COLUMNS = ["externalId", "signalId", "publishedAt", "title", "description", "severity", "envelope"]
 
 # Concurrency pool shared by every asset that writes a source's gold table
-# (see the module docstring and deploy/dagster.yaml's `concurrency.pools`).
+# (see deploy/dagster.yaml's `concurrency.pools`).
 # https://dagster.io/docs/guides/operate/managing-concurrency/concurrency-pools
 def gold_pool(source: str) -> str:
     return f"gx_{source}_gold"
 
-# Re-runs a step that failed on a transient fault, such as an S3 timeout while
-# Iceberg reads table metadata. Only on steps that are safe to re-run: bronze
-# re-polls the same window (its watermark holds until the step succeeds) and
-# gold's upsert is keyed on externalId. Not on push, which writes to clear-api.
+# Re-runs a step that failed on a transient fault while Iceberg reads table
+# metadata: an S3 timeout, or a 403 the S3 gateway sometimes sends for a valid
+# request. The S3 retry in providers/s3.py covers boto3 only, not the pyarrow
+# client Iceberg uses. Only on steps that are safe to re-run: bronze re-polls
+# the same window (its watermark holds until the step succeeds), reconcile's
+# and gold's upserts are keyed on externalId, and temporal and match only read.
+# Not on push, which writes to clear-api.
 GX_RETRY_POLICY = dg.RetryPolicy(max_retries=2, delay=30, backoff=dg.Backoff.EXPONENTIAL)
 
 # The only `resolve_group` verdict that retracts. Any other value keeps the
@@ -594,6 +586,7 @@ def build_gx_source_assets(source: GXSource) -> list:
     @dg.asset(
         name=f"{src}_reconcile",
         pool=gold_pool(src),
+        retry_policy=GX_RETRY_POLICY,
         group_name=group,
         ins={"silver_df": dg.AssetIn(key=f"{src}_route" if router_on else f"{src}_classify")},
         description=(
@@ -820,6 +813,7 @@ def build_gx_source_assets(source: GXSource) -> list:
     @dg.asset(
         name=f"{src}_temporal",
         group_name=group,
+        retry_policy=GX_RETRY_POLICY,
         ins={"geo_df": dg.AssetIn(key=f"{src}_geo")},
         description="Tag new-vs-merged against gold events still inside the active window (S3, not clear-api).",
     )
@@ -864,6 +858,7 @@ def build_gx_source_assets(source: GXSource) -> list:
     @dg.asset(
         name=f"{src}_match",
         group_name=group,
+        retry_policy=GX_RETRY_POLICY,
         ins={"temporal_df": dg.AssetIn(key=f"{src}_temporal")},
         description="Create-or-merge into a gold-shaped Event (in-memory) — no S3/clear-api write yet.",
     )
