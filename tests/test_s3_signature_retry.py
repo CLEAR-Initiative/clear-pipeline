@@ -10,6 +10,7 @@ retry with no other symptom.
 from __future__ import annotations
 
 import io
+import logging
 
 import boto3
 import pytest
@@ -315,29 +316,35 @@ def test_a_non_seekable_body_is_not_retried():
 
 # ── give-up cleanup, narrowly ────────────────────────────────────────────────
 
-def test_giving_up_discards_an_object_it_left_empty():
+@pytest.mark.parametrize("head", [{"ContentLength": 0}, {"ContentLength": 4096}, None])
+def test_giving_up_never_deletes_anything(head, caplog):
+    """A HEAD cannot tell "my failed write left 0 bytes" from "a 0-byte object
+    was already here", and an empty ReliefWeb week writes an empty
+    `<week>.staged.jsonl` marker that `_is_first_ingest` keys off — deleting it
+    re-runs the 90-day backfill. So a failed write reports and leaves the data
+    alone (clear #1848). With the body restored, PutObject is atomic anyway:
+    the key keeps its previous content or never appears."""
     delegate = BotocoreLike(fail_first=99)
-    wrapped, clients = wrap(delegate, max_attempts=2, head={"ContentLength": 0})
+    wrapped, clients = wrap(delegate, max_attempts=2, head=head)
 
     with pytest.raises(ClientError):
         wrapped("PutObject", {"Bucket": "b", "Key": "k", "Body": b'{"n":1}'})
 
-    assert clients[-1].deleted == [("b", "k")], "a 0-byte leftover must be removed"
+    assert all(c.deleted == [] for c in clients), "cleanup must never delete"
 
 
-def test_giving_up_leaves_a_non_empty_object_alone():
-    """The dangerous case: a re-write of an existing good blob fails. Deleting
-    the key would destroy data that was fine before this call."""
+def test_an_empty_object_after_a_failed_write_is_reported(caplog):
     delegate = BotocoreLike(fail_first=99)
-    wrapped, clients = wrap(delegate, max_attempts=2, head={"ContentLength": 4096})
+    wrapped, _clients = wrap(delegate, max_attempts=2, head={"ContentLength": 0})
 
-    with pytest.raises(ClientError):
-        wrapped("PutObject", {"Bucket": "b", "Key": "k", "Body": b'{"n":1}'})
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(ClientError):
+            wrapped("PutObject", {"Bucket": "b", "Key": "k", "Body": b'{"n":1}'})
 
-    assert clients[-1].deleted == [], "must not delete a non-empty object"
+    assert any("holds 0 bytes" in r.getMessage() for r in caplog.records)
 
 
-def test_giving_up_on_a_read_deletes_nothing():
+def test_a_read_that_gives_up_checks_nothing():
     delegate = BotocoreLike(fail_first=99)
     wrapped, clients = wrap(delegate, max_attempts=2, head={"ContentLength": 0})
 

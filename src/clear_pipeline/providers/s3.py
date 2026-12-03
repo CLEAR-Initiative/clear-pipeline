@@ -100,13 +100,24 @@ def _body_restorer(api_params: Any):
     return None
 
 
-def _discard_empty_object(client, api_params: dict, operation_name: str) -> None:
-    """Delete an object this call left empty when it meant to write bytes.
+def _report_empty_object(client, api_params: dict, operation_name: str) -> None:
+    """Warn — never delete — if a failed write left an empty object behind.
 
-    Narrow on purpose. Deleting the key unconditionally would destroy a
-    previously good blob whenever a re-write fails, and some writers do store
-    legitimately empty objects — so the condition is exactly "we intended bytes
-    and nothing is there", nothing broader.
+    An earlier version of this deleted it, which was wrong twice over. A HEAD
+    cannot tell "my failed write left 0 bytes" from "a 0-byte object was
+    already here", and some writers store legitimately empty objects: an empty
+    ReliefWeb week writes an empty ``<week>.staged.jsonl`` marker, and
+    ``_is_first_ingest`` keys off *any* object under the country's prefix — so
+    deleting that marker re-runs the 90-day backfill. A successful write
+    landing between the HEAD and the delete would go too.
+
+    Proving "this call created it and nothing has replaced it" would need a
+    HEAD before every write plus an atomic conditional delete, and would still
+    race. It is also unnecessary: with the body restored above, a failed
+    ``PutObject`` leaves the key at its previous content or absent, because the
+    operation is atomic. The 0-byte objects that prompted this came from
+    re-sending a consumed body, which no longer happens — so this only
+    reports, and leaves the data alone (clear #1848).
     """
     if operation_name != "PutObject":
         return
@@ -115,14 +126,14 @@ def _discard_empty_object(client, api_params: dict, operation_name: str) -> None
         return
     try:
         head = client.head_object(Bucket=bucket, Key=key)
-        if head.get("ContentLength") == 0:
-            client.delete_object(Bucket=bucket, Key=key)
-            logger.warning(
-                "[S3] discarded the 0-byte object left at s3://%s/%s by a failed write",
-                bucket, key,
-            )
-    except Exception:  # noqa: BLE001 — cleanup must not mask the write's error
-        logger.warning("[S3] could not check s3://%s/%s after a failed write", bucket, key)
+    except Exception:  # noqa: BLE001 — diagnosis must not mask the write's error
+        return
+    if head.get("ContentLength") == 0:
+        logger.warning(
+            "[S3] after a failed write, s3://%s/%s holds 0 bytes — left in place; "
+            "check whether it predates this write before deleting anything",
+            bucket, key,
+        )
 
 
 def _with_signature_retry(client, build, max_attempts: int, backoff_base: float):
@@ -163,7 +174,7 @@ def _with_signature_retry(client, build, max_attempts: int, backoff_base: float)
                     )
                     raise
                 if last:
-                    _discard_empty_object(current["client"], api_params, operation_name)
+                    _report_empty_object(current["client"], api_params, operation_name)
                     raise
                 wait = backoff_base * 2 ** (attempt - 1)
                 logger.warning(
