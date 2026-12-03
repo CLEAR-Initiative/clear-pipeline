@@ -91,6 +91,7 @@ PRs are squash-merged, so the PR title becomes the commit on `dev`. Give it the 
 ### Review and merge
 
 - Every PR into `dev` runs pytest and ruff (`Check`). `Check` also fails while the PR description's **Manual deploy steps** section is blank: write "None", or list each step the code needs but no code performs (for example a clear-api `data_sources` row) with its exact command, a `- [ ] dev` and a `- [ ] prod` checkbox, and a link to the ticket that tracks the prod step. You own each step until prod is ticked.
+- If a PR into `dev` is opened without the section (`gh pr create --body` skips the template), `pr-body.yml` adds an empty one and comments. Write exactly `None` when nothing is done by hand; a reason that names `dev`, `prod` or `staging` is read as a step.
 - [Greptile](https://www.greptile.com/) reviews PRs automatically. A workflow ([`bot-greptile-automerge.yml`](.github/workflows/bot-greptile-automerge.yml)) squash-merges the PR once Greptile has reviewed its latest commit with no unresolved P0/P1 findings and the required checks pass. P2 findings don't block.
 - Add the `no-automerge` label to keep a PR for a human.
 - PRs from forks, drafts and bot authors are never auto-merged. A maintainer merges them.
