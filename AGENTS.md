@@ -48,6 +48,33 @@ Two skills come from **upstream [`mattpocock/skills`](https://github.com/mattpoc
 
 `positonic/skills` is a fork of Matt Pocock's set with Exponential support added — upstream has none, and has since renamed `to-prd` to `to-spec`. Expect drift if you mix the two.
 
+### Tool skills (third-party)
+
+| Skill | Source | Commit | Licence | Use it for |
+|---|---|---|---|---|
+| `dagster-expert` | [`dagster-io/skills`](https://github.com/dagster-io/skills), path `plugins/dagster/skills/dagster-expert` | `a1d89d1` | Apache-2.0 | Dagster APIs and the local `dg` CLI: assets, schedules, sensors, declarative automation, asset selection, `dg check` / `list` / `scaffold` / `launch` / `dev` |
+
+**This repo wins.** When a third-party skill disagrees with this file, `CONTEXT.md`, an ADR in `docs/adr/` or a rule in `.claude/rules/`, follow the repo. Do not edit the files under `.agents/skills/`: that breaks the hash in `skills-lock.json`. Write the exception here instead.
+
+House rules for `dagster-expert`:
+
+- **Read the repo first.** The skill says to explore the project only "if strictly necessary". Ignore that: read `CONTEXT.md`, the matching ADRs and the matching `.claude/rules/` before a change, as above.
+- **We run Dagster OSS, not Dagster+.** Ignore `references/cli/api/`, `references/cli/plus/`, `references/deployment/`, the Dagster Plus MCP server and `dg api`. For run logs use `scripts/dagster-logs`.
+- **Every LLM call goes through `src/clear_pipeline/providers/llm.py`** (ADR 0003). Do not add `dagster-openai` or another LLM integration library, even though the skill says to always prefer one.
+- **Every write goes to clear-api over GraphQL.** No database resource, Sling or `dagster-postgres` write path from an asset.
+- **Keep the layout.** Connectors go in `providers/`, area code next to its asset in `defs/<area>/` (`.claude/rules/providers.md`). Do not convert existing assets or sensors to components.
+- **Ask before `uv add`.** Name each new dependency and its licence in the PR body.
+- **Never run `dg launch` or `dg dev` with prod settings** (`--env-file .env.prod` or a prod `.env`). That runs assets against prod clear-api and paid LLMs.
+- **Never print secrets** (`--show-value`, `dg plus config view`, API tokens).
+
+Install a tool skill by path, not by name: `npx skills@latest add dagster-io/skills@dagster-expert` installs a deprecation stub that has the same name. The command used here:
+
+```bash
+npx skills@latest add https://github.com/dagster-io/skills/tree/master/plugins/dagster/skills/dagster-expert -y -p
+```
+
+**Not installed:** `dignified-python`. Dagster Labs removed it from `dagster-io/skills` (CHANGELOG, "Removed"); it is no longer published.
+
 ### Known tooling issues
 
 - **`exponential tickets list --branch` / `--pr` are silently broken** in CLI 1.6.0 (verified 2026-07-15). Filters are ignored, so a nonexistent branch returns the whole product's tickets instead of none, with no error. Don't build automation on them. This affects `/setup-merge-hook`, whose GitHub Action promotes tickets by looking them up from the merged PR — if the Action calls the API directly rather than via the CLI it may be unaffected, but verify before trusting it.
