@@ -36,6 +36,8 @@ flowchart TD
 
 S3 prefixes are relative to the pipeline bucket. Iceberg tables live under `s3://<bucket>/gold-iceberg/<namespace>.db/<table>/`.
 
+Gold and push hold only the flows. Extraction metadata (`SILVER_ONLY_FIELDS` in `schemas.py`) stays in silver; join it back on `flow_id`.
+
 ## What survives a rerun
 
 - **Iceberg tables:** every asset rewrites its table in full, so a rerun refreshes all six. A column removed from a schema stays in the table, empty: `ensure_table` never drops a column.
