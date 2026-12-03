@@ -171,7 +171,7 @@ def fill_gap(
     llm = outcome.output
 
     clean, per_bullet_ids, _ = resolve_bullets(llm.value, hit_urls)
-    findings = [SourcedFinding(text=t, source_urls=ids) for t, ids in zip(clean, per_bullet_ids)]
+    findings = [SourcedFinding(text=t, source_urls=ids) for t, ids in zip(clean, per_bullet_ids, strict=True)]
 
     cited_urls = {u for ids in per_bullet_ids for u in ids}
     cited_cats = [c.category for (r, c) in classified if r.url in cited_urls]
