@@ -1,0 +1,120 @@
+{
+  "_generated": {
+    "what": "Fixture copy — structure only, prose removed.",
+    "owner": "see the real artifact in the S3 store",
+    "regenerate": "uv run python scripts/build_artifact_fixtures.py --from <export dir>",
+    "count": 22
+  },
+  "questions": [
+    {
+      "pillar_type": "Context pillar",
+      "name": "Demographics",
+      "question": "<fixture question for Demographics>"
+    },
+    {
+      "pillar_type": "Context pillar",
+      "name": "Political",
+      "question": "<fixture question for Political>"
+    },
+    {
+      "pillar_type": "Context pillar",
+      "name": "Economy",
+      "question": "<fixture question for Economy>"
+    },
+    {
+      "pillar_type": "Context pillar",
+      "name": "Socio culture",
+      "question": "<fixture question for Socio culture>"
+    },
+    {
+      "pillar_type": "Context pillar",
+      "name": "Security",
+      "question": "<fixture question for Security>"
+    },
+    {
+      "pillar_type": "Context pillar",
+      "name": "Legal and policy",
+      "question": "<fixture question for Legal and policy>"
+    },
+    {
+      "pillar_type": "Context pillar",
+      "name": "Infrastructure & technology",
+      "question": "<fixture question for Infrastructure & technology>"
+    },
+    {
+      "pillar_type": "Context pillar",
+      "name": "Environment",
+      "question": "<fixture question for Environment>"
+    },
+    {
+      "pillar_type": "Context pillar",
+      "name": "Humanitarian Coordination",
+      "question": "<fixture question for Humanitarian Coordination>"
+    },
+    {
+      "pillar_type": "Situation analysis pillar",
+      "name": "Displacement",
+      "question": "<fixture question for Displacement>"
+    },
+    {
+      "pillar_type": "Situation analysis pillar",
+      "name": "Shock-Event",
+      "question": "<fixture question for Shock-Event>"
+    },
+    {
+      "pillar_type": "Situation analysis pillar",
+      "name": "Humanitarian Access",
+      "question": "<fixture question for Humanitarian Access>"
+    },
+    {
+      "pillar_type": "Sector",
+      "name": "Agriculture",
+      "question": "<fixture question for Agriculture>"
+    },
+    {
+      "pillar_type": "Sector",
+      "name": "Education",
+      "question": "<fixture question for Education>"
+    },
+    {
+      "pillar_type": "Sector",
+      "name": "Food Security",
+      "question": "<fixture question for Food Security>"
+    },
+    {
+      "pillar_type": "Sector",
+      "name": "Health",
+      "question": "<fixture question for Health>"
+    },
+    {
+      "pillar_type": "Sector",
+      "name": "Livelihoods",
+      "question": "<fixture question for Livelihoods>"
+    },
+    {
+      "pillar_type": "Sector",
+      "name": "Logistics",
+      "question": "<fixture question for Logistics>"
+    },
+    {
+      "pillar_type": "Sector",
+      "name": "Nutrition",
+      "question": "<fixture question for Nutrition>"
+    },
+    {
+      "pillar_type": "Sector",
+      "name": "Protection",
+      "question": "<fixture question for Protection>"
+    },
+    {
+      "pillar_type": "Sector",
+      "name": "Shelter",
+      "question": "<fixture question for Shelter>"
+    },
+    {
+      "pillar_type": "Sector",
+      "name": "WASH",
+      "question": "<fixture question for WASH>"
+    }
+  ]
+}
