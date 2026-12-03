@@ -66,6 +66,20 @@ REFERENCE_NAMES: tuple[str, ...] = (
     "indicators_constrained.csv",
 )
 
+#: Notion page id -> the node key that page last produced. Written into the
+#: store by `scripts/sync_taxonomy_from_notion.py` and read back by that script
+#: alone, so it is NOT in `ARTIFACT_NAMES` and has no fixture.
+#:
+#: It still has to reach the store. A node's key is derived from its path, and
+#: those keys are persisted outside the artifact (clear-api's
+#: `taxonomyNodeKeys`, the per-node deep-dive rows, `data.taxonomy.<task>.<key>`
+#: in assembled output). Page ids survive a rename and node keys do not, so this
+#: file is the only thing that tells "this node was renamed — migrate the
+#: analysis stored under its old key" from "one node added, one removed". With
+#: it missing from the store, every rename reads as the latter and passes
+#: without `--allow-key-moves`.
+IDENTITY_SIDECAR = "taxonomy_identity.json"
+
 
 def s3_key(name: str) -> str:
     """The artifact's key inside ``S3_BUCKET``."""
