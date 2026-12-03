@@ -670,8 +670,31 @@ def test_bronze_and_gold_retry_a_transient_fault(tmp_path):
     assert h.pg.ops() == ["create"]
     assert h.source._watermark is not None
     retry = {a.op.name: a.op.retry_policy for a in h.assets}
-    assert retry["fakesrc_bronze"] and retry["fakesrc_gold"]
+    for step in ("bronze", "reconcile", "temporal", "match", "gold"):
+        assert retry[f"fakesrc_{step}"], step
     assert retry["fakesrc_push"] is None
+
+
+def test_reconcile_retries_a_403_on_the_gold_table(tmp_path):
+    """#1830: the S3 gateway refused one read of the gold table's metadata,
+    and the run stopped at reconcile."""
+    with patch(
+        "clear_pipeline.defs.gx_pipeline.factory.GX_RETRY_POLICY", dg.RetryPolicy(max_retries=2, delay=0)
+    ):
+        h = Harness(tmp_path, SinceSource([]))
+    real = iceberg_signals.signals_in_groups
+    calls = {"n": 0}
+
+    def flaky(table, group_keys):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("AWS Error ACCESS_DENIED during HeadObject operation: No response body.")
+        return real(table, group_keys)
+
+    with patch.object(iceberg_signals, "signals_in_groups", side_effect=flaky):
+        h.poll([_rec("a", event_id="e1")])
+    assert calls["n"] == 2, "reconcile ran twice"
+    assert h.pg.ops() == ["create"]
 
 
 def test_gold_retry_keeps_every_signal_row(tmp_path):
