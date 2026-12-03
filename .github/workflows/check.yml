@@ -60,6 +60,11 @@ jobs:
       - name: Test
         run: uv run --frozen pytest -q
 
+      # The CODEOWNERS matching shared by bot-greptile-automerge.yml and
+      # request-code-owner-reviews.yml (clear #1890).
+      - name: Workflow script tests
+        run: node --test .github/scripts/codeowners.test.mjs .github/scripts/request-code-owner-reviews.test.mjs
+
       # A step the code needs but no code performs must be written down with a
       # prod checkbox and a ticket, or the PR says "None" (clear #1524).
       #
