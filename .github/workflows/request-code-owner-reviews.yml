@@ -5,12 +5,14 @@ name: Bot / Request code owner reviews
 # no reviews. The merge gate in bot-greptile-automerge.yml needs an owner's approval on the
 # head commit; this workflow asks for it. It requests no one the gate would not wait for.
 #
-# - Opened, reopened, ready for review: requests the owners of every owned path in the PR.
-# - A push: requests the owners of the owned paths that push changed.
-# - Never requests the author (GitHub rejects it), an owner already requested, or the
-#   owners of a path that already has an owner's approval on the head commit.
+# - On open, reopen, ready for review and each push: requests the owners of every owned
+#   path in the PR whose rule has no owner's approval on the head commit. Each run works
+#   from the whole PR, so a run that a newer push replaces loses nothing. After a push an
+#   owner who approved an older commit is asked again: the gate needs the head approved.
+# - Never requests the author (GitHub rejects it) or an owner already requested.
 # - A path whose only owner is the author gets a PR comment instead. So does a request
-#   GitHub refuses. Neither fails the run: the merge gate still blocks the merge.
+#   GitHub refuses. Neither fails the run: the merge gate still blocks the merge. A run
+#   with nothing to report deletes that comment.
 #
 # The owners are matched by .github/scripts/codeowners.mjs, the same module the merge gate
 # uses. pull_request_target runs this file and the scripts from the base branch, never
@@ -61,24 +63,9 @@ jobs:
             const sha = pr.head.sha;
 
             const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: number, per_page: 100 });
-            const all = files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean));
+            const paths = files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean));
             if (files.length < pr.changed_files) {
               core.warning(`GitHub listed ${files.length} of ${pr.changed_files} changed files; owners of the rest are not requested.`);
-            }
-
-            // On a push, only the owned paths that push changed. The PR's own file list
-            // keeps a rebase onto a newer base from pulling in other people's paths.
-            let paths = all;
-            const { action, before, after } = context.payload;
-            if (action === 'synchronize' && before && after) {
-              try {
-                const { data: cmp } = await github.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead: `${before}...${after}` });
-                const pushed = new Set((cmp.files ?? []).flatMap(f => [f.filename, f.previous_filename].filter(Boolean)));
-                // The compare lists at most 300 files; past that, keep the whole PR.
-                if ((cmp.files ?? []).length < 300) paths = all.filter(p => pushed.has(p));
-              } catch (e) {
-                core.info(`Could not compare ${before}...${after} (${e.message}); using every file in the PR.`);
-              }
             }
 
             const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
@@ -91,7 +78,6 @@ jobs:
             ]);
 
             const plan = planReviewRequests({ rules, paths, author, requested, approvers });
-            const { authorOnly } = planReviewRequests({ rules, paths: all, author, requested, approvers });
 
             // One call per reviewer, so one refused request does not drop the others.
             const failed = [];
@@ -116,10 +102,13 @@ jobs:
             for (const f of failed) core.warning(`Could not request ${f}`);
             if (!plan.users.length && !plan.teams.length) core.info('No review to request.');
 
-            const body = commentBody({ author: pr.user.login, authorOnly, failed });
-            if (!body) return;
+            const body = commentBody({ author: pr.user.login, authorOnly: plan.authorOnly, failed });
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
             const mine = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.includes(MARKER));
+            if (!body) {
+              if (mine) await github.rest.issues.deleteComment({ owner, repo, comment_id: mine.id });
+              return;
+            }
             if (mine?.body === body) return;
             if (mine) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
             else await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
