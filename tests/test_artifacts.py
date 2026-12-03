@@ -14,6 +14,7 @@ repository. Two things need pinning:
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 
@@ -23,6 +24,19 @@ from botocore.exceptions import ClientError
 from clear_pipeline import artifacts
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "artifacts"
+
+
+def fixture_doc(name: str) -> dict:
+    """Read a committed fixture straight off disk.
+
+    NOT through `artifacts.load_json`: that follows `CLEAR_ARTIFACTS_DIR`, and
+    `conftest.py` deliberately preserves a developer's real export. Going
+    through the loader would make these checks read the real partner prose and
+    fail on a supported setup — while the committed fixtures, which are what
+    they exist to guard, were never looked at.
+    """
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
 
 
 @pytest.fixture(autouse=True)
@@ -98,54 +112,81 @@ def _use_s3(monkeypatch, fake: FakeS3, bucket: str = "test-bucket"):
     monkeypatch.delenv(artifacts.LOCAL_DIR_ENV, raising=False)
     monkeypatch.setenv("S3_BUCKET", bucket)
     # Accepts the retry-budget keywords: the artifact fetch asks for a wider
-    # budget than the per-record default (clear #1806).
+    # budget than the per-record default, and `providers.s3` rebuilds the client
+    # between attempts (clear #1806, #1848).
     monkeypatch.setattr("clear_pipeline.providers.s3.s3_client", lambda **_kw: fake)
 
 
-def test_a_signature_rejection_rebuilds_the_client(monkeypatch):
-    """The condition is sticky per client, so re-issuing on the same one does
-    not clear it. Measured on 2026-12-02: a client that failed kept failing
-    4/4 while one built moments later in the same window succeeded 4/4. So the
-    retry axis is the client, and each attempt must be a fresh build."""
+class ApiCallFakeS3:
+    """Shaped like a boto3 client: `get_object` goes through `_make_api_call`,
+    which is the method `providers.s3` wraps. A fake that implements only
+    `get_object` would bypass the retry entirely and prove nothing."""
+
+    def __init__(self, error: ClientError | None = None, body: bytes | None = None):
+        self._error, self._body, self.calls = error, body, []
+
+    def _make_api_call(self, operation_name, api_params=None, *args, **kwargs):
+        self.calls.append(operation_name)
+        if self._error is not None:
+            raise self._error
+        return {"Body": io.BytesIO(self._body or b"")}
+
+    def get_object(self, **kwargs):
+        return self._make_api_call("GetObject", kwargs)
+
+
+def test_the_loader_asks_for_the_wider_retry_budget(monkeypatch):
+    """One failure here fails a whole analysis run rather than one record, and
+    the fetch happens once per process — so the loader does not take the
+    per-record default. The rebuilding itself belongs to `providers.s3`
+    (clear #1848) and is covered by tests/test_s3_signature_retry.py."""
     monkeypatch.delenv(artifacts.LOCAL_DIR_ENV, raising=False)
     monkeypatch.setenv("S3_BUCKET", "test-bucket")
-    monkeypatch.setattr(artifacts, "_S3_REBUILD_BACKOFF_SECONDS", 0.0)
-
-    built: list[FakeS3] = []
+    seen: dict = {}
 
     def factory(**kw):
-        # Re-issuing is known not to help, so each build must not also sit
-        # through the client-level backoff first.
-        assert kw.get("max_attempts") == 1
-        fake = (FakeS3(error=_client_error("SignatureDoesNotMatch", 403))
-                if len(built) < 2 else FakeS3(body=b'{"ok": true}'))
-        built.append(fake)
-        return fake
+        seen.update(kw)
+        return FakeS3(body=b'{"ok": true}')
 
     monkeypatch.setattr("clear_pipeline.providers.s3.s3_client", factory)
 
     assert artifacts.load_json("taxonomy.json") == {"ok": True}
-    assert len(built) == 3, "each attempt must build a new client"
-    # Each failing client was tried exactly once, not retried in place.
-    assert [len(f.calls) for f in built] == [1, 1, 1]
+    assert seen == {
+        "max_attempts": artifacts._S3_CLIENT_ATTEMPTS,
+        "backoff_base": artifacts._S3_REBUILD_BACKOFF_SECONDS,
+    }
 
 
-def test_it_gives_up_after_the_rebuild_budget(monkeypatch):
+def test_a_transient_rejection_on_the_loader_s_path_recovers(monkeypatch):
+    """The seam, through the real wrapper: the loader no longer rebuilds the
+    client itself, so this proves its budget is wired to something that does.
+
+    The condition is sticky per client — measured interleaved on 2026-12-02, a
+    client that had just failed went 0/4 while one built moments later went
+    4/4 — so recovery requires a new client, not a re-issue."""
+    from clear_pipeline.providers import s3 as s3mod
+
     monkeypatch.delenv(artifacts.LOCAL_DIR_ENV, raising=False)
     monkeypatch.setenv("S3_BUCKET", "test-bucket")
-    monkeypatch.setattr(artifacts, "_S3_REBUILD_BACKOFF_SECONDS", 0.0)
-    monkeypatch.setattr(artifacts, "_S3_CLIENT_ATTEMPTS", 3)
-    builds = {"n": 0}
+
+    built: list[ApiCallFakeS3] = []
+
+    def build():
+        fake = (ApiCallFakeS3(error=_client_error("SignatureDoesNotMatch", 403))
+                if not built else ApiCallFakeS3(body=b'{"ok": true}'))
+        built.append(fake)
+        return fake
 
     def factory(**_kw):
-        builds["n"] += 1
-        return FakeS3(error=_client_error("SignatureDoesNotMatch", 403))
+        client = build()
+        client._make_api_call = s3mod._with_signature_retry(client, build, 8, 0.0)
+        return client
 
     monkeypatch.setattr("clear_pipeline.providers.s3.s3_client", factory)
 
-    with pytest.raises(ClientError):
-        artifacts.load_json("taxonomy.json")
-    assert builds["n"] == 3
+    assert artifacts.load_json("taxonomy.json") == {"ok": True}
+    assert len(built) == 2, "the retry must run on a newly built client"
+    assert [f.calls for f in built] == [["GetObject"], ["GetObject"]]
 
 
 def test_a_non_transient_error_is_not_retried_by_rebuilding(monkeypatch):
@@ -211,7 +252,9 @@ def test_every_declared_artifact_has_a_fixture():
     would only surface as a failing Dagster run."""
     for name in artifacts.ARTIFACT_NAMES:
         assert (FIXTURES / name).is_file(), f"no fixture for {name}"
-        assert artifacts.load_json(name) is not None
+        # Read directly: this is a claim about the committed fixture, and
+        # `load_json` would follow a developer's CLEAR_ARTIFACTS_DIR instead.
+        assert fixture_doc(name) is not None
 
 
 def test_reference_files_are_uploaded_but_never_loaded():
@@ -225,10 +268,25 @@ def test_reference_files_are_uploaded_but_never_loaded():
         assert not (FIXTURES / name).exists(), f"{name} is reference-only; no fixture"
 
 
-def test_the_taxonomy_fixture_keeps_the_structure():
-    doc = artifacts.load_json("taxonomy.json")
-    assert doc["counts"] == {"tasks": 3, "l1": 22, "l2": 97, "l3": 576}
-    assert len(doc["nodes"]) == 695
+def test_the_taxonomy_fixture_is_a_minimal_subset_not_the_whole_hierarchy():
+    """A measured subset: every L1, one L1's L2 children, one L2's L3 children —
+    41 of 695 nodes, the floor the suite still passes on.
+
+    The names are the partner's, and clear-home ADR-0002 allows only a minimal
+    copy in a repository slated to go public, so this asserts the fixture has
+    NOT grown back. The ceilings are deliberately just above the real numbers:
+    a regeneration that widens `L2_BRANCHES` or `L3_BRANCHES` in
+    `scripts/build_artifact_fixtures.py` has to come past this test, and the
+    person widening it has to say why.
+    """
+    doc = fixture_doc("taxonomy.json")
+    counts = doc["counts"]
+    assert len(doc["nodes"]) == counts["l1"] + counts["l2"] + counts["l3"]
+    assert counts["tasks"] == 3
+    assert counts["l1"] == 22, "every L1 is kept — the question set has one row per L1"
+    assert counts["l2"] < 20, f"{counts['l2']} L2 kept; the real taxonomy has 97"
+    assert counts["l3"] < 10, f"{counts['l3']} L3 kept; the real taxonomy has 576"
+    assert len(doc["nodes"]) < 60, f"fixture grew to {len(doc['nodes'])} nodes"
     keys = {n["name"] for n in doc["nodes"] if n["level"] == 1}
     assert {"Casualties", "Context", "Displacement"} <= keys
 
@@ -237,7 +295,7 @@ def test_the_fixtures_carry_no_partner_prose():
     """The point of the move. A regeneration that forgets to strip the prose
     puts the partner's definitions back in a repository slated to go public —
     this fails instead (scripts/build_artifact_fixtures.py)."""
-    doc = artifacts.load_json("taxonomy.json")
+    doc = fixture_doc("taxonomy.json")
     definitions = {n["definition"] for n in doc["nodes"]}
     assert definitions == {"<fixture definition>"}, "real definitions in the fixture"
 
@@ -246,7 +304,7 @@ def test_the_fixtures_carry_no_partner_prose():
         assert question.startswith("<fixture question"), f"real question on {node['name']}"
         assert ". " not in question, f"prose in the question for {node['name']}"
 
-    questions = artifacts.load_json("analysis_questions_first_level.json")["questions"]
+    questions = fixture_doc("analysis_questions_first_level.json")["questions"]
     for row in questions:
         assert row["question"].startswith("<fixture question"), row["name"]
 
@@ -256,6 +314,50 @@ def test_the_fixture_provenance_block_has_no_named_individual():
     S3 store and not in a repository about to become public."""
     for name, key in (("taxonomy.json", "source"),
                       ("analysis_questions_first_level.json", "_generated")):
-        block = artifacts.load_json(name)[key]
+        block = fixture_doc(name)[key]
         assert block["owner"].strip()
         assert "fixture" in json.dumps(block).lower()
+
+
+def test_a_fixture_row_carries_no_field_outside_the_allowlist():
+    """A denylist would let the next export through. If a future taxonomy adds
+    a rationale, notes or evaluation-question field, `strip_taxonomy` must not
+    copy it into a repository slated to go public — and a test that only
+    checked `definition` and `question` would still pass while it did.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "build_artifact_fixtures",
+        Path(__file__).resolve().parent.parent / "scripts" / "build_artifact_fixtures.py",
+    )
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+
+    allowed_nodes = {*builder.TAXONOMY_FIELDS, "definition", "question"}
+    for node in fixture_doc("taxonomy.json")["nodes"]:
+        extra = set(node) - allowed_nodes
+        assert not extra, f"{node.get('name')} carries unexpected field(s) {extra}"
+
+    allowed_rows = {*builder.QUESTION_FIELDS, "question"}
+    for row in fixture_doc("analysis_questions_first_level.json")["questions"]:
+        extra = set(row) - allowed_rows
+        assert not extra, f"{row.get('name')} carries unexpected field(s) {extra}"
+
+
+def test_the_fixture_provenance_block_is_exactly_the_fixture_constant():
+    """Not just "contains the word fixture": the real block names the framework
+    owner, and only an exact match rules that out."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "build_artifact_fixtures",
+        Path(__file__).resolve().parent.parent / "scripts" / "build_artifact_fixtures.py",
+    )
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+
+    assert fixture_doc("taxonomy.json")["source"] == dict(builder.FIXTURE_PROVENANCE)
+    generated = fixture_doc("analysis_questions_first_level.json")["_generated"]
+    assert {k: v for k, v in generated.items() if k != "count"} == \
+        dict(builder.FIXTURE_PROVENANCE)

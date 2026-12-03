@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 date: 2026-12-02
 ---
 
@@ -83,36 +83,110 @@ one object with one credential:
 | retry on a client that just failed | 0 / 4 ok, twice over |
 | retry on a newly built client | 4 / 4 ok, twice over |
 
-So `providers/s3.py`'s in-call retry (clear #1833) cannot clear this: it
-re-issues on the same client. That also explains why the 2026-12-02 ingest
-incidents only recovered when Dagster retried the whole **step** — a new
-process, hence a new client.
+So the first version of `providers/s3.py`'s in-call retry (clear #1833) could
+not clear this: it re-issued on the same client. That also explains why the
+2026-12-02 ingest incidents only recovered when Dagster retried the whole
+**step** — a new process, hence a new client.
 
-The artifact loader therefore retries by **rebuilding the client**, one attempt
-each, and does not sit through the client-level backoff first. Eight rebuilds
-make a failure vanishingly unlikely; measured 25/25 cold fetches, two of which
-needed a second or third build.
+That has since been fixed for every caller: `providers/s3.py` now rebuilds the
+client between attempts (clear #1848, PR #287), and restores the request body
+first — a retry that re-sent botocore's consumed `Body` wrote 0-byte objects and
+reported success. So the artifact loader no longer carries a rebuild loop of its
+own; it asks `s3_client` for a wider budget (eight attempts rather than the
+per-record three, because one failure here fails a whole analysis run) and lets
+the shared wrapper do the rebuilding. One mechanism, in one place.
 
-**The write paths still carry the ineffective retry.** Fixing
-`providers/s3.py` so its retry rebuilds the client is a separate change — it
-touches every S3 caller — and is tracked separately.
+## Tests read a minimal fixture, not the whole taxonomy
 
-## Tests read a structure-only fixture
+Eleven test files name real node keys and the loader validates the declared
+counts, so the suite needs *some* of the taxonomy's shape. It does not need
+much. The keep-set was found by rebuilding the fixture and running the whole
+suite, not by reading the tests — **41 of 695 nodes**:
 
-Ten test files name real node keys and the loader validates the declared counts
-(22 / 97 / 576), so the suite needs the taxonomy's shape. `tests/fixtures/artifacts/`
-holds every key, name and level with the **prose replaced** by placeholders, built
-by `scripts/build_artifact_fixtures.py` from a real export. `tests/conftest.py`
-points `CLEAR_ARTIFACTS_DIR` at it for the whole run.
+| keep-set | nodes | `taxonomy.json` | `node_output_schemas.json` | failing tests |
+|---|---|---|---|---|
+| the whole hierarchy (as first pushed) | 695 | 232,377 | 99,699 | 0 |
+| every L1 and L2, one L1 branch's L3 | 137 | 39,282 | 16,427 | 0 |
+| **every L1, Context's L2, one L2's L3** | **41** | **11,228** | **5,146** | **0** |
+| the same without the L3 | 35 | 9,341 | 4,384 | 3 |
+| only the 22 nodes a test names | 22 | 5,919 | 2,609 | 8 |
 
-So the repository keeps the taxonomy's *structure* and loses its *content*. That
-split is deliberate: the slugs are already semi-public (clear-api's public test
-carries `pillars_1d/casualties/injured`), while the definitions and analytical
-questions are the partner's. `tests/test_artifacts.py` asserts the fixtures carry
-no prose, because a careless regeneration is the one way that stops being true.
+Each level is kept for its own reason, and dropping any of them was measured:
+
+- **Every L1 (22).** `analysis_questions_first_level.json` has one row per L1,
+  and the tests name 18 of the 22 by name. Keeping only those 18 fails two
+  tests.
+- **One L1's L2 children in full (`Pillars 1D | Context`, 9).** Three tests
+  assert that this L1 has exactly nine domains, so that branch cannot be
+  thinned to the nodes tests name. Plus the three L2 nodes named elsewhere, and
+  one more to parent the L3 below.
+- **One L2's L3 children (`Casualties | Dead`, 6).** With no L3 at all, three
+  tests fail. Six is enough: the rest of that branch's 18, and the other 558,
+  change nothing.
+
+`tests/fixtures/artifacts/` holds that subset with the **prose replaced** by
+placeholders, built by `scripts/build_artifact_fixtures.py` from a real export;
+`node_output_schemas.json` is cut to the same nodes. `tests/conftest.py` points
+`CLEAR_ARTIFACTS_DIR` at the directory for the whole run.
+
+The remaining bytes are mostly JSON indentation: writing each node on one line
+takes `taxonomy.json` to 9,012 and the registry to 4,271, a further ~19%. Not
+done — it means hand-rolling the serialisation that `json.dumps` does now, and
+a generated fixture is reviewed as a diff when it is regenerated.
+
+So the repository keeps a *minimal* copy of the structure and none of the
+content. Both halves of that matter:
+
+- The **content** — definitions and analytical questions — is the partner's.
+  `tests/test_artifacts.py` asserts the fixtures carry no prose and that every
+  field is in an explicit allowlist, so an export that grows a new prose field
+  cannot leak it by default.
+- The **structure** is kept minimal because clear-home ADR-0002 permits only a
+  minimal generated copy. This branch first pushed all 695 node keys and names,
+  which is the whole hierarchy rather than a minimal copy.
+  `test_the_taxonomy_fixture_is_a_minimal_subset_not_the_whole_hierarchy` pins
+  the ceilings just above the real numbers, so widening `L2_BRANCHES` or
+  `L3_BRANCHES` has to come past a failing test and be explained.
+
+The cost is that **no unit test can assert the real taxonomy's shape.** That
+claim moved to `tests/test_artifacts_s3_live.py`
+(`test_the_store_holds_the_whole_taxonomy`), which checks 22 / 97 / 576 and 695
+registry entries against the bucket. That is where it belongs anyway: a store
+holding a truncated taxonomy would pass every unit test and then under-analyse
+every country, silently. The trade is deliberate — the unit suite stays
+hermetic, with no S3 credentials in CI, which also keeps it runnable on a pull
+request from a fork once this repository is public.
+
+### Even 41 names are the partner's, so this needs the owner's agreement
+
+clear-home ADR-0002 permits a minimal generated copy in a repository that is or
+will be public **only with the owner's OK**, and Zineb's for NRC material.
+
+**Selim Fekih, the framework owner, has agreed to this repository keeping a
+small portion of the taxonomy.** This ADR is written on that agreement, and the
+41-node subset above is what it covers.
+
+Two things are still outstanding, and they gate the **merge**, not the design:
+
+- Selim's agreement recorded in writing — on
+  [D-0323](https://www.exponential.im/w/clear/decisions/d/cmx4rrwg3001zl207b7dmtjbb)
+  or on clear #1806. Right now it is a verbal yes relayed to the engineer.
+- Zineb's OK for the NRC exposure. clear-home ADR-0002 is itself *accepted by
+  James, Project Lead sign-off pending*, so this is a sign-off on the parent
+  decision that this ADR cannot clear on its own.
+
+If either answer turns out to be no, the change needed before merge is
+contained: `L3_BRANCHES` and `scripts/build_artifact_fixtures.py` replace the
+L1/L2 **names** with synthetic slugs, keeping the counts and the handful of keys
+the tests name by hand. Nothing outside the fixture builder and the fixtures
+moves, and no test that asserts behaviour changes.
+
+So this ADR stays `proposed` until both are recorded. Accepting an ADR is a
+person's decision, not an agent's.
 
 The fixture provenance block carries neutral values. The real artifacts name the
-framework owner, which is fine in a private bucket and not in a public repository.
+framework owner, which is fine in a private bucket and not in a public
+repository.
 
 ## Consequences
 

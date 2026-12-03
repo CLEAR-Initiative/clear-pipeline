@@ -6,7 +6,10 @@ from clear_pipeline.defs.analysis.taxonomy import get_taxonomy
 
 
 def test_registry_has_one_entry_per_taxonomy_node():
-    assert len(sr.registry()) == len(get_taxonomy()) == 695
+    """One entry per node, whatever the size. `entry_for` falls back to
+    `Described` for a key the registry lacks, so a gap here is silent at run
+    time. The real taxonomy's 695 is asserted in test_artifacts_s3_live.py."""
+    assert len(sr.registry()) == len(get_taxonomy())
 
 
 def test_registry_keys_are_exactly_the_taxonomy_keys():
