@@ -21,9 +21,11 @@ FIXTURES = REPO / "tests" / "fixtures" / "artifacts"
 
 
 def _load_script():
-    spec = importlib.util.spec_from_file_location(
-        "upload_artifacts", REPO / "scripts" / "upload_artifacts.py"
-    )
+    path = REPO / "scripts" / "upload_artifacts.py"
+    spec = importlib.util.spec_from_file_location("upload_artifacts", path)
+    # Both are Optional in the stdlib's types; a None here would surface as an
+    # unrelated AttributeError on the next line.
+    assert spec is not None and spec.loader is not None, f"cannot load {path}"
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
