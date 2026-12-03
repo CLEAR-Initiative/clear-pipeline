@@ -30,8 +30,11 @@ repair = _load()
 
 @pytest.mark.parametrize("size", [0, 1, 1999, 2000, 2001, 4000, 14929])
 def test_chunking_is_lossless_at_and_around_the_run_limit(size):
-    text = "word " * (size // 5)
-    text = text[:size]
+    # Round UP before slicing, then assert the length: `size // 5` rounds down,
+    # so 1 built an empty string, 1999 built 1995 and 2001 built 2000 — none of
+    # the three boundaries this test names were actually exercised.
+    text = ("word " * ((size + 4) // 5))[:size]
+    assert len(text) == size
     runs = repair.chunk(text)
     assert "".join(runs) == text
     assert all(len(r) <= 2000 for r in runs)
@@ -60,3 +63,32 @@ def test_text_with_no_separators_still_splits_rather_than_overflowing():
 def test_a_definition_needing_more_runs_than_notion_allows_is_refused():
     with pytest.raises(SystemExit, match="over Notion's 100"):
         repair.chunk("a" * 300_000)
+
+
+# ── the guard that re-checks a page immediately before writing ──────────────
+# The candidate list is built from one pass over the database and the writes
+# then take minutes. Without this, an edit made in Notion during the run is
+# overwritten with the artifact's older wording and reported as repaired.
+
+
+def test_a_page_edited_while_the_run_is_in_flight_is_skipped_not_overwritten():
+    target = "It can be:\n- a driver\n- a factor"
+    edited_in_notion = "It can be: a driver, a factor, or something new entirely"
+    assert repair.decide(edited_in_notion, target) == "skip"
+
+
+def test_a_page_that_already_holds_the_target_is_left_alone():
+    target = "It can be:\n- a driver"
+    assert repair.decide(target, target) == "done"
+
+
+def test_the_flattened_page_this_script_exists_for_is_written():
+    target = "It can be:\n- a driver\n- a factor"
+    flattened = "It can be: - a driver - a factor"
+    assert repair.decide(flattened, target) == "write"
+
+
+def test_a_page_differing_only_in_double_spaces_is_still_written():
+    # Same words, different whitespace — the other half of what was lost on the
+    # import into Notion, and safe to normalise.
+    assert repair.decide("One thing.  Another.", "One thing. Another.") == "write"

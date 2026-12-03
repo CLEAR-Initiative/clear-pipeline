@@ -41,12 +41,14 @@ sys.path.insert(0, str(REPO / "src"))
 # variable already exported on the command line wins over .env.
 load_dotenv(REPO / ".env", override=False)
 
+from clear_pipeline import artifacts  # noqa: E402
 from clear_pipeline.defs.analysis import taxonomy_sync as tsync  # noqa: E402
 from clear_pipeline.providers import notion  # noqa: E402
 from clear_pipeline.providers.s3 import s3_client  # noqa: E402
 
 ARTIFACT_KEY = "artifacts/taxonomy.json"
-IDENTITY_KEY = "artifacts/taxonomy_identity.json"
+IDENTITY_NAME = artifacts.IDENTITY_SIDECAR
+IDENTITY_KEY = artifacts.s3_key(IDENTITY_NAME)
 
 #: Written into the artifact's provenance block. Notion is canonical now, so
 #: this replaces the "ask the framework owner" instruction — but it keeps the
@@ -72,6 +74,12 @@ SOURCE = {
         "moved to Notion (clear #1855)."
     ),
 }
+
+
+def _write_json(path: Path, doc: dict) -> None:
+    path.write_text(
+        json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def _read_s3_json(s3, bucket: str, key: str, *, required: bool) -> dict | None:
@@ -200,8 +208,26 @@ def main() -> int:
     diff = tsync.classify(current, nodes, identity)
     _print_diff(diff, verbose=args.verbose)
 
+    # Written before the early returns below, and whether or not the content
+    # changed. The sidecar is what tells a rename from an add-and-remove, and
+    # it can only be built from a run that agrees with the store — so a run
+    # that finds no changes is exactly when the baseline is cheapest to
+    # capture, and refusing to write it then leaves the NEXT rename
+    # undetectable. It is not the artifact, so it is safe to write alone.
+    wanted_identity = tsync.identity_map(nodes)
+    if args.out and identity != wanted_identity:
+        out_dir = Path(os.path.expanduser(args.out))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        _write_json(out_dir / IDENTITY_NAME, wanted_identity)
+        print(
+            f"wrote   : {out_dir / IDENTITY_NAME}\n"
+            f"          {'no sidecar in S3 yet' if identity is None else 'the stored sidecar is stale'}"
+            f" — upload it with the artifacts, or the next rename reads as one\n"
+            f"          node added and one removed"
+        )
+
     if diff.is_empty:
-        print("S3 already matches Notion; nothing to do.")
+        print("S3 already matches Notion; nothing else to do.")
         return 0
 
     if diff.has_key_moves and not args.allow_key_moves:
@@ -231,19 +257,17 @@ def main() -> int:
     out_dir = Path(os.path.expanduser(args.out))
     out_dir.mkdir(parents=True, exist_ok=True)
     artifact_path = out_dir / "taxonomy.json"
-    identity_path = out_dir / "taxonomy_identity.json"
-    artifact_path.write_text(
-        json.dumps(candidate, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    identity_path.write_text(
-        json.dumps(tsync.identity_map(nodes), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    print(f"wrote   : {artifact_path}\n          {identity_path}")
+    _write_json(artifact_path, candidate)
+    print(f"wrote   : {artifact_path}")
     print(
         "\nNext — regenerate the derived artifacts, then upload (nothing is "
         "uploaded by this script):\n"
-        f"  uv run python scripts/build_node_schemas.py --out {out_dir}\n"
+        # CLEAR_ARTIFACTS_DIR, not --out: build_node_schemas.py READS the
+        # taxonomy through `get_taxonomy()`, so --out alone would classify the
+        # candidate's nodes against whatever taxonomy the environment resolves
+        # — the old one in S3 — and a new or renamed node would get no schema
+        # entry. It also writes there, so one variable covers both.
+        f"  CLEAR_ARTIFACTS_DIR={out_dir} uv run python scripts/build_node_schemas.py\n"
         f"  S3_BUCKET={bucket} uv run python scripts/upload_artifacts.py --from {out_dir}"
     )
     return 0

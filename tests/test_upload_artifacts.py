@@ -197,3 +197,92 @@ def test_the_upload_stops_at_the_first_bad_object():
 def test_a_csv_is_not_uploaded_as_json():
     assert upload._content_type("x.csv") == "text/csv"
     assert upload._content_type("x.json") == "application/json"
+
+
+# ── the identity sidecar (clear #1855) ─────────────────────────────────────
+# It is not loaded by the pipeline, but it MUST reach the store: page ids
+# survive a rename and node keys do not, so without it in S3 every rename
+# reads as one node added and one removed, and passes without
+# --allow-key-moves while the analysis stored under the old key is orphaned.
+
+
+def _sidecar_for(export: Path) -> dict[str, str]:
+    """A sidecar that matches the export's taxonomy, as a sync run would write."""
+    taxonomy = json.loads((export / "taxonomy.json").read_text())
+    return {
+        f"{i:032x}": upload.node_key(
+            (n.get("task"), n.get("l1"), n.get("l2"), n.get("l3"))
+        )
+        for i, n in enumerate(taxonomy["nodes"])
+    }
+
+
+def test_the_sidecar_is_neither_loaded_nor_reference_material():
+    """Three disjoint sets. If the sidecar drifted into ARTIFACT_NAMES the
+    loader would try to parse it as an artifact and the fixture test would
+    demand a fixture for it; in REFERENCE_NAMES a test asserting `.csv` fails."""
+    assert upload.IDENTITY_SIDECAR not in upload.ARTIFACT_NAMES
+    assert upload.IDENTITY_SIDECAR not in upload.REFERENCE_NAMES
+    assert upload.IDENTITY_SIDECAR.endswith(".json")
+    assert not (FIXTURES / upload.IDENTITY_SIDECAR).exists()
+
+
+def test_a_sidecar_in_the_export_is_uploaded(export: Path):
+    """The finding this fixes: it was written locally and never sent, so the
+    store never held one and no rename was ever detectable."""
+    (export / upload.IDENTITY_SIDECAR).write_text(json.dumps(_sidecar_for(export)))
+    payloads, problems = upload.collect_export(export)
+    assert problems == []
+    assert upload.IDENTITY_SIDECAR in payloads
+
+
+def test_an_export_without_a_sidecar_still_uploads(export: Path):
+    """The first upload of all was assembled by hand and has no sidecar
+    (clear #1806). Requiring one would have blocked it."""
+    payloads, problems = upload.collect_export(export)
+    assert problems == []
+    assert upload.IDENTITY_SIDECAR not in payloads
+    assert set(payloads) == {*upload.ARTIFACT_NAMES, *upload.REFERENCE_NAMES}
+
+
+def test_a_stale_sidecar_in_the_export_blocks_the_whole_upload(export: Path):
+    """End to end, not just the checker: a stale sidecar must stop the upload
+    rather than ride along beside a taxonomy it no longer describes."""
+    stale = _sidecar_for(export)
+    stale[next(iter(stale))] = "pillars_1d/casualties/gone"
+    (export / upload.IDENTITY_SIDECAR).write_text(json.dumps(stale))
+    _, problems = upload.collect_export(export)
+    assert any("different taxonomy" in p for p in problems), problems
+
+
+def test_a_sidecar_describing_a_different_taxonomy_is_refused(export: Path):
+    """The failure that matters: a sidecar left over from an earlier sync
+    answers "renamed from" with keys that no longer exist."""
+    stale = _sidecar_for(export)
+    victim = next(iter(stale))
+    stale[victim] = "pillars_1d/casualties/a_node_that_no_longer_exists"
+    problems = upload._check_identity_sidecar(
+        stale, json.loads((export / "taxonomy.json").read_text())
+    )
+    assert len(problems) == 1
+    assert "different taxonomy" in problems[0]
+
+
+def test_a_matching_sidecar_passes(export: Path):
+    assert upload._check_identity_sidecar(
+        _sidecar_for(export), json.loads((export / "taxonomy.json").read_text())
+    ) == []
+
+
+def test_a_sidecar_with_an_empty_key_is_refused(export: Path):
+    bad = _sidecar_for(export)
+    bad[next(iter(bad))] = "  "
+    problems = upload._check_identity_sidecar(bad, None)
+    assert len(problems) == 1 and "no node key" in problems[0]
+
+
+def test_an_empty_or_non_object_sidecar_is_refused():
+    for doc in ({}, [], "", None):
+        problems = upload._check_identity_sidecar(doc, None)
+        assert len(problems) == 1, doc
+        assert "non-empty object" in problems[0]

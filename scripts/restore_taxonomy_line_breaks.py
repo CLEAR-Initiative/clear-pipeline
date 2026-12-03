@@ -16,6 +16,11 @@ Safety, in order:
   word** (equal after collapsing whitespace) and only the artifact has
   newlines. Anything genuinely reworded in Notion is left alone and reported,
   so a real edit is never overwritten by the older artifact text.
+- That check is repeated **immediately before each write**, against a fresh
+  read of that page. The candidate list comes from one pass over the database
+  and the writes then take minutes, so a page edited in Notion in between
+  would otherwise be overwritten and reported as repaired. Notion offers no
+  conditional write, so this narrows the window to a single request.
 - ``--dry-run`` (the default) writes nothing.
 - After each write it re-reads the page and checks the stored value equals the
   artifact's exactly, so a silent truncation cannot pass as success.
@@ -87,6 +92,19 @@ def chunk(text: str, limit: int = _RUN_LIMIT) -> list[str]:
             f"a definition needs {len(runs)} runs, over Notion's {_MAX_RUNS} limit"
         )
     return runs
+
+
+def decide(live: str, target: str) -> str:
+    """What to do with a page, given its text RIGHT NOW and the target text.
+
+    - ``"skip"``  the live text no longer says the same words as the target, so
+      someone edited it since the candidate list was built. Never overwrite.
+    - ``"done"``  it already equals the target (a re-run, or a partial run).
+    - ``"write"`` same words, different whitespace: the repair this exists for.
+    """
+    if tsync.normalise(live) != tsync.normalise(target):
+        return "skip"
+    return "done" if live == target else "write"
 
 
 def _client(token: str) -> httpx.Client:
@@ -235,9 +253,26 @@ def main() -> int:
         return 0
 
     print("\nwriting…")
-    failed = 0
+    failed = skipped = 0
     for i, (key, page_id, text) in enumerate(repairs, 1):
         with _client(token) as client:
+            # Re-read immediately before writing. The candidate list was built
+            # from one read of the whole database and the writes then take
+            # minutes; a page edited in Notion in between would otherwise be
+            # overwritten with the artifact's older wording and reported as a
+            # success. Notion has no conditional write, so this narrows the
+            # window to one request rather than closing it.
+            verdict = decide(read_definition(client, page_id), text)
+            if verdict == "skip":
+                skipped += 1
+                print(f"  [{i:2}/{len(repairs)}] SKIPPED {key}: edited in Notion "
+                      f"since this run started — left alone")
+                time.sleep(_PAUSE_SECONDS)
+                continue
+            if verdict == "done":
+                print(f"  [{i:2}/{len(repairs)}] ok      {key} (already repaired)")
+                time.sleep(_PAUSE_SECONDS)
+                continue
             write_definition(client, page_id, text)
             time.sleep(_PAUSE_SECONDS)
             stored = read_definition(client, page_id)
@@ -249,7 +284,8 @@ def main() -> int:
                   f"wrote {len(text)} chars, read back {len(stored)}")
         time.sleep(_PAUSE_SECONDS)
 
-    print(f"\n{len(repairs) - failed} repaired, {failed} mismatched.")
+    print(f"\n{len(repairs) - failed - skipped} repaired, {failed} mismatched, "
+          f"{skipped} skipped (edited while this ran).")
     if failed:
         print("Re-run to retry the mismatches; repairs are idempotent.")
         return 1
