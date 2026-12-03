@@ -66,6 +66,9 @@ House rules for `dagster-expert`:
 - **Ask before `uv add`.** Name each new dependency and its licence in the PR body.
 - **Never run `dg launch` or `dg dev` with prod settings** (`--env-file .env.prod` or a prod `.env`). That runs assets against prod clear-api and paid LLMs.
 - **Never print secrets** (`--show-value`, `dg plus config view`, API tokens).
+- **Broken pointers upstream.** Several references point to a "Quick Reference" in `SKILL.md` that does not exist. Use the Reference Index in `SKILL.md` instead. `components/creating-components.md` links to `../cli/list/components.md`; the file is `references/cli/list-components.md`.
+
+The upstream licence (Apache-2.0) is in `.agents/licenses/dagster-io-skills.LICENSE`. It is kept outside the skill directory so the hash in `skills-lock.json` stays correct.
 
 Install a tool skill by path, not by name: `npx skills@latest add dagster-io/skills@dagster-expert` installs a deprecation stub that has the same name. The command used here:
 
