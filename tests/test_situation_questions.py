@@ -30,12 +30,13 @@ class TestLoadAnalysisQuestions:
         assert all(r.name for r in rows)
 
     def test_mapped_context_and_sector_keys(self):
-        assert question_for_schema_key("demographics") is not None
-        assert question_for_schema_key("demographics").name == "Demographics"
+        demographics = question_for_schema_key("demographics")
+        assert demographics is not None
+        assert demographics.name == "Demographics"
         # Not asserting the question's WORDS: the real text is partner-derived
         # and the fixture carries a placeholder (clear #1806). The mapping from
         # schema key to row is what this test is for.
-        assert question_for_schema_key("demographics").pillar_type == "Context pillar"
+        assert demographics.pillar_type == "Context pillar"
 
         health = sector_question_for("health")
         assert health is not None
@@ -56,6 +57,7 @@ class TestLoadAnalysisQuestions:
 
     def test_format_question_block_uses_question_text(self):
         q = question_for_schema_key("demographics")
+        assert q is not None
         block = format_question_block(q, fallback_topic="Demographics")
         assert "QUESTION (Demographics)" in block
         assert q.question in block
@@ -67,6 +69,7 @@ class TestLoadAnalysisQuestions:
 
     def test_rag_query_uses_analysis_question(self):
         q = question_for_schema_key("displacement")
+        assert q is not None
         query = rag_query_for("Sudan", q)
         assert query.startswith("Sudan ")
         assert q.question in query
@@ -75,6 +78,7 @@ class TestLoadAnalysisQuestions:
         # words that question uses — the real text is partner-derived and the
         # fixture carries a placeholder (clear #1806).
         health = question_for_schema_key("health")
+        assert health is not None
         assert health.question in rag_query_for_schema_key("Sudan", "health")
 
     def test_situation_questions_are_the_three_pillars(self):
