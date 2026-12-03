@@ -6,9 +6,15 @@ status: proposed
 
 ## Context
 
-`docs/indicators_constrained.csv` is the agreed target list — 27 constrained
+The agreed target list is 27 constrained
 humanitarian indicators, each with an operational definition, unit, and a
-`disaggregation` column naming the axes it should be broken down by. Tallying it
+`disaggregation` column naming the axes it should be broken down by. It arrived
+as a partner CSV, which clear #1806 removed from this repository and its
+history. The list itself is kept — `artifacts/indicators_constrained.csv` in
+the private S3 store, alongside the fuller `artifacts/indicators_complete.csv`
+(ADR-0017). No code reads either; they are reference material, which is why
+they are uploaded and never fetched. The axes the list specified also survive
+as the closed enums in `defs/knowledgebase/datapoints_schemas.py`. Tallying it
 against the live extraction schema (`defs/knowledgebase/datapoints_schemas.py`,
 v4) plus `clear-api`'s aggregation (`FIELD_RULES`):
 

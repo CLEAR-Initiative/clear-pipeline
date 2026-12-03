@@ -192,7 +192,9 @@ AccessStatus = Literal["open", "constrained", "partial", "blocked", "unknown"]
 # `event_types`, which drops off-taxonomy): the cell lands in "other" with its
 # source_quote preserved. A persistently heavy "other" bucket is the signal to
 # promote a value into the enum in a later schema bump. Values are transcribed
-# from `docs/indicators_constrained.csv`.
+# from the constrained-indicator list described in ADR-0009 (the partner CSV it
+# was transcribed from was removed by clear #1806; the enums below are the
+# surviving record of those axes).
 DwellingType = Literal[
     "house", "apartment", "makeshift", "traditional", "mobile", "other",
 ]

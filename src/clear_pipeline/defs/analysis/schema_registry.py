@@ -1,26 +1,25 @@
 """Load the per-node output-schema registry (ADR-0015).
 
-Reads the committed ``data/node_output_schemas.json`` (produced by
-``scripts/build_node_schemas.py``) and resolves a ``node_key`` to its archetype,
+Reads the ``node_output_schemas.json`` artifact (produced by
+``scripts/build_node_schemas.py``, stored outside this repository — see
+:mod:`clear_pipeline.artifacts`) and resolves a ``node_key`` to its archetype,
 its Pydantic model, and — for the v5-contract nodes — its publish path. The agents
 call :func:`model_for` to get the structured output schema to fill for a node.
 
-Pure (reads the packaged JSON once, cached); no Dagster / LLM.
+Pure (fetches the artifact once, cached); no Dagster / LLM.
 """
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from functools import lru_cache
-from importlib.resources import files
 
 from pydantic import BaseModel
 
+from clear_pipeline import artifacts
 from clear_pipeline.defs.analysis.output_schemas import ARCHETYPES
 
-_PACKAGE = "clear_pipeline.defs.analysis"
-_DATA_FILE = "node_output_schemas.json"
+_ARTIFACT = "node_output_schemas.json"
 
 
 @dataclass(frozen=True)
@@ -40,8 +39,7 @@ class SchemaEntry:
 
 @lru_cache(maxsize=1)
 def _load() -> dict[str, SchemaEntry]:
-    raw = (files(_PACKAGE) / "data" / _DATA_FILE).read_text(encoding="utf-8")
-    doc = json.loads(raw)
+    doc = artifacts.load_json(_ARTIFACT)
     out: dict[str, SchemaEntry] = {}
     for key, e in doc["nodes"].items():
         arche = e["archetype"]

@@ -1,9 +1,9 @@
 """Humanitarian analysis taxonomy — Task → Level 1 → Level 2 → Level 3.
 
 Source of truth for the analysis module's *sections* and their per-node
-**analytical questions**. Loaded from the committed ``data/taxonomy.json``
-(derived from ``docs/202610-Humanitarian_Taxonomy_Level1-2-3.xlsx``): 3 Tasks,
-22 L1, 97 L2, 576 L3 — every node with a Definition and an Analytical Question.
+**analytical questions**. Loaded from the ``taxonomy.json`` artifact — a
+generated copy of the framework owner's taxonomy: 3 Tasks, 22 L1, 97 L2, 576
+L3, every node with a Definition and an Analytical Question.
 
 The analysis module fans out over the nodes **at the configured depth**
 (``L1`` by default — one analyst call per L1; ``L2``/``L3`` on request). The
@@ -11,30 +11,32 @@ node's Analytical Question is the analysis question the analyst must answer and
 the seed of its RAG query. This taxonomy is the superset/reorg that supersedes
 the legacy 22-row first-level analysis-questions CSV.
 
-Pure (no I/O beyond reading the packaged JSON once) so it is unit-testable
-without Dagster / a DB. Regenerate ``data/taxonomy.json`` from the xlsx if the
-taxonomy changes; the loader validates the declared counts on load.
+The artifact is NOT in this repository — see :mod:`clear_pipeline.artifacts`.
+It is fetched once from the private S3 artifact store (or from
+``CLEAR_ARTIFACTS_DIR``) and cached, so this module stays unit-testable without
+Dagster or a DB. If the taxonomy changes, regenerate it from the owner's current
+copy — **not** from a partner spreadsheet committed to a repository, which is
+what clear #1806 removed from this repository's history (clear-home ADR-0002).
+The artifact's ``source`` block records that provenance; the loader validates
+the declared counts on load.
 """
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
-from importlib.resources import files
 from typing import Literal
+
+from clear_pipeline import artifacts
 
 Depth = Literal["L1", "L2", "L3"]
 
 _DEPTH_TO_LEVEL: dict[Depth, int] = {"L1": 1, "L2": 2, "L3": 3}
 _LEVEL_TO_DEPTH: dict[int, Depth] = {1: "L1", 2: "L2", 3: "L3"}
 
-# The data file ships as a resource of the analysis package (``data/`` is a
-# plain subdirectory, not an importable package — so traverse from the package).
-_PACKAGE = "clear_pipeline.defs.analysis"
-_DATA_FILE = "taxonomy.json"
+_ARTIFACT = "taxonomy.json"
 
 
 def _slugify(value: str) -> str:
@@ -96,8 +98,7 @@ def _node_from_record(rec: dict) -> TaxonomyNode:
 
 @lru_cache(maxsize=1)
 def _load() -> tuple[TaxonomyNode, ...]:
-    raw = (files(_PACKAGE) / "data" / _DATA_FILE).read_text(encoding="utf-8")
-    doc = json.loads(raw)
+    doc = artifacts.load_json(_ARTIFACT)
     nodes = tuple(_node_from_record(r) for r in doc["nodes"])
 
     # Validate against the declared counts so a bad regeneration fails loudly
@@ -108,16 +109,16 @@ def _load() -> tuple[TaxonomyNode, ...]:
     for lvl, exp in expected.items():
         if exp is not None and by_level[lvl] != exp:
             raise ValueError(
-                f"taxonomy.json level-{lvl} count mismatch: declared {exp}, found {by_level[lvl]}"
+                f"{_ARTIFACT} level-{lvl} count mismatch: declared {exp}, found {by_level[lvl]}"
             )
     n_tasks = len({n.task for n in nodes})
     if counts.get("tasks") is not None and n_tasks != counts["tasks"]:
         raise ValueError(
-            f"taxonomy.json task count mismatch: declared {counts['tasks']}, found {n_tasks}"
+            f"{_ARTIFACT} task count mismatch: declared {counts['tasks']}, found {n_tasks}"
         )
     missing = [n.key for n in nodes if not n.question]
     if missing:
-        raise ValueError(f"taxonomy.json nodes missing an analytical question: {missing[:5]}")
+        raise ValueError(f"{_ARTIFACT} nodes missing an analytical question: {missing[:5]}")
     return nodes
 
 

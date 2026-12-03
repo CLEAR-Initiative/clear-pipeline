@@ -1,4 +1,26 @@
+import os
+from pathlib import Path
+
 import pytest
+
+from clear_pipeline import artifacts
+
+FIXTURE_ARTIFACTS = Path(__file__).resolve().parent / "fixtures" / "artifacts"
+
+
+def pytest_configure(config):
+    """Read artifacts from the committed fixtures, not S3.
+
+    The real taxonomy, its schema registry and the situation questions are
+    partner-derived and live in the private S3 store (clear #1806). The
+    fixtures carry the same structure — every node key, name and the declared
+    counts — with the prose replaced, which is what the tests actually assert.
+
+    Set process-wide rather than per-test because the loader caches per
+    artifact name: a source that changed mid-run would serve a stale copy.
+    `setdefault` so a developer can point at a real export instead.
+    """
+    os.environ.setdefault(artifacts.LOCAL_DIR_ENV, str(FIXTURE_ARTIFACTS))
 
 
 @pytest.fixture(autouse=True)
