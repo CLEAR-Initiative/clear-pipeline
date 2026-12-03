@@ -43,6 +43,18 @@ def _slugify(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", value.strip().lower()).strip("_")
 
 
+def node_key(path: Iterable[str | None]) -> str:
+    """The stable slug id for a node path (Task → … → the node's own label).
+
+    Public because the Notion sync must derive keys exactly as the loader does:
+    these keys are persisted outside this artifact (clear-api's
+    ``taxonomyNodeKeys``, the per-node deep-dive rows, and
+    ``data.taxonomy.<task>.<node_key>``), so two implementations drifting apart
+    would silently re-key stored analysis.
+    """
+    return "/".join(_slugify(p) for p in path if p)
+
+
 @dataclass(frozen=True)
 class TaxonomyNode:
     """One node in the taxonomy at a given level.
@@ -73,14 +85,14 @@ class TaxonomyNode:
     @property
     def key(self) -> str:
         """Stable slug id, used to content-address this node's artifacts."""
-        return "/".join(_slugify(p) for p in self.path)
+        return node_key(self.path)
 
     @property
     def parent_key(self) -> str | None:
         """Slug of the parent node (the node one level up); None for L1."""
         if self.level == 1:
             return None
-        return "/".join(_slugify(p) for p in self.path[:-1])
+        return node_key(self.path[:-1])
 
 
 def _node_from_record(rec: dict) -> TaxonomyNode:
