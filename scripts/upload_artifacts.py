@@ -24,20 +24,31 @@ rather than as a bad upload:
 
 - every artifact in :data:`clear_pipeline.artifacts.ARTIFACT_NAMES` is present
   and parses as JSON, and every file in
-  :data:`clear_pipeline.artifacts.REFERENCE_NAMES` is present — those are
-  reference material the pipeline never loads (the indicator lists cited by
-  ADR-0009), uploaded so that untracking them does not lose them;
-- the taxonomy's declared ``counts`` match the nodes it actually carries, and
-  every node has a definition and an analytical question — the same checks the
-  loader makes, run here so a bad regeneration is caught before it ships;
+  :data:`clear_pipeline.artifacts.REFERENCE_NAMES` is present and non-empty —
+  those are reference material the pipeline never loads, uploaded so that
+  untracking them does not lose them;
+- the export is then validated **by the real loaders** — ``taxonomy._load``,
+  ``schema_registry._load`` and ``load_analysis_questions`` run against it —
+  rather than by a copy of their checks here, which drifts from them. Every
+  taxonomy node must also have a registry entry: ``entry_for`` falls back to
+  ``Described`` for a missing key, so that gap is otherwise silent;
 - the taxonomy and the question set each carry a provenance block naming the
   owner and how to regenerate. The fixtures keep that block's shape, but only
-  the real artifact can carry the real values, so this is the gate for it.
+  the real artifact can carry the real values, so this is the gate for it;
+- no file carries a test-fixture placeholder, so the public structure-only
+  fixtures cannot be uploaded in place of the real export.
+
+After each write the object is read back and compared by sha256. A PutObject
+that reports success can still have stored the wrong bytes — a retried upload
+wrote 0 bytes and reported success as recently as clear #1848 — and these
+artifacts are read as a set, so a silent bad write means a new taxonomy beside
+an old registry.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -48,6 +59,7 @@ sys.path.insert(0, str(REPO / "src"))
 
 from dotenv import load_dotenv  # noqa: E402
 
+from clear_pipeline import artifacts  # noqa: E402
 from clear_pipeline.artifacts import (  # noqa: E402
     ARTIFACT_NAMES,
     REFERENCE_NAMES,
@@ -67,6 +79,10 @@ PROVENANCE: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 
 
+def _content_type(name: str) -> str:
+    return "text/csv" if name.endswith(".csv") else "application/json"
+
+
 def _check_provenance(name: str, doc: dict) -> list[str]:
     spec = PROVENANCE.get(name)
     if spec is None:
@@ -82,31 +98,93 @@ def _check_provenance(name: str, doc: dict) -> list[str]:
     ]
 
 
-def _check_taxonomy(doc: dict) -> list[str]:
+#: Placeholders the public test fixtures carry. The fixtures parse, declare the
+#: right counts and have non-empty provenance fields, so every structural check
+#: passes for them — only looking for these strings keeps a fixture directory
+#: from being uploaded as if it were the real export.
+FIXTURE_MARKERS: tuple[str, ...] = ("<fixture definition>", "<fixture question")
+
+
+def _check_with_the_real_loaders(src: Path) -> list[str]:
+    """Validate by loading, instead of re-implementing what the loaders check.
+
+    A hand-written copy of `taxonomy._load` drifts from it — this one already
+    had: it required a `definition` the loader does not. Worse, the registry got
+    no content check at all, so an unknown archetype or a node key missing from
+    it uploaded cleanly and then gave every affected node `Described` instead of
+    its intended schema, which the asset reports green.
+
+    So point the loaders at the export and run them. Whatever the pipeline would
+    reject at run time is rejected here instead.
+    """
     problems: list[str] = []
-    nodes = doc.get("nodes")
-    if not isinstance(nodes, list) or not nodes:
-        return ["taxonomy.json: no 'nodes' list"]
-    counts = doc.get("counts") or {}
-    by_level = {lvl: sum(1 for n in nodes if n.get("level") == lvl) for lvl in (1, 2, 3)}
-    for lvl, field in ((1, "l1"), (2, "l2"), (3, "l3")):
-        declared = counts.get(field)
-        if declared is not None and declared != by_level[lvl]:
-            problems.append(
-                f"taxonomy.json: counts.{field}={declared} but {by_level[lvl]} nodes at level {lvl}"
-            )
-    tasks = {n.get("task") for n in nodes}
-    if counts.get("tasks") is not None and len(tasks) != counts["tasks"]:
-        problems.append(
-            f"taxonomy.json: counts.tasks={counts['tasks']} but {len(tasks)} distinct tasks"
-        )
-    thin = [n.get("name") for n in nodes
-            if not str(n.get("question") or "").strip() or not str(n.get("definition") or "").strip()]
-    if thin:
-        problems.append(
-            f"taxonomy.json: {len(thin)} node(s) without a definition or question, e.g. {thin[:3]}"
-        )
+    from clear_pipeline.defs.analysis import schema_registry, taxonomy
+    from clear_pipeline.defs.situation import questions
+
+    # Each loader memoises its parse, and so does `artifacts.load_json`. Clear
+    # all of them, not just the artifact cache: anything already loaded in this
+    # process would otherwise be validated instead of the export on disk — the
+    # export would pass on the strength of a different file.
+    def _reset() -> None:
+        artifacts.clear_cache()
+        # Named directly, not probed with getattr: if one of these is renamed
+        # this must break loudly rather than quietly stop clearing a cache.
+        taxonomy._load.cache_clear()
+        schema_registry._load.cache_clear()
+        questions._cached_questions.cache_clear()
+
+    previous = os.environ.get(artifacts.LOCAL_DIR_ENV)
+    os.environ[artifacts.LOCAL_DIR_ENV] = str(src)
+    _reset()
+    try:
+
+        nodes: tuple = ()
+        try:
+            nodes = taxonomy._load()
+        except Exception as exc:  # noqa: BLE001 — report, don't abort the pass
+            problems.append(f"taxonomy.json: {exc}")
+
+        registry: dict = {}
+        try:
+            registry = schema_registry._load()
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"node_output_schemas.json: {exc}")
+
+        try:
+            rows = questions.load_analysis_questions()
+            if not rows:
+                problems.append("analysis_questions_first_level.json: no usable questions")
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"analysis_questions_first_level.json: {exc}")
+
+        # Every taxonomy node needs a registry entry. `entry_for` falls back to
+        # `Described` for a missing key, so this gap is silent at run time.
+        if nodes and registry:
+            missing = sorted({n.key for n in nodes} - set(registry))
+            if missing:
+                problems.append(
+                    f"node_output_schemas.json: {len(missing)} taxonomy node(s) have no "
+                    f"registry entry, e.g. {missing[:3]}"
+                )
+    finally:
+        if previous is None:
+            os.environ.pop(artifacts.LOCAL_DIR_ENV, None)
+        else:
+            os.environ[artifacts.LOCAL_DIR_ENV] = previous
+        # Leave no cached view of the export behind for whatever runs next.
+        _reset()
     return problems
+
+
+def _check_not_fixtures(name: str, raw: bytes) -> list[str]:
+    text = raw.decode("utf-8", errors="replace")
+    found = [m for m in FIXTURE_MARKERS if m in text]
+    if not found:
+        return []
+    return [
+        f"{name}: carries the test fixture placeholder {found[0]!r} — this is the "
+        f"public structure-only fixture, not the real export"
+    ]
 
 
 def main() -> int:
@@ -143,8 +221,12 @@ def main() -> int:
             problems.append(f"{name}: not valid JSON ({exc})")
             continue
         problems += _check_provenance(name, doc)
-        if name == "taxonomy.json":
-            problems += _check_taxonomy(doc)
+        problems += _check_not_fixtures(name, raw)
+
+    # Only once every file is present and parses — the loaders would otherwise
+    # fail on the missing one and bury the real problem.
+    if not problems:
+        problems += _check_with_the_real_loaders(args.src)
 
     if problems:
         print("refusing to upload:", file=sys.stderr)
@@ -163,13 +245,40 @@ def main() -> int:
 
     from clear_pipeline.providers.s3 import s3_client
 
-    client = s3_client()
+    return upload_and_verify(s3_client(), bucket, payloads)
+
+
+def upload_and_verify(client, bucket: str, payloads: dict[str, bytes]) -> int:
+    """Write every payload, reading each one back before the next.
+
+    A PutObject that reports success can still have stored the wrong bytes — a
+    retried upload wrote 0 bytes and reported success as recently as clear
+    #1848 — and these artifacts are read as a set, so one silent bad write
+    leaves a new taxonomy beside an old registry. Stopping on the first
+    mismatch keeps the damage to what it names.
+    """
+    written: list[str] = []
     for name, raw in payloads.items():
-        content_type = "text/csv" if name.endswith(".csv") else "application/json"
         client.put_object(
-            Bucket=bucket, Key=s3_key(name), Body=raw, ContentType=content_type,
+            Bucket=bucket, Key=s3_key(name), Body=raw, ContentType=_content_type(name),
         )
-    print(f"uploaded {len(payloads)} file(s)")
+        stored = client.get_object(Bucket=bucket, Key=s3_key(name))["Body"].read()
+        if hashlib.sha256(stored).hexdigest() != hashlib.sha256(raw).hexdigest():
+            print(
+                f"\n{name}: uploaded {len(raw):,} bytes but read back "
+                f"{len(stored):,} — the store does not hold what we sent.",
+                file=sys.stderr,
+            )
+            print(f"written so far: {', '.join(written) or 'none'}", file=sys.stderr)
+            print(
+                "The store is now a MIX of old and new artifacts. Re-run this "
+                "command; it is idempotent and overwrites every object.",
+                file=sys.stderr,
+            )
+            return 1
+        written.append(name)
+        print(f"  verified {name}")
+    print(f"uploaded and verified {len(written)} file(s)")
     return 0
 
 

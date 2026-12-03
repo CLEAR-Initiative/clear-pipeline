@@ -24,12 +24,22 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
 
 import pytest
+from dotenv import load_dotenv
 
 from clear_pipeline import artifacts
 
 OPT_IN = "CLEAR_ARTIFACTS_S3_CHECK"
+
+# Before `pytestmark` is built, because the skip below reads S3_BUCKET at
+# collection time. The documented dev command puts the S3 settings in `.env`
+# only, and nothing else in the suite loads it — so without this the check
+# silently skips every test and reports success for a bucket it never
+# contacted. `override=False` keeps an exported environment (another bucket)
+# winning over the dev defaults in `.env`.
+load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
 
 pytestmark = [
     pytest.mark.skipif(
@@ -96,6 +106,31 @@ def test_the_taxonomy_matches_its_declared_counts():
     by_level = {lvl: sum(1 for n in doc["nodes"] if n["level"] == lvl) for lvl in (1, 2, 3)}
     assert (by_level[1], by_level[2], by_level[3]) == (counts["l1"], counts["l2"], counts["l3"])
     assert len({n["task"] for n in doc["nodes"]}) == counts["tasks"]
+
+
+def test_the_store_holds_the_whole_taxonomy():
+    """The absolute shape, asserted here and nowhere else.
+
+    The unit suite runs against a deliberate 41-node subset — the names are
+    the partner's, and clear-home ADR-0002 allows only a minimal copy in this
+    repository — so no unit test can make this claim. A store holding a
+    truncated taxonomy would pass every one of them and then under-analyse
+    every country, silently.
+    """
+    doc = artifacts.load_json("taxonomy.json")
+    assert doc["counts"] == {"tasks": 3, "l1": 22, "l2": 97, "l3": 576}
+    assert len(doc["nodes"]) == 695
+    assert tuple(sorted({n["task"] for n in doc["nodes"]})) == (
+        "Pillars 1D", "Pillars 2D", "Sectors",
+    )
+
+
+def test_the_stored_registry_covers_every_one_of_the_695_nodes():
+    """`entry_for` falls back to `Described` for a key it lacks, so a registry
+    uploaded against an older taxonomy gives those nodes the wrong schema and
+    the asset still reports green."""
+    registry = artifacts.load_json("node_output_schemas.json")["nodes"]
+    assert len(registry) == 695
 
 
 def test_the_schema_registry_covers_the_stored_taxonomy():
