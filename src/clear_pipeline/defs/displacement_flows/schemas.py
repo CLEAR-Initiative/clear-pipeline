@@ -68,8 +68,6 @@ SCHEMA = Schema(
         NestedField(42, "rounding", StringType(), required=False),
     ), required=False),
     NestedField(43, "signal_series", StringType(), required=False),
-    # IDMC's "Recommended figure" or "Triangulation", which IDMC's is_latest rule reads.
-    NestedField(50, "role", StringType(), required=False),
     # The rows gold keeps; each source's silver sets it by that source's own rule.
     NestedField(51, "is_latest", BooleanType(), required=False),
 )

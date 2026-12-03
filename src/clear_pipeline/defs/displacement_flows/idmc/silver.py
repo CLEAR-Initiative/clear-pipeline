@@ -110,7 +110,6 @@ def convert_idu_record_to_silver_row(record: dict) -> dict:
         "displacement_scope": "internal",
         "country_raw": raw["country"],
         "signal_series": str(raw["event_id"]) if raw["event_id"] is not None else None,
-        "role": raw["role"],
     }
 
 

@@ -56,7 +56,8 @@ def test_an_idu_revision_becomes_one_flow_named_after_its_idu_id():
     assert (row["flow_id"], row["signal_id"]) == ("idmc:900001", signal_id("idmc:900001"))
     assert (row["value"], row["value_people"], row["unit_type"], row["value_qualifier"]) == (120, 120, "people", "at_least")
     assert (row["start_date"], row["end_date"], row["recording_date"]) == (date(2026, 10, 1), date(2026, 10, 3), date(2026, 10, 5))
-    assert (row["extractor_version"], row["signal_series"], row["role"]) == ("h1", "81000", "Triangulation")
+    assert (row["extractor_version"], row["signal_series"]) == ("h1", "81000")
+    assert "role" not in row
 
 
 def test_an_idu_rows_places_pair_each_name_with_its_coordinates_and_accuracy():
