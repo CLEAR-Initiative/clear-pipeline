@@ -24,7 +24,8 @@ name: Bot / Greptile auto-merge
 # Protected paths: a PR that touches a path in .github/CODEOWNERS (read from the base branch)
 # also needs an approval on its latest commit from one of that path's owners. There's no
 # Actions event this workflow can safely use for a review, so re-run it by hand after the
-# approval (command below).
+# approval (command below). The owners are matched by .github/scripts/codeowners.mjs, which
+# request-code-owner-reviews.yml also uses to ask them for that review.
 #
 # Kill switch (Greptile trial):  gh workflow disable bot-greptile-automerge.yml
 # Re-evaluate a PR by hand (e.g. after resolving a Greptile thread — there's no Actions
@@ -35,7 +36,8 @@ name: Bot / Greptile auto-merge
 #
 # check_run and workflow_run use the default branch's copy of this file.
 # pull_request_target uses the PR's base branch; workflow_dispatch uses the selected ref.
-# This workflow never checks out or runs PR code. The App's private key lives in the
+# This workflow never checks out or runs PR code: it checks out .github/scripts from the
+# default branch only. The App's private key lives in the
 # `greptile-automerge` environment, which must be restricted to the default branch.
 # That environment restriction keeps workflows on other branches from reading the key.
 
@@ -93,6 +95,14 @@ jobs:
           client-id: ${{ vars.AUTOMERGE_APP_CLIENT_ID }}
           private-key: ${{ secrets.AUTOMERGE_APP_PRIVATE_KEY }}
 
+      # The default branch's copy, never the PR's, so a PR cannot change how its own
+      # owners are matched.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           BOT_LOGIN: ${{ steps.app-token.outputs.app-slug && format('{0}[bot]', steps.app-token.outputs.app-slug) || 'github-actions[bot]' }}
@@ -110,6 +120,7 @@ jobs:
             const MERGE_ATTEMPTS = 3;
             const SUMMARY_ATTEMPTS = 4;
             const sleep = ms => new Promise(r => setTimeout(r, ms));
+            const { parseCodeowners, ruleFor } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/codeowners.mjs`);
 
             let numbers;
             if (context.eventName === 'check_run' || context.eventName === 'workflow_run') {
@@ -259,8 +270,7 @@ jobs:
 
             // Returns one line per owner group that still has to approve, or [] when none.
             // Reads CODEOWNERS from the base branch, never from the PR, so a PR cannot
-            // change its own owners. Supports the pattern forms the CODEOWNERS files use:
-            // a leading /, a trailing / for a directory, and * within one path segment.
+            // change its own owners. The matching is in .github/scripts/codeowners.mjs.
             async function codeOwnerGaps(number, sha) {
               let text;
               try {
@@ -270,13 +280,7 @@ jobs:
                 if (e.status === 404) return [];
                 throw e;
               }
-              const rules = text.split('\n')
-                .map(l => l.replace(/#.*/, '').trim())
-                .filter(Boolean)
-                .map(l => {
-                  const [pattern, ...owners] = l.split(/\s+/);
-                  return { re: toRegex(pattern), pattern, owners: owners.map(o => o.replace(/^@/, '').toLowerCase()) };
-                });
+              const rules = parseCodeowners(text);
               const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: number, per_page: 100 });
               const paths = files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean));
               // GitHub lists at most 3,000 files. A protected file past that limit would be
@@ -297,24 +301,13 @@ jobs:
 
               const missing = new Map();
               for (const p of paths) {
-                let rule;
-                for (const r of rules) if (r.re.test(p)) rule = r;  // the last match wins
+                const rule = ruleFor(rules, p);  // the last match wins
                 if (!rule || !rule.owners.length || rule.owners.some(o => approvers.has(o))) continue;
                 const who = rule.owners.map(o => '@' + o).join(' or ');
                 if (!missing.has(who)) missing.set(who, []);
                 missing.get(who).push(`\`${p}\``);
               }
               return [...missing].map(([who, ps]) => `${who} for ${ps.slice(0, 5).join(', ')}${ps.length > 5 ? ` and ${ps.length - 5} more` : ''}`);
-            }
-
-            function toRegex(pattern) {
-              let p = pattern;
-              const anchored = p.startsWith('/');
-              if (anchored) p = p.slice(1);
-              if (p.endsWith('/')) p = p.slice(0, -1);
-              const body = p.split('').map(c => c === '*' ? '[^/]*' : c === '?' ? '[^/]' : c.replace(/[.+^${}()|[\]\\]/g, '\\$&')).join('');
-              const prefix = anchored || p.includes('/') ? '^' : '^(?:.*/)?';
-              return new RegExp(`${prefix}${body}(?:/.*)?$`);
             }
 
             async function report(number, text) {
