@@ -1,77 +1,85 @@
 {
-  "version": 1,
   "skills": {
+    "dagster-expert": {
+      "commit": "a1d89d1750b474150307e5bcde54c93d008e1c32",
+      "computedHash": "da0a37cc6f47a9163225a6e652fbb2fc26b6a27d7b0fa70383dffa473955d3a0",
+      "ref": "master",
+      "skillPath": "plugins/dagster/skills/dagster-expert/SKILL.md",
+      "source": "dagster-io/skills",
+      "sourceType": "github"
+    },
     "grill-with-docs": {
-      "source": "positonic/skills",
-      "sourceType": "github",
+      "computedHash": "a05853b9f99dfd1445e5526fc9453ab35b045e08a02f9fba59b4345831a89a09",
       "skillPath": "skills/engineering/grill-with-docs/SKILL.md",
-      "computedHash": "e7ef25bbee50cda2eb7b3a8ef541db0a0396dad7d369f7d14fb610671dd1864b"
+      "source": "positonic/skills",
+      "sourceType": "github"
     },
     "pr-fix-all": {
-      "source": "positonic/skills",
-      "sourceType": "github",
+      "computedHash": "ef49caa98cfa0ae3c06afda746e611e79a7bbeeaf63d8b90ae9f7f127b02fb8c",
       "skillPath": "skills/in-progress/pr-fix-all/SKILL.md",
-      "computedHash": "ebf434ea775b6724bdc8e4b6bb296435aaec3b3387df65e5a8af790f048c1314"
+      "source": "positonic/skills",
+      "sourceType": "github"
     },
     "pr-review": {
-      "source": "positonic/skills",
-      "sourceType": "github",
+      "computedHash": "3251c3c22008a205e16f2185a0c045e1ac5b222be344d0370953baab3c0a42d5",
       "skillPath": "skills/in-progress/pr-review/SKILL.md",
-      "computedHash": "3a4c792c4d15594e46e07a28198fa802089e7dcc7c986f644594fa0c45983535"
+      "source": "positonic/skills",
+      "sourceType": "github"
     },
     "review": {
-      "source": "positonic/skills",
-      "sourceType": "github",
+      "computedHash": "07cbad1b5492fbc816599340b5869f36d7726ea8fd54a3befab1aa77125a1cb8",
       "skillPath": "skills/in-progress/review/SKILL.md",
-      "computedHash": "8f98a68bf07ef9b80d5302d863efe896fbf7beb488f01904ad65c76fac394e82"
+      "source": "positonic/skills",
+      "sourceType": "github"
     },
     "setup-git-flow": {
-      "source": "positonic/skills",
-      "sourceType": "github",
+      "computedHash": "83b01070ef4a62b532d810a982d53f3af4d0eb484d635c2e0c0ae2aa2b6698b6",
       "skillPath": "skills/engineering/setup-git-flow/SKILL.md",
-      "computedHash": "5242679dfdfc9e3d6c1c2f5d7ec8a56e0204b3ce3cfb37fe7d2eeaef0478fe7e"
+      "source": "positonic/skills",
+      "sourceType": "github"
     },
     "setup-matt-pocock-skills": {
-      "source": "positonic/skills",
-      "sourceType": "github",
+      "computedHash": "661dc617ad671cdef69180de5794b0a7f8c152de1fef2071304854b77bf21114",
       "skillPath": "skills/engineering/setup-matt-pocock-skills/SKILL.md",
-      "computedHash": "663eab6627801b7ea2795c003788cf07c13971464447ae09b341da1a5b46c81f"
+      "source": "positonic/skills",
+      "sourceType": "github"
     },
     "setup-merge-hook": {
-      "source": "positonic/skills",
-      "sourceType": "github",
+      "computedHash": "6299813fddd8e225c275f48fe805d8346e5d911bed4f31d190992ad2c36e8470",
       "skillPath": "skills/engineering/setup-merge-hook/SKILL.md",
-      "computedHash": "6490849f6305e2adb4804a2190df2c535651dc54123048a8e6ec245e763e0790"
+      "source": "positonic/skills",
+      "sourceType": "github"
     },
     "ship-ticket": {
-      "source": "positonic/skills",
-      "sourceType": "github",
+      "computedHash": "5023f1bcd08eec0dccc36fd795c57b46fb4ea7c58bb9fe3e250234d5d3ac105c",
       "skillPath": "skills/engineering/ship-ticket/SKILL.md",
-      "computedHash": "a19d12fcef0fd70bb3a7e12fafdf6ed7fa5dc9fac562a77fdbdbdfb99e53d532"
+      "source": "positonic/skills",
+      "sourceType": "github"
     },
     "start-ticket": {
-      "source": "positonic/skills",
-      "sourceType": "github",
+      "computedHash": "c34a82eccce7d99f8c4af5ee7e1eb09cc52157b710411f6fe5d09295e2b8a086",
       "skillPath": "skills/engineering/start-ticket/SKILL.md",
-      "computedHash": "221084dd77da34aed7f6e6c618d7eac95178ad9179f2af25647cd716d4870a5c"
+      "source": "positonic/skills",
+      "sourceType": "github"
     },
     "to-expo": {
-      "source": "positonic/skills",
-      "sourceType": "github",
+      "computedHash": "7e3bf47cba454c9ccdb4f44b60d962bba1d8e3727340410548c53e2c23922153",
       "skillPath": "skills/engineering/to-expo/SKILL.md",
-      "computedHash": "c8fdc440aaa86a3c13698a2ad3f1d242b5255d25f4cbe3ad1c228673539fe178"
+      "source": "positonic/skills",
+      "sourceType": "github"
     },
     "to-prd": {
-      "source": "positonic/skills",
-      "sourceType": "github",
+      "computedHash": "2de36c2f37ee4e78a72abb2f0489492380974583a45083978d4fe97766acc8b0",
       "skillPath": "skills/engineering/to-prd/SKILL.md",
-      "computedHash": "e1be55b4ccb4c04c782f5adb8ae766bbceeace4f617b96d9681c83f9ff07422c"
+      "source": "positonic/skills",
+      "sourceType": "github"
     },
     "triage": {
-      "source": "positonic/skills",
-      "sourceType": "github",
+      "computedHash": "17b893585292a2068beccc0aae737681549e070ad6ee0237bb71fdcb57415e0e",
       "skillPath": "skills/engineering/triage/SKILL.md",
-      "computedHash": "b77ea99c2e6e97815b373cc476ad4cc1835d3e736867b764602147be71f6c131"
+      "source": "positonic/skills",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }
