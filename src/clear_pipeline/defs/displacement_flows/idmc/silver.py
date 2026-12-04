@@ -60,7 +60,8 @@ def stored_revisions(s3) -> list[tuple[datetime, dict]]:
         o for page in pages for o in page.get("Contents", [])
         if not o["Key"].endswith(".meta.json") and o["Key"] not in quarantined
     ]
-    return [(o["LastModified"], lake.read_json(s3, settings.s3_bucket, o["Key"])) for o in objects]
+    # read_json is None only for a key deleted since the listing: it is no longer stored.
+    return [(o["LastModified"], doc) for o in objects if (doc := lake.read_json(s3, settings.s3_bucket, o["Key"])) is not None]
 
 
 def latest_revisions(stored: list[tuple[datetime, dict]]) -> set[tuple[str, str]]:
