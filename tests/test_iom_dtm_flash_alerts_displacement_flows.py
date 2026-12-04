@@ -3,6 +3,7 @@ import io
 import json
 import os
 from datetime import date
+from typing import cast
 from unittest.mock import patch
 
 import dagster as dg
@@ -25,6 +26,7 @@ from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts.extracted_flow_
 from clear_pipeline.defs.gx_pipeline.signal_ids import signal_id
 from clear_pipeline.defs.displacement_flows.schemas import EXTRACTION_FIELDS, GOLD_SCHEMA, SCHEMA, SELECTION_FIELDS
 from clear_pipeline.defs.iceberg_catalog import catalog, ensure_table, overwrite
+from clear_pipeline.providers.llm import LLMProvider
 from clear_pipeline.signals.config import settings
 
 
@@ -182,7 +184,7 @@ def test_extracted_asset_asks_again_for_every_flash_alert_when_the_request_chang
 
 def test_ask_sends_the_system_prompt_the_flash_alert_the_schema_and_the_token_cap():
     llm = _FakeLLM(_flows())
-    extracted_flow_store.ask(llm, title="Kadugli (Update 3)", text="1,200 people fled.")
+    extracted_flow_store.ask(cast(LLMProvider, llm), title="Kadugli (Update 3)", text="1,200 people fled.")
     assert llm.requests == [{
         "system": extracted_flow_store.SYSTEM_PROMPT, "user": "Kadugli (Update 3)\n\n1,200 people fled.",
         "schema": ExtractedFlowList, "max_tokens": 8192,
@@ -191,7 +193,7 @@ def test_ask_sends_the_system_prompt_the_flash_alert_the_schema_and_the_token_ca
 
 def test_ask_returns_the_answer_and_the_model_that_answered_it():
     llm = _FakeLLM(_flows(), model="primary", answered_by="fallback")
-    assert extracted_flow_store.ask(llm, title="T", text="x") == (_flows(), "fallback")
+    assert extracted_flow_store.ask(cast(LLMProvider, llm), title="T", text="x") == (_flows(), "fallback")
 
 
 def test_extracted_asset_asks_again_for_a_quarantined_flash_alert():

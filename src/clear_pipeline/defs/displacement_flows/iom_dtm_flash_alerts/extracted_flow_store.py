@@ -51,6 +51,8 @@ class ExtractedFlow(BaseModel):
 def stated_range(value: str) -> tuple[date, date, Literal["Day", "Month", "Year"]]:
     """First and last day a stated `start` or `end` can mean, and its accuracy; raises ValueError when malformed."""
     m = _DATE.fullmatch(value)
+    if m is None:
+        raise ValueError(value)
     try:
         year, month, day = int(m[1]), int(m[2] or 0), int(m[3] or 0)
         if day:

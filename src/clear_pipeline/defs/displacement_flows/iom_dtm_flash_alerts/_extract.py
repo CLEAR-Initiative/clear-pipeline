@@ -44,7 +44,8 @@ class FlashAlert:
 
 def load_flash_alerts(s3, bucket: str) -> list[FlashAlert]:
     keys = [k for k in lake.list_keys(s3, bucket, S3_PREFIX) if k.endswith(".json")]
-    return [FlashAlert.from_dict(lake.read_json(s3, bucket, k)) for k in keys]
+    # read_json is None only for a key deleted since the listing: it is no longer stored.
+    return [FlashAlert.from_dict(doc) for k in keys if (doc := lake.read_json(s3, bucket, k)) is not None]
 
 
 class ExtractedFlowError(ValueError):
@@ -96,6 +97,7 @@ def iom_dtm_flash_alerts_displacement_flows_extracted(context: dg.AssetExecution
     llm = make_llm_provider("extraction")
     alerts = load_flash_alerts(s3, settings.s3_bucket)
     primary = get_llm_environment_variable("extraction", "MODEL", required=True)
+    assert primary is not None  # narrow for type-checkers: required=True raises instead
     valid_ids = extracted_flow_store.get_valid_extracted_ids(s3, settings.s3_bucket, primary)
     versions = set()
     quarantined: list[str] = []
