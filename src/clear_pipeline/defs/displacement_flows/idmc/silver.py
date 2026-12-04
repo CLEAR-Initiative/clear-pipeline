@@ -21,9 +21,15 @@ ACCURACIES = {
     "State/Region/Province (ADM1)": "Admin1",
     "District/Zone/Department (ADM2)": "Admin2",
     "County/City/town/Village/Woreda (ADM3)": "Admin3",
+    # Older IDUs' word for a town, not Sudan's admin-2 locality.
+    "Locality": "Admin3",
     "Point": "Exact",
 }
-_PLACE_LISTS = {"Origin": LocationList.ORIGIN, "Destination": LocationList.DESTINATION}
+_PLACE_LISTS = {
+    "Origin": (LocationList.ORIGIN,),
+    "Destination": (LocationList.DESTINATION,),
+    "Origin and destination": (LocationList.ORIGIN, LocationList.DESTINATION),
+}
 _PLACE_COLUMNS = ("locations_type", "locations_name", "locations_coordinates", "locations_accuracy")
 
 
@@ -33,13 +39,15 @@ def places(raw: dict) -> dict[str, list[dict]]:
     lists: dict[str, list[dict]] = {side: [] for side in LocationList}
     for kind, name, coordinates, accuracy in zip(*((raw[c] or "").split(";") for c in _PLACE_COLUMNS), strict=True):
         lat, lon = _parse_coordinate(coordinates) or (None, None)
-        lists[_PLACE_LISTS[kind.strip()]].append({
+        place = {
             "location_name_raw": name.strip(),
             "country_iso3": raw["iso3"],
             "location_accuracy": ACCURACIES[accuracy.strip()],
             "lat": lat,
             "lon": lon,
-        })
+        }
+        for side in _PLACE_LISTS[kind.strip()]:
+            lists[side].append(place)
     return lists
 
 

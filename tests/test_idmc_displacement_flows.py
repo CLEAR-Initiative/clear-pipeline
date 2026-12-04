@@ -71,6 +71,24 @@ def test_an_idu_rows_places_pair_each_name_with_its_coordinates_and_accuracy():
     ]
 
 
+def test_a_place_that_is_origin_and_destination_is_in_both_lists():
+    # The real (id-altered) IDU row in test_idmc.py.
+    raw = _record(
+        locations_type="Origin and destination; Destination; Destination",
+        locations_name="Al Fasher, North Darfur State, Sudan; Kabkabiya, North Darfur State, Sudan; "
+                       "Tawilah, Al Fasher, North Darfur State, Sudan",
+        locations_coordinates="13.30913, 25.517651; 13.9138, 23.851801; 13.51387, 24.861231",
+        locations_accuracy="Locality; Locality; Locality",
+    )["raw"]
+
+    lists = silver.places(raw)
+
+    assert [p["location_name_raw"] for p in lists["origin_locations"]] == ["Al Fasher, North Darfur State, Sudan"]
+    assert [(p["location_name_raw"].split(",")[0], p["location_accuracy"]) for p in lists["destination_locations"]] == [
+        ("Al Fasher", "Admin3"), ("Kabkabiya", "Admin3"), ("Tawilah", "Admin3"),
+    ]
+
+
 def test_places_with_more_names_than_coordinates_fail():
     with pytest.raises(ValueError):
         silver.places(_record(locations_coordinates="13.7, 30.4")["raw"])
