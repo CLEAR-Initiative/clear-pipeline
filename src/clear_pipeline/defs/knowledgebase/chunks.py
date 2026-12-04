@@ -73,6 +73,22 @@ def _read_pages(s3, bucket: str, key: str) -> list[dict]:
     return [json.loads(line) for line in body.splitlines() if line]
 
 
+def _existing_chunk_count(s3, bucket: str, key: str) -> int | None:
+    """Line count of a report's already-written chunk JSONL, or None if it has
+    not been chunked yet (or cannot be read).
+
+    A read failure returns None so we fall back to chunking rather than
+    dropping the report, matching `_existing_page_count` in `pdf_text` and
+    `_existing_enriched_count` in `enrich`.
+    """
+    try:
+        body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+    except Exception:  # noqa: BLE001 — not chunked / unreadable → chunk it
+        return None
+    count = sum(1 for line in body.splitlines() if line.strip())
+    return count or None
+
+
 @dg.asset(group_name="kb", partitions_def=country_partitions)
 def kb_chunks(
     context: AssetExecutionContext,
@@ -90,7 +106,32 @@ def kb_chunks(
 
     summaries: list[dict] = []
     total_chunks = 0
+    reused = 0
     for report in kb_pdf_text:
+        chunks_key = _chunks_key(iso3, report["report_id"])
+
+        # A report already chunked by a prior run keeps the windows it was
+        # ingested with. `kb_pdf_text` reuses an extracted report but still
+        # passes it on, so without this every run re-chunks the whole staged
+        # back-catalogue — and after a change to CHUNK_TOKENS it would rewrite
+        # those files with windows that no longer match the enriched rows
+        # beside them, which `kb_upsert` reads.
+        #
+        # Deliberate: new settings apply to new reports. Re-chunking an old one
+        # means re-paying for an LLM call per chunk across the whole archive, at
+        # ~6x more chunks than before, to change evidence that is already indexed
+        # and working. If a reindex is ever wanted it should be an explicit,
+        # costed job — not a silent side effect of editing a constant.
+        cached = _existing_chunk_count(s3, bucket, chunks_key)
+        if cached is not None:
+            summaries.append({**report, "s3_chunks_key": chunks_key, "num_chunks": cached})
+            reused += 1
+            context.log.info(
+                "report %s already chunked (%d chunks) — reusing s3://%s/%s",
+                report["report_id"], cached, bucket, chunks_key,
+            )
+            continue
+
         pages = _read_pages(s3, bucket, report["s3_text_key"])
         chunks = _slice_into_chunks(
             pages,
@@ -103,7 +144,6 @@ def kb_chunks(
             )
             continue
 
-        chunks_key = _chunks_key(iso3, report["report_id"])
         body = b"\n".join(
             json.dumps(
                 {"report_id": report["report_id"], **c},
@@ -125,8 +165,12 @@ def kb_chunks(
         )
 
     context.add_output_metadata({
-        "reports_chunked": dg.MetadataValue.int(len(summaries)),
+        "reports_chunked": dg.MetadataValue.int(len(summaries) - reused),
+        "reports_reused": dg.MetadataValue.int(reused),
         "total_chunks": dg.MetadataValue.int(total_chunks),
+        # The settings NEW reports were chunked with. A reused report keeps
+        # whatever it was ingested with, so this is not a claim about the whole
+        # store.
         "chunk_size_tokens": dg.MetadataValue.int(CHUNK_TOKENS),
         "chunk_overlap_tokens": dg.MetadataValue.int(CHUNK_OVERLAP_TOKENS),
         "s3_prefix": dg.MetadataValue.text(f"s3://{bucket}/{chunks_prefix(iso3)}/"),
