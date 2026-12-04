@@ -76,9 +76,10 @@ fallback.
 
 ### 3. Schema registry — one regenerable JSON file
 
-Per-node schemas live in `data/node_output_schemas.json` (sibling of
-`taxonomy.json`), keyed by `node_key` for every node, **regenerated on every
-taxonomy change** (`scripts/build_node_schemas.py`). Each entry is
+Per-node schemas live in the `node_output_schemas.json` artifact (beside
+`taxonomy.json` in the S3 artifact store, not in this repository — ADR-0017),
+keyed by `node_key` for every node, **regenerated on every taxonomy change**
+(`scripts/build_node_schemas.py`, then `scripts/upload_artifacts.py`). Each entry is
 `{archetype, v5_path?, pinned}` (+ optional `fields` override). The v5-contract
 nodes are **`pinned`** — the regenerator never touches them; the rest are
 (re)classified from the analytical question (wording → archetype), LLM-assisted and

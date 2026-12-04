@@ -92,22 +92,22 @@ def _earliest_reporting_period_end(summaries: list[dict]) -> datetime | None:
     return earliest
 
 
-@dg.asset(group_name="kb", partitions_def=country_partitions)
-def kb_datapoint_aggregations(
-    context: AssetExecutionContext,
-    kb_datapoints: list[dict],
+def refresh_country_datapoint_aggregation(
+    iso3: str,
+    batch_datapoints: list[dict],
+    log: logging.Logger,
 ) -> dict:
-    """Trigger clear-api's aggregation refresh for the rolling window.
+    """Refresh clear-api's four-tier aggregation for ONE country's rolling window.
 
-    Depends on ``kb_datapoints`` so it always runs AFTER
-    per-report extraction — a Dagster upstream constraint that mirrors
-    the doc's Layer 2 → Layer 1 flow. The mutation is idempotent (uses
-    bitemporal supersede semantics), so a re-run against unchanged
-    data produces no observable change.
+    The reusable core shared by the weekly ``kb_datapoint_aggregations`` asset and
+    the router/gx context path (C-1661): both MUST aggregate identically. Dagster-
+    free — takes a plain ``log`` and lets ``clear_api.ClearApiError`` propagate so
+    each caller decides how to surface a 4xx (the asset raises ``dg.Failure``; the
+    context back-half isolates it best-effort). ``batch_datapoints`` is used only
+    for the empty-skip guard and the retrospective window widening.
     """
-    iso3 = context.partition_key
-    if not kb_datapoints:
-        context.log.info(
+    if not batch_datapoints:
+        log.info(
             "[%s] no per-report datapoints landed this run — skipping aggregation refresh",
             iso3,
         )
@@ -133,7 +133,7 @@ def kb_datapoint_aggregations(
         # country would silently take the weekly window and never backfill (F1).
         # Force the wide initial window instead: over-refreshing is idempotent and
         # recoverable; silently under-refreshing a new country is not.
-        context.log.warning(
+        log.warning(
             "[%s] iso3 did not resolve to a clear-api location — using the initial "
             "(wide) lookback window rather than the global first-run check",
             iso3,
@@ -148,7 +148,7 @@ def kb_datapoint_aggregations(
             # Existence check is advisory — if clear-api is momentarily
             # unhealthy, fall back to the safer wider window rather than
             # silently under-refreshing.
-            context.log.warning(
+            log.warning(
                 "has_aggregated_datapoints check failed (%s) — falling back to initial-window lookback",
                 exc,
             )
@@ -178,7 +178,7 @@ def kb_datapoint_aggregations(
     # the union of the rolling window and the batch's [min…max] period span. The
     # refresh is idempotent, so the buckets in between with no new reports are
     # recomputed to an unchanged value.
-    batch_start = _earliest_reporting_period_end(kb_datapoints)
+    batch_start = _earliest_reporting_period_end(batch_datapoints)
     if batch_start is not None and batch_start < window_start:
         # Clamp the widening (#27): `batch_start` is an LLM-emitted
         # `reportingPeriodEnd`, so one hallucinated/typo'd year ("2016" for
@@ -191,58 +191,84 @@ def kb_datapoint_aggregations(
         )
         floor = now - timedelta(days=max_retro_days)
         if batch_start < floor:
-            context.log.warning(
+            log.warning(
                 "batch period_end %s predates the %d-day retrospective floor — "
                 "clamping to %s; refresh that bucket manually if it is genuine",
                 batch_start.isoformat(), max_retro_days, floor.isoformat(),
             )
             batch_start = floor
-        context.log.info(
+        log.info(
             "retrospective report(s) in batch: widening refresh start %s → %s",
             window_start.isoformat(), batch_start.isoformat(),
         )
         window_start = batch_start
 
-    context.log.info(
+    log.info(
         "refreshing aggregated datapoints: mode=%s window=[%s, %s] schema_version=%s",
         window_label, window_start.isoformat(), now.isoformat(), SCHEMA_VERSION,
     )
 
-    try:
-        result = clear_api.refresh_aggregated_datapoints(
-            from_iso=window_start.isoformat(),
-            to_iso=now.isoformat(),
-            schema_version=SCHEMA_VERSION,
-            country_location_id=country_location_id,
-        )
-    except clear_api.ClearApiError as exc:
-        # 4xx from clear-api — mutation shape or config is wrong. Fail
-        # the asset so the operator sees the run go red rather than
-        # silently skipping the refresh.
-        raise dg.Failure(
-            description=f"clear-api rejected refresh: {exc}",
-        ) from exc
+    # Let ``clear_api.ClearApiError`` (a 4xx) propagate — the caller decides how to
+    # surface it (the asset wrapper raises ``dg.Failure``; the gx back-half isolates).
+    result = clear_api.refresh_aggregated_datapoints(
+        from_iso=window_start.isoformat(),
+        to_iso=now.isoformat(),
+        schema_version=SCHEMA_VERSION,
+        country_location_id=country_location_id,
+    )
 
     # `situationAnalysesInvalidated` — cascade count from the yearly-
     # country bucket writes. Non-zero means the situation-analysis
     # asset (which runs downstream in the same job) has stale rows
     # waiting to be regenerated.
     situation_invalidated = int(result.get("situationAnalysesInvalidated") or 0)
-    context.log.info(
+    log.info(
         "aggregation refresh complete: computed=%d superseded=%d situation_analyses_invalidated=%d",
         result["computedBuckets"], result["supersededBuckets"], situation_invalidated,
     )
-    context.add_output_metadata({
-        "computed_buckets": dg.MetadataValue.int(result["computedBuckets"]),
-        "superseded_buckets": dg.MetadataValue.int(result["supersededBuckets"]),
-        "situation_analyses_invalidated": dg.MetadataValue.int(situation_invalidated),
-        "schema_version": dg.MetadataValue.text(result["schemaVersion"]),
-        "lookback_days": dg.MetadataValue.int(lookback_days),
-        "mode": dg.MetadataValue.text(window_label),
-    })
     return {
+        "skipped": False,
         "computed_buckets": result["computedBuckets"],
         "superseded_buckets": result["supersededBuckets"],
         "situation_analyses_invalidated": situation_invalidated,
         "schema_version": result["schemaVersion"],
+        "lookback_days": lookback_days,
+        "mode": window_label,
     }
+
+
+@dg.asset(group_name="kb", partitions_def=country_partitions)
+def kb_datapoint_aggregations(
+    context: AssetExecutionContext,
+    kb_datapoints: list[dict],
+) -> dict:
+    """Trigger clear-api's aggregation refresh for the rolling window.
+
+    Depends on ``kb_datapoints`` so it always runs AFTER per-report extraction — a
+    Dagster upstream constraint that mirrors the doc's Layer 2 → Layer 1 flow. The
+    mutation is idempotent (bitemporal supersede semantics), so a re-run against
+    unchanged data produces no observable change. Thin wrapper over
+    :func:`refresh_country_datapoint_aggregation` so the weekly and router/gx paths
+    aggregate through identical code.
+    """
+    try:
+        result = refresh_country_datapoint_aggregation(
+            context.partition_key, kb_datapoints, context.log,
+        )
+    except clear_api.ClearApiError as exc:
+        # 4xx from clear-api — mutation shape or config is wrong. Fail the asset so
+        # the operator sees the run go red rather than silently skipping the refresh.
+        raise dg.Failure(description=f"clear-api rejected refresh: {exc}") from exc
+
+    if not result.get("skipped"):
+        context.add_output_metadata({
+            "computed_buckets": dg.MetadataValue.int(result["computed_buckets"]),
+            "superseded_buckets": dg.MetadataValue.int(result["superseded_buckets"]),
+            "situation_analyses_invalidated": dg.MetadataValue.int(
+                result["situation_analyses_invalidated"],
+            ),
+            "schema_version": dg.MetadataValue.text(result["schema_version"]),
+            "lookback_days": dg.MetadataValue.int(result["lookback_days"]),
+            "mode": dg.MetadataValue.text(result["mode"]),
+        })
+    return result

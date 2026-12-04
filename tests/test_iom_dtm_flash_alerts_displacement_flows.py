@@ -130,7 +130,7 @@ def _flows(*overrides: dict) -> ExtractedFlowList:
         {"quote": _Q_SPLIT, "figure": 11491, "unit": "people", "qualifier": "approximately",
          "destinations": ["Tawila locality"], "parent": 3},
     ]
-    for f, o in zip(flows, overrides):
+    for f, o in zip(flows, overrides, strict=False):
         f.update(o)
     return ExtractedFlowList.model_validate({"flows": flows})
 

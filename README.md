@@ -107,6 +107,7 @@ These are the same commands CI runs ([`.github/workflows/check.yml`](.github/wor
 ```bash
 uv run --frozen pytest -q
 uvx ruff@0.16.9 check src tests
+uv run --frozen python scripts/ty_baseline.py
 ```
 
 ## Project layout

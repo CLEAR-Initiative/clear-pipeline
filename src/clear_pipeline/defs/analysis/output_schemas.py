@@ -4,7 +4,7 @@ The taxonomy is guidance for *coverage*; a node's answer is a typed **object**,
 not prose. Most of the 695 analytical questions fit one of seven output shapes
 (the archetypes below). Each node carries a :class:`NodeEnvelope` (provenance +
 self-rating) wrapping a typed ``data`` of one archetype. The per-node archetype
-assignment lives in the regenerable ``data/node_output_schemas.json`` registry;
+assignment lives in the regenerable ``node_output_schemas.json`` artifact;
 this module is the small, fixed set of models it resolves to.
 
 Composition is uniform: a leaf is a ``NodeEnvelope`` with archetype data; a parent
@@ -127,7 +127,7 @@ class Section(BaseModel):
 
 
 # archetype name → model. The ONLY per-node schema models in code; the registry
-# (data/node_output_schemas.json) maps every node_key to one of these.
+# (the node_output_schemas.json artifact) maps every node_key to one of these.
 ARCHETYPES: dict[str, type[BaseModel]] = {
     "Figures": Figures,
     "Drivers": Drivers,

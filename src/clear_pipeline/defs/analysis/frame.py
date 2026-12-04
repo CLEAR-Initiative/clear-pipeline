@@ -213,7 +213,7 @@ def scope_label(
     chains = [_ancestor_names(i, locations) for i in known]
     # Shared ancestors, compared from the root down, then read nearest first.
     shared: list[str] = []
-    for level in zip(*(list(reversed(c)) for c in chains)):
+    for level in zip(*(list(reversed(c)) for c in chains), strict=False):
         if len(set(level)) != 1:
             break
         shared.append(level[0])

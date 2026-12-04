@@ -95,7 +95,8 @@ satisfies the clear-mvp mapper's expectations.
 ## Schema registry — one JSON file, agent-consumed, regenerated on taxonomy update
 
 The per-node output schemas live in a single committed file,
-`data/node_output_schemas.json` (sibling of `taxonomy.json`), keyed by `node_key`
+the `node_output_schemas.json` artifact (beside `taxonomy.json` in the S3
+artifact store — ADR-0017), keyed by `node_key`
 for **every** node (any node can be a generated frontier in a deep-dive). The
 agents read a node's schema from it to structure their output — nothing is
 hard-coded per node — and the file is **regenerated on every taxonomy change**, so
@@ -190,7 +191,7 @@ just the root `Section`.
    `datapoints` when a bucket covers the figure (one numeric source of truth), and
    fall back to extraction only when none does.
 4. **Schema registry ownership** — RESOLVED: `scripts/build_node_schemas.py`
-   produces `data/node_output_schemas.json`, committed and re-run on every
+   produces the `node_output_schemas.json` artifact, uploaded and re-run on every
    taxonomy regen (see the Schema registry section).
 
 ## Next steps (slices)
@@ -199,7 +200,7 @@ just the root `Section`.
    displacement / Described models as archetypes 3/1/6).
 2. **L1 reconciliation** — wire the 22 L1 `output_schema`s + the overlapping
    assemblers to the v5 paths; land `test_v5_contract`.
-3. **Schema registry** — `scripts/build_node_schemas.py` → `data/node_output_schemas.json`
+3. **Schema registry** — `scripts/build_node_schemas.py` → the `node_output_schemas.json` artifact
    (pinned v5 nodes verbatim + question-classified rest); the agent loads it to
    resolve each node's `output_schema`.
 4. **Structured `analyse_node`** — emit the node's `output_schema` (not generic

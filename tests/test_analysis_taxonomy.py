@@ -1,18 +1,31 @@
 """Analysis module foundations (PR-1): taxonomy loader, profiles, frame, registry.
 
-No Dagster / DB / LLM — pure library checks that the committed taxonomy loads
-with the declared shape and the config surfaces are sane.
+No Dagster / DB / LLM — pure library checks that the taxonomy fixture loads with
+the declared shape and the config surfaces are sane. The fixture is a deliberate
+41-node subset, so nothing here asserts the real taxonomy's size — see
+`tests/test_artifacts_s3_live.py` for that.
 """
 
+from clear_pipeline import artifacts
 from clear_pipeline.defs.analysis import profiles, registry, taxonomy
 
 
-def test_taxonomy_counts_match_the_spreadsheet():
-    nodes = taxonomy.get_taxonomy()
-    assert len(nodes) == 22 + 97 + 576  # 695
-    assert len(taxonomy.nodes_at_depth("L1")) == 22
-    assert len(taxonomy.nodes_at_depth(2)) == 97
-    assert len(taxonomy.nodes_at_depth("L3")) == 576
+def test_the_loaded_counts_match_the_nodes_actually_present():
+    """The loader's contract, checked against whatever is loaded.
+
+    The absolute shape of the real taxonomy (22 / 97 / 576) is NOT asserted
+    here: the fixture is a 41-node subset on purpose, because the names are
+    the partner's and only a minimal copy belongs in this repository
+    (clear-home ADR-0002). That claim is made in
+    `tests/test_artifacts_s3_live.py`, against the store that actually holds
+    the taxonomy — the only place it can be checked honestly.
+    """
+    doc = artifacts.load_json("taxonomy.json")
+    counts = doc["counts"]
+    assert len(taxonomy.nodes_at_depth("L1")) == counts["l1"]
+    assert len(taxonomy.nodes_at_depth(2)) == counts["l2"]
+    assert len(taxonomy.nodes_at_depth("L3")) == counts["l3"]
+    assert len(taxonomy.get_taxonomy()) == counts["l1"] + counts["l2"] + counts["l3"]
     assert taxonomy.tasks() == ("Pillars 1D", "Pillars 2D", "Sectors")
 
 
