@@ -59,8 +59,8 @@ PdfCropper = Callable[[bytes, int, set[str]], "tuple[list[ImageRef], int]"]
 # Pages → chunks; injected so tests control chunk boundaries without tiktoken.
 Chunker = Callable[..., "list[Chunk]"]
 
-CHUNK_TOKENS = 800
-CHUNK_OVERLAP_TOKENS = 100
+CHUNK_TOKENS = 140
+CHUNK_OVERLAP_TOKENS = 40
 
 
 def absorb_report(

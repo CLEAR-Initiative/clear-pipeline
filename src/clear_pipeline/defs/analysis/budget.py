@@ -39,7 +39,20 @@ _PRICES_PER_1M: dict[str, tuple[float, float]] = {
     "deepseek/deepseek-v4-flash": (0.14, 0.28),
     # Anthropic fallback (via the extraction role).
     "claude-haiku-4-5": (1.00, 5.00),
+    # The rate for prompts up to 100K input tokens. Above that Anthropic bills
+    # 5x, which `_LONG_PROMPT_PRICES` applies — this entry alone would
+    # under-count a long call to a fifth of its real cost.
+    "claude-haiku-5-5": (0.10, 0.50),
     "claude-sonnet-4-6": (3.00, 15.00),
+}
+
+# Models that bill a higher rate once the prompt passes a threshold, as
+# {model: (input-token threshold, input price, output price)}. Anthropic prices
+# Claude Haiku 5.5 at $0.10/$0.50 per 1M up to 100K input tokens and
+# $0.50/$2.50 beyond it; a KB contextualization call sends the whole report as
+# a cached prefix, so crossing 100K is routine rather than exotic.
+_LONG_PROMPT_PRICES: dict[str, tuple[int, float, float]] = {
+    "claude-haiku-5-5": (100_000, 0.50, 2.50),
 }
 
 
@@ -62,6 +75,13 @@ def usd_for(model: str, usage: dict | None) -> float:
     in_price, out_price = price
     in_tok = int(usage.get("input_tokens", 0) or 0)
     out_tok = int(usage.get("output_tokens", 0) or 0)
+
+    # A tiered model bills the WHOLE call at the higher rate once the prompt
+    # crosses the threshold — it is not a marginal rate on the excess.
+    tier = _LONG_PROMPT_PRICES.get(model)
+    if tier is not None and in_tok > tier[0]:
+        _, in_price, out_price = tier
+
     return (in_tok * in_price + out_tok * out_price) / 1_000_000.0
 
 
