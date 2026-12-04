@@ -4,6 +4,7 @@ and the helpers that create, evolve and overwrite them."""
 import os
 
 from pyiceberg.catalog import Catalog, load_catalog
+from pyiceberg.exceptions import NoSuchTableError
 from pyiceberg.schema import Schema
 from pyiceberg.table import Table
 
@@ -61,8 +62,11 @@ def ensure_table(namespace: str, name: str, schema: Schema) -> Table:
     raises on a change it can't make."""
     cat = catalog()
     ensure_namespace(cat, namespace)
-    table = cat.create_table_if_not_exists(f"{namespace}.{name}", schema=schema)
-    # create_table_if_not_exists ignores `schema` when the table exists.
+    identifier = f"{namespace}.{name}"
+    try:
+        table = cat.load_table(identifier)
+    except NoSuchTableError:
+        table = cat.create_table_if_not_exists(identifier, schema=schema)
     with table.update_schema() as update:
         update.union_by_name(schema)
     return table

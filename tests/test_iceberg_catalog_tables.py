@@ -3,6 +3,7 @@
 from unittest.mock import patch
 
 import pytest
+from pyiceberg.exceptions import NoSuchTableError
 from pyiceberg.schema import Schema
 from pyiceberg.types import NestedField, StringType
 
@@ -35,6 +36,23 @@ def test_new_column_in_code_is_added_to_existing_table():
 def test_unchanged_schema_makes_no_commit():
     before = iceberg_catalog.ensure_table("silver", "t", _V1).metadata_location
     assert iceberg_catalog.ensure_table("silver", "t", _V1).metadata_location == before
+
+
+def test_existing_table_writes_no_new_metadata_file(tmp_path):
+    iceberg_catalog.ensure_table("silver", "t", _V1)
+    iceberg_catalog.ensure_table("silver", "t", _V1)
+    assert len(list((tmp_path / "wh").rglob("*.metadata.json"))) == 1
+
+
+def test_table_created_by_a_concurrent_run_is_loaded():
+    iceberg_catalog.ensure_table("silver", "t", _V1)
+    cat = iceberg_catalog.catalog()
+    existing = cat.load_table("silver.t")
+    with (
+        patch.object(iceberg_catalog, "catalog", return_value=cat),
+        patch.object(cat, "load_table", side_effect=[NoSuchTableError("silver.t"), existing]),
+    ):
+        assert iceberg_catalog.ensure_table("silver", "t", _V1).metadata_location == existing.metadata_location
 
 
 def test_zero_rows_never_empty_a_filled_table():
