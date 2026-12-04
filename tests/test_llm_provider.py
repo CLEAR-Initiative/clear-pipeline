@@ -268,3 +268,33 @@ class TestTruncatedStructuredReply:
         p = _FakeProvider("p", fail_times=1, raises=TruncatedResponseError)
         f = _FakeProvider("f", tag="F")
         assert FallbackProvider(p, f).complete_structured(system="", user="") == "F"
+
+
+class TestHaikuEffort:
+    """Haiku 5.5 thinks by default at `medium` effort, and thinking cannot be
+    disabled above `high` — so effort is the only lever on its reasoning spend.
+    Every other model must be left alone, which is why the sentinel matters:
+    `output_config=None` would be sent as a null rather than omitted.
+    """
+
+    def _provider(self, model: str):
+        import anthropic
+
+        p = AnthropicProvider(role="context", model=model, api_key="k")
+        p._client = MagicMock()
+        p._client.messages.create.return_value = SimpleNamespace(
+            content=[SimpleNamespace(type="text", text="hello")],
+            usage=SimpleNamespace(input_tokens=10, output_tokens=2),
+            stop_reason="end_turn",
+        )
+        p.complete_text(system="s", user="u")
+        return p._client.messages.create.call_args.kwargs, anthropic
+
+    def test_haiku_5_5_asks_for_low_effort(self):
+        kwargs, _ = self._provider("claude-haiku-5-5")
+        assert kwargs["output_config"] == {"effort": "low"}
+
+    def test_every_other_model_omits_output_config(self):
+        kwargs, anthropic = self._provider("claude-sonnet-5-5")
+        # The SDK's omit sentinel, not None: a null would be sent on the wire.
+        assert kwargs["output_config"] is anthropic.omit

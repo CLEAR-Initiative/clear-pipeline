@@ -540,16 +540,21 @@ class AnthropicProvider:
         system_blocks: list[dict[str, Any]] = [{"type": "text", "text": system}]
         if cache_key is not None:
             system_blocks[0]["cache_control"] = {"type": "ephemeral"}
-        # Haiku 5.5 reasons before answering; keep that to the minimum level.
-        effort: dict[str, Any] = (
-            {"output_config": {"effort": "low"}} if "claude-haiku-5-5" in self.model else {}
+        # Haiku 5.5 thinks before answering and cannot be told not to
+        # (`thinking: {"type": "disabled"}` is rejected above `high` effort),
+        # so the lever is effort — and its default is `medium`, not `low`.
+        # Passed as an argument rather than splatted from a dict: `**kwargs`
+        # defeats the SDK's typed overloads, which is what the `ty` gate
+        # flagged (no-matching-overload).
+        output_config: Any = (
+            {"effort": "low"} if "claude-haiku-5-5" in self.model else anthropic.omit
         )
         response = self._client.messages.create(
             model=self.model,
             max_tokens=max_tokens,
             system=system_blocks,
             messages=[{"role": "user", "content": _anthropic_user_content(user, images)}],
-            **effort,
+            output_config=output_config,
         )
         self._note_usage(response)
         self.last_stop_reason = _normalise_stop_reason(getattr(response, "stop_reason", None))
