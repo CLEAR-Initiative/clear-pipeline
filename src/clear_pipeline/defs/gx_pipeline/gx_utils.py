@@ -1,29 +1,10 @@
-"""Great Expectations Core helper, shared by every source's GX checks.
-
-GX Core only, no Cloud: each check builds a throwaway in-process context,
-validates one pandas DataFrame, discards the context. No new service.
-
-Failure policy: a structural failure (row count, uniqueness) always
-blocks — no partial credit. A column-level failure blocks only past
-`block_threshold`; below that it's a warning. Per-record isolation is the
-caller's job; this module only does the suite-level warn/block call.
-"""
-
 import logging
 from dataclasses import dataclass, field
 
 import pandas as pd
 
-# NOTE: `great_expectations` is imported lazily inside validate_dataframe (not at
-# module top level) — it's ~hundreds of MB of RSS, and only the gx_pipeline jobs
-# need it. Keeping it out of the module-import path keeps every other run process
-# (translate, drains, ingests) lean so concurrent runs don't OOM the cgroup.
-
 logger = logging.getLogger(__name__)
 
-# "More than half a batch failing a critical expectation" — a domain call,
-# not decided unilaterally here. Fixed as the default rather than left
-# unconfigurable until task 2 (per-source quality rules) revisits it.
 BLOCK_THRESHOLD = 0.5
 
 
@@ -48,9 +29,6 @@ class GXCheckResult:
         return [o for o in self.outcomes if not o.success]
 
     def check_metadata(self) -> dict:
-        """Shaped for `dg.AssetCheckResult(metadata=...)`. Lists every
-        expectation the suite ran, not just the failures, so the Dagster UI
-        shows the actual suite rather than an empty list on a passing run."""
         return {
             "row_count": self.row_count,
             "success": self.success,
@@ -74,14 +52,7 @@ def validate_dataframe(
     expectations: list,
     block_threshold: float = BLOCK_THRESHOLD,
 ) -> GXCheckResult:
-    """Validate `df` against `expectations` in a throwaway GX context.
-
-    `expectations` is a list of already-constructed `gx.expectations.Expect*`
-    instances, built by the caller next to the checkpoint it belongs to (see
-    `factory.py`) so the suite definition sits beside the pipeline stage it
-    gates.
-    """
-    import great_expectations as gx  # lazy — heavy import, gx jobs only
+    import great_expectations as gx
 
     context = gx.get_context(mode="ephemeral")
     data_source = context.data_sources.add_pandas("gx_pipeline_pandas")
@@ -99,10 +70,6 @@ def validate_dataframe(
     blocked = False
     for r in result.results:
         unexpected_percent = r.result.get("unexpected_percent")
-        # GX types both as Optional; empirically always populated for a real
-        # validation run, but a batch that couldn't even execute (e.g. an
-        # exception mid-expectation) can leave config/success unset — treat
-        # that as a failed, blocking outcome rather than crashing the check.
         config = r.expectation_config
         success = bool(r.success)
         outcome = ExpectationOutcome(
@@ -113,10 +80,6 @@ def validate_dataframe(
         )
         outcomes.append(outcome)
         if not success:
-            # No unexpected_percent means a structural/table-level check
-            # (row count, table-wide uniqueness) — no partial-credit
-            # reading, so it blocks outright. A column-level failure only
-            # blocks past the threshold.
             if unexpected_percent is None or (unexpected_percent / 100) > block_threshold:
                 blocked = True
 

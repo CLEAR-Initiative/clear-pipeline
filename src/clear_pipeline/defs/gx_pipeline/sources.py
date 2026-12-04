@@ -1,22 +1,3 @@
-"""Per-source adapters — the ONLY per-source code in this package.
-
-**Add a data source = add an adapter here** and register it in
-``GX_SOURCES``. Mirrors ``defs/signals/connectors.py``'s
-``SignalSource``/``CONNECTORS`` shape, but calls ``providers/<source>.py``
-directly instead of wrapping a connector — those connectors are thin
-one-line passthroughs to ``providers/`` anyway, so this is the same
-behavior with zero import dependency on ``defs/signals``. That's
-deliberate: ``defs/signals/`` runs the production poll -> drain pipeline
-and its connectors carry drain-only methods (``project``,
-``to_content_update_input``) this package doesn't need — once this
-package replaces that pipeline, `defs/signals/` is deletable with no
-change here.
-
-``to_silver_input`` is the one method with no production equivalent: a
-pure transform, no clear-api write, built on
-``providers/signal.py``'s ``build_signal_input(..., promote=False)``.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -46,85 +27,50 @@ from clear_pipeline.signals.config import settings
 
 
 class Quarantined(Exception):
-    """A record the source can't trust or parse. Raised from ``parse`` or
-    ``to_silver_inputs`` by a source with the quarantine hook (see
-    ``InsoGXSource``): `_silver` moves the raw blob to ``quarantine/`` with
-    this message as the reason and goes on with the batch."""
+    ...
 
 
 @runtime_checkable
 class GXSource(Protocol):
-    """What ``factory.py`` needs from a source. Every method except
-    ``to_silver_input`` already exists as a `providers/<source>.py`
-    function or attribute — adapters below call it directly, no
-    `defs/signals` import (see module docstring)."""
-
     @property
     def source(self) -> str:
-        """DataSource name in clear-api. Doubles as the S3 prefix
-        (``raw|silver|gold/<source>/…``) and every Dagster asset's name
-        prefix (``<source>_bronze``, ``<source>_silver``, …)."""
         ...
 
     def poll(self, since: datetime | None) -> list[Any]:
-        """Fetch source records published since ``since`` (None = initial lookback)."""
         ...
 
-    # Every signalInput's externalId starts with it: the provider's `ID_PREFIX`.
     id_prefix: str
 
     def external_id(self, record: Any) -> str:
-        """Stable upstream id — the S3 key + gold row id."""
         ...
 
     def published_at(self, record: Any) -> str:
-        """ISO-8601 publication timestamp — drives the S3 date partition."""
         ...
 
     def raw_bytes(self, record: Any) -> bytes:
-        """The record serialised for the bronze S3 blob."""
         ...
 
     def parse(self, raw: bytes) -> Any:
-        """Inverse of ``raw_bytes``: rebuild the record from an S3 blob."""
         ...
 
     def api_source_id(self) -> str:
-        """Resolve this source's clear-api ``DataSource`` id (a read, not a write)."""
         ...
 
     def last_synced(self) -> datetime | None:
-        """Read the poll watermark (None = resume / initial lookback)."""
         ...
 
     def set_watermark(self, ts: datetime) -> None:
-        """Advance the poll watermark. Called only after a clean bronze batch."""
         ...
 
     def to_silver_input(self, record: Any, source_id: str) -> dict:
-        """Normalize a record into a clear-api ``CreateSignalInput``-shaped
-        dict, with NO clear-api write as a side effect (unlike the
-        production connector's ``to_signal_input``, which may promote a
-        geoparser candidate to a real L4 location row). The only method
-        without a direct production equivalent."""
         ...
 
     def mark_seen(self, external_id: str) -> None:
-        """Mark this record ingested in the source's own seen-set, called
-        only after ``_push`` confirms the create. No-op for sources with no
-        seen-set (matches production's connectors — Dataminr dedups on
-        watermark alone). Sources with one (ACLED, Darfur24) must not rely
-        on `defs/signals`' drain populating it — this pipeline runs
-        independently and needs its own mark."""
         ...
 
 
 @dataclass(frozen=True)
 class DataminrGXSource:
-    """Calls `providers/dataminr.py` directly — identical fetch, keys, and
-    watermark behavior to today's `raw_dataminr` ingest asset, with no
-    import from `defs/signals` (see module docstring)."""
-
     id_prefix = dataminr.ID_PREFIX
 
     @property
@@ -156,19 +102,14 @@ class DataminrGXSource:
         dataminr.set_last_synced(ts)
 
     def to_silver_input(self, record: Any, source_id: str) -> dict:
-        # promote=False: geoparser enrichment stays a pure transform here —
-        # no opportunistic L4 landmark write. See build_signal_input's
-        # docstring for what `promote` controls.
         return build_signal_input(record, source_id, promote=False)
 
     def mark_seen(self, external_id: str) -> None:
-        pass  # no seen-set — production's DataminrConnector doesn't mark_seen either
+        pass
 
 
 @dataclass(frozen=True)
 class ACLEDGXSource:
-    """Calls `providers/acled.py` directly — same recipe as `DataminrGXSource`."""
-
     id_prefix = acled.ID_PREFIX
 
     @property
@@ -208,11 +149,6 @@ class ACLEDGXSource:
 
 @dataclass
 class Darfur24GXSource:
-    """Calls `providers/darfur24.py` directly. Not frozen, unlike the other
-    adapters — caches the resolved country L0 location id on first use
-    (same reasoning as the production connector's `_resolve_location_id`:
-    it's a clear-api read, worth not repeating per article)."""
-
     _location_id: str | None = None
 
     id_prefix = darfur24.ID_PREFIX
@@ -222,7 +158,7 @@ class Darfur24GXSource:
         return settings.darfur24_source_name
 
     def poll(self, since: datetime | None) -> list[Any]:
-        return darfur24.fetch_darfur24_articles()  # RSS has no time window
+        return darfur24.fetch_darfur24_articles()
 
     def external_id(self, record: Any) -> str:
         return record["darfur24_id"]
@@ -254,8 +190,6 @@ class Darfur24GXSource:
         return self._location_id
 
     def to_silver_input(self, record: Any, source_id: str) -> dict:
-        # No promote param — darfur24 never calls the geoparser at all
-        # (news articles carry no coordinates to enrich from).
         return darfur24.build_darfur24_signal_input(record, source_id, self._resolve_location_id())
 
     def mark_seen(self, external_id: str) -> None:
@@ -264,12 +198,6 @@ class Darfur24GXSource:
 
 @dataclass(frozen=True)
 class IDMCGXSource:
-    """Calls `providers/idmc.py` directly, like `ACLEDGXSource`; IDMC's only
-    ingestion path. IDU rows revise in place (same `idu_id`), so the sync hooks
-    let bronze skip unchanged rows and `_push` send revisions and retractions."""
-
-    # Optional (probed in factory.py): gives the job a poll sensor. gx-only sources only —
-    # the others share watermarks/seen-sets with the `defs/signals` poll, which a second poller would race.
     poll_interval_minutes: int = settings.idmc_poll_interval_minutes
 
     id_prefix = idmc.ID_PREFIX
@@ -300,7 +228,6 @@ class IDMCGXSource:
         return get_source_id_by_name(settings.idmc_source_name)
 
     def quarantine_reason(self, record: Any) -> str | None:
-        # Only turns quarantine on: bronze keeps every IDU in raw/, `parse` quarantines at silver.
         return None
 
     def last_synced(self) -> datetime | None:
@@ -313,11 +240,7 @@ class IDMCGXSource:
         return idmc.build_idmc_signal_input(record, source_id, promote=False)
 
     def mark_seen(self, external_id: str) -> None:
-        # No seen-set: the bronze skip (gold hash + pushedState) dedups.
         pass
-
-    # ── Optional sync hooks ────────────────────────────────────────────────
-    # IDMC revises rows in place. Probed via `getattr` in factory.py, like the group hooks below.
 
     def content_hash(self, record: Any) -> str:
         return record["content_hash"]
@@ -325,39 +248,20 @@ class IDMCGXSource:
     def content_update_input(self, signal_input: dict, *, retracted: bool) -> dict:
         return idmc.build_signal_content_update(signal_input, retracted=retracted)
 
-    # ── Optional group-supersession hooks ─────────────────────────────────
-    # One IDU `event_id` can have several role-tagged rows (Recommended figure
-    # vs Triangulation) competing for the same displacement; rules in
-    # providers/idmc.py. Outside the Protocol: `_reconcile` probes via `getattr`.
-
     def group_member(self, external_id: str, raw_data: dict | None) -> dict | None:
-        """Place a row in its group, or None. Reads only stored `rawData`, so a
-        polled row and a gold row compare alike in `_reconcile`."""
         return idmc.group_member(external_id, raw_data)
 
     def resolve_group(self, members: list[dict]) -> dict[str, str]:
-        """Verdict per member of ONE group: `"retract"` kills, anything else
-        keeps. Total over `members`, and reversible when the group changes."""
         return idmc.resolve_group(members)
 
 
 
 @dataclass(frozen=True)
 class SudanWitnessGXSource:
-    """Calls `providers/sudan_witness.py` directly; its only ingestion path,
-    like IDMC. CIR republishes the whole layer, so every poll fetches all rows
-    since the floor: the sync hooks skip unchanged rows at bronze and push revisions. No seen-set
-    and no group hooks (one row = one piece of evidence, nothing supersedes it)."""
-
     poll_interval_minutes: int = settings.sudan_witness_poll_interval_minutes
 
     id_prefix = sudan_witness.ID_PREFIX
 
-    # CIR gives point-level coordinates, so this source skips the geoparser
-    # (build_sudan_witness_signal_input) and never produces `geoparsedData`.
-    # districtKey is therefore always null — expected, not a resolution miss —
-    # so the gx `geo_resolution_rate` check observes rather than WARNs (probed
-    # via getattr in factory.py; every other source defaults to True).
     resolves_district = False
 
     @property
@@ -389,13 +293,11 @@ class SudanWitnessGXSource:
         sudan_witness.set_last_synced(ts)
 
     def to_silver_input(self, record: Any, source_id: str) -> dict:
-        # Already a pure transform: no geoparser, so no `promote` to pass.
         return sudan_witness.build_sudan_witness_signal_input(record, source_id)
 
     def mark_seen(self, external_id: str) -> None:
-        pass  # No seen-set: the bronze skip (gold hash + pushedState) dedups.
+        pass
 
-    # ── Optional sync hooks (probed via `getattr` in factory.py) ──────────
     def content_hash(self, record: Any) -> str:
         return record["content_hash"]
 
@@ -405,9 +307,6 @@ class SudanWitnessGXSource:
 
 @dataclass
 class IOMDTMFlashAlertsGXSource:
-    """DTM Flash Alerts' only ingestion path; every poll returns every bulletin, so the sync hooks dedup.
-    Not frozen: caches the L0 location id per country."""
-
     poll_interval_minutes: int = settings.iom_dtm_flash_alerts_poll_interval_minutes
     _location_ids: dict[str, str | None] = field(default_factory=dict, repr=False)
 
@@ -427,12 +326,11 @@ class IOMDTMFlashAlertsGXSource:
         return record.get("field_published_date") or ""
 
     def raw_bytes(self, record: Any) -> bytes:
-        # Bronze stays raw: the untouched original, not the decoded fields.
         return json.dumps(record["raw"]).encode("utf-8")
 
     def parse(self, raw: bytes) -> Any:
         record = iom_dtm_flash_alerts.parse_record(json.loads(raw))
-        if record is None:  # bronze only writes records that parsed
+        if record is None:
             raise ValueError("DTM Flash Alert blob has no parseable external id")
         return record
 
@@ -446,8 +344,6 @@ class IOMDTMFlashAlertsGXSource:
         iom_dtm_flash_alerts.set_last_synced(ts)
 
     def _resolve_location_id(self, country_name: str) -> str | None:
-        """L0 location id for `field_country1`, cached per country.
-        Failures propagate: better silver fails than push a signal with no location and no countries."""
         if country_name not in self._location_ids:
             self._location_ids[country_name] = next(
                 (loc["id"] for loc in get_locations_by_level(0) if loc["name"] == country_name),
@@ -456,16 +352,13 @@ class IOMDTMFlashAlertsGXSource:
         return self._location_ids[country_name]
 
     def to_silver_input(self, record: Any, source_id: str) -> dict:
-        # Country only: the drain locates the bulletin from its text
-        # (`IOMDTMFlashAlertsConnector.locate`), so silver writes nothing.
         return iom_dtm_flash_alerts.build_iom_dtm_flash_alert_signal_input(
             record, source_id, self._resolve_location_id(record["field_country1"])
         )
 
     def mark_seen(self, external_id: str) -> None:
-        pass  # No seen-set: the bronze skip (gold hash + pushedState) dedups.
+        pass
 
-    # ── Optional sync hooks (probed via `getattr` in factory.py) ──────────
     def content_hash(self, record: Any) -> str:
         return record["content_hash"]
 
@@ -475,22 +368,8 @@ class IOMDTMFlashAlertsGXSource:
 
 @dataclass
 class InsoGXSource:
-    """INSO security newsletters, read from the shared newsletter mailbox
-    (`providers/newsletter_mailbox.py`) and parsed by `providers/inso.py`;
-    gx is its only ingestion path. One email lands in bronze verbatim (`.eml`
-    + provenance sidecar) and fans out into one signal per incident at silver.
-
-    Quarantine (the hook): an untrusted sender at bronze; a parse failure, an
-    unknown country or an unusable extraction at extract. The IMAP cursor
-    (`UIDVALIDITY:UID`) replaces the date watermark: `set_watermark` (a clean
-    bronze batch) stages it, `commit_watermark` (`_push` reached) advances it,
-    so an email whose silver/classify step fails is fetched again next poll.
-    Not frozen: holds the polled cursor and the L0 locations, like
-    `Darfur24GXSource`."""
-
     poll_interval_minutes: int = settings.inso_poll_interval_minutes
     raw_format: tuple[str, str] = ("eml", "message/rfc822")
-    # A new prompt version re-extracts; any other rerun reads the stored answer.
     extraction_version: str = inso.EXTRACTION_PROMPT_VERSION
     _pending_cursor: tuple[int, int] | None = None
     _countries: list[dict] | None = field(default=None, repr=False)
@@ -502,11 +381,6 @@ class InsoGXSource:
         return settings.inso_source_name
 
     def poll(self, since: datetime | None) -> list[Any]:
-        """Every message after the stored cursor, as ``{uid, uidvalidity,
-        folder, fetched_at, raw}``. ``since`` is unused: the cursor is IMAP's.
-        Drops a cursor an earlier run staged but never committed: a bronze that
-        fails here won't restage, and `_push` would commit that stale one past
-        an email that never reached gold."""
         self._pending_cursor = None
         newsletter_mailbox.stage_cursor(self.source, None)
         validity, last_uid = newsletter_mailbox.get_cursor(self.source)
@@ -523,13 +397,9 @@ class InsoGXSource:
         ]
 
     def external_id(self, record: Any) -> str:
-        """The email's content hash: bronze is keyed by it, not by the serial
-        (a parse failure must still land somewhere)."""
         return hashlib.sha256(record["raw"]).hexdigest()
 
     def published_at(self, record: Any) -> str:
-        """The Date header for the bronze partition; "" (an `unknown` day) when
-        it can't be read — `parse` quarantines that email at silver."""
         try:
             return inso.published_at(record["raw"])
         except inso.InsoParseError:
@@ -563,16 +433,12 @@ class InsoGXSource:
         return get_source_id_by_name(settings.inso_source_name)
 
     def last_synced(self) -> datetime | None:
-        return None  # the cursor is IMAP's, read in `poll`
+        return None
 
     def set_watermark(self, ts: datetime) -> None:
-        """Stage the cursor `poll` reached; `commit_watermark` advances it."""
         newsletter_mailbox.stage_cursor(self.source, self._pending_cursor)
 
     def commit_watermark(self) -> None:
-        """Called by `_push`: every email of the batch went through or was
-        quarantined. Quarantined emails advance it too — they're replayed from
-        quarantine, not by rewinding."""
         newsletter_mailbox.commit_cursor(self.source)
 
     def _country(self, report: inso.InsoReport) -> inso.Country:
@@ -587,8 +453,6 @@ class InsoGXSource:
         raise NotImplementedError("INSO fans out: the factory calls to_silver_inputs")
 
     def extract(self, record: Any) -> dict:
-        """INFORMATION → incidents (LLM split + fields), checked verbatim. The
-        country is resolved first, so an unknown one never costs a call."""
         self._country(record)
         try:
             incidents = inso.extract_incidents(record)
@@ -598,7 +462,6 @@ class InsoGXSource:
         return {"incidents": [i.model_dump() for i in incidents], "uncovered": uncovered}
 
     def to_silver_inputs(self, record: Any, source_id: str, extraction: dict) -> list[dict]:
-        """One signal input per stored incident: pure code, no LLM call."""
         incidents = [inso.Incident.model_validate(i) for i in extraction["incidents"]]
         try:
             return inso.build_inso_signal_inputs(record, incidents, source_id, self._country(record))
@@ -606,15 +469,12 @@ class InsoGXSource:
             raise Quarantined(f"extraction: {e}") from e
 
     def classify(self, row: dict) -> SignalClassification:
-        """The shared event-classification prompt, one incident per call."""
         return inso.classify_incident(row["signalInput"])
 
     def mark_seen(self, external_id: str) -> None:
-        pass  # No seen-set: gold dedups on externalId.
+        pass
 
 
-# IDMC has no native grouping: the district+type heuristic runs as-is; gold events are QA-only, never pushed.
-# Sources without the sync hooks stay create-only.
 GX_SOURCES: list[GXSource] = [
     DataminrGXSource(),
     ACLEDGXSource(),
@@ -623,10 +483,5 @@ GX_SOURCES: list[GXSource] = [
     SudanWitnessGXSource(),
     IOMDTMFlashAlertsGXSource(),
     InsoGXSource(),
-    # First document source on the router (C-1661): fans a report out into one
-    # pre-routed segment per section. No `poll_interval_minutes`, so no poll
-    # sensor is built — the assets exist but nothing auto-runs on deploy; the
-    # dev-run validation materializes them by hand. Behavior for existing sources
-    # is unchanged (the `envelope` column is None for a non-document source).
     ReliefWebGXSource(),
 ]
