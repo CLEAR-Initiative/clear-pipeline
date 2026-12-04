@@ -63,12 +63,14 @@ def assign_flow_ids(external_id: str, rows: list[dict]) -> list[dict]:
 
 
 def _date(stated: str | None, parent: dict | None, side: str) -> tuple[date | None, str | None]:
-    inherited = (parent[f"{side}_date"], parent[f"{side}_date_accuracy"]) if parent else (None, None)
+    inherited: tuple[date | None, str | None] = (parent[f"{side}_date"], parent[f"{side}_date_accuracy"]) if parent else (None, None)
     if not stated:
         return inherited
     first, last, accuracy = stated_range(stated)
     # The parent's date is the more precise one when it lies inside the stated range at a finer accuracy.
-    if inherited[0] and first <= inherited[0] <= last and _ACCURACY_RANK[inherited[1]] < _ACCURACY_RANK[accuracy]:
+    inherited_date, inherited_accuracy = inherited
+    if (inherited_date and inherited_accuracy and first <= inherited_date <= last
+            and _ACCURACY_RANK[inherited_accuracy] < _ACCURACY_RANK[accuracy]):
         return inherited
     return (last if side == "end" else first), accuracy
 
@@ -80,24 +82,27 @@ def convert_extracted_flows_to_silver_rows(extracted: SavedExtractedFlowList) ->
     origins_by_row: list[list[str]] = []
     for f in extracted.flows:
         parent = rows[f.parent - 1] if f.parent else None
-        origins = f.origins or (origins_by_row[f.parent - 1] if parent else [])
+        origins = f.origins or (origins_by_row[f.parent - 1] if f.parent else [])
         origins_by_row.append(origins)
         start_date, start_accuracy = _date(f.start, parent, "start")
         end_date, end_accuracy = _date(f.end, parent, "end")
         if f.figure is not None:
             value, derivation = f.figure, None
-        elif parent["value"] is None or parent["unit_type"] != f.unit:
-            value, derivation = None, None
         else:
-            # Halves round up; round() would send them to the even number.
-            value = int(parent["value"] * f.percentage / 100 + 0.5)
-            derivation = {
-                "percentage": f.percentage,
-                "base_figure": parent["value"],
-                "base_unit": parent["unit_type"],
-                "base_quote": parent["relevant_text"],
-                "rounding": "half_up",
-            }
+            # check_extracted_flows rejects a flow with no figure unless it has a percentage and a parent.
+            assert parent is not None and f.percentage is not None  # narrow for type-checkers
+            if parent["value"] is None or parent["unit_type"] != f.unit:
+                value, derivation = None, None
+            else:
+                # Halves round up; round() would send them to the even number.
+                value = int(parent["value"] * f.percentage / 100 + 0.5)
+                derivation = {
+                    "percentage": f.percentage,
+                    "base_figure": parent["value"],
+                    "base_unit": parent["unit_type"],
+                    "base_quote": parent["relevant_text"],
+                    "rounding": "half_up",
+                }
         rows.append({
             "value": value,
             "derivation": derivation,
@@ -156,13 +161,15 @@ def stamp_rows(table: Table, rows: list[dict]) -> list[dict]:
 def iom_dtm_flash_alerts_displacement_flows_silver() -> dg.MaterializeResult:
     """Displacement flows of every saved IOM DTM flash alert answer, rebuilt in full; no LLM call."""
     primary = get_llm_environment_variable("extraction", "MODEL", required=True)
+    assert primary is not None  # narrow for type-checkers: required=True raises instead
     rows: list[dict] = []
     parts_dropped: dict[str, int] = {}
     for saved, version, uses_latest_extractor in extracted_flow_store.read_all(lake.s3_client(), settings.s3_bucket, primary):
         converted = convert_extracted_flows_to_silver_rows(saved)
         # Only the current version's answers tell whether today's prompt still yields such parts.
         if uses_latest_extractor and len(converted) < len(saved.flows):
-            parts_dropped[saved.signal_id] = len(saved.flows) - len(converted)
+            # A flash alert saved before it had a signal id is named by its external id.
+            parts_dropped[saved.signal_id or saved.external_id] = len(saved.flows) - len(converted)
         rows += [{
             **row,
             "uses_latest_extractor": uses_latest_extractor,
