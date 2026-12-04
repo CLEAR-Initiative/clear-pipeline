@@ -170,6 +170,10 @@ class UnusableResponseError(RuntimeError):
     """
 
 
+class TruncatedResponseError(RuntimeError):
+    """A structured reply hit max_tokens before its tool call was complete."""
+
+
 def _require_json(text: str, model: str, expects_json: bool, stop_reason: str | None) -> None:
     """Raise `UnusableResponseError` when a caller asked for JSON and `text`
     holds none. Runs AFTER the empty check, so an empty body still reads as
@@ -207,6 +211,7 @@ _FALLBACK_ERRORS: tuple[type[BaseException], ...] = (
     json.JSONDecodeError,
     EmptyResponseError,
     UnusableResponseError,
+    TruncatedResponseError,
 )
 
 # Transient provider/transport failures that survive the built-in per-call retry
@@ -493,6 +498,12 @@ class AnthropicProvider:
             messages=[{"role": "user", "content": _anthropic_user_content(user, images)}],
         )
         self._note_usage(response)
+        self.last_stop_reason = _normalise_stop_reason(getattr(response, "stop_reason", None))
+        # A cut-off tool call arrives as `{}`, which an all-defaults schema would accept as "nothing found".
+        if self.last_stop_reason == STOP_LENGTH:
+            raise TruncatedResponseError(
+                f"{self.model} stopped at max_tokens={max_tokens} before finishing the tool call",
+            )
 
         for block in response.content:
             if block.type == "tool_use" and block.name == tool["name"]:
@@ -529,11 +540,21 @@ class AnthropicProvider:
         system_blocks: list[dict[str, Any]] = [{"type": "text", "text": system}]
         if cache_key is not None:
             system_blocks[0]["cache_control"] = {"type": "ephemeral"}
+        # Haiku 5.5 thinks before answering and cannot be told not to
+        # (`thinking: {"type": "disabled"}` is rejected above `high` effort),
+        # so the lever is effort — and its default is `medium`, not `low`.
+        # Passed as an argument rather than splatted from a dict: `**kwargs`
+        # defeats the SDK's typed overloads, which is what the `ty` gate
+        # flagged (no-matching-overload).
+        output_config: Any = (
+            {"effort": "low"} if "claude-haiku-5-5" in self.model else anthropic.omit
+        )
         response = self._client.messages.create(
             model=self.model,
             max_tokens=max_tokens,
             system=system_blocks,
             messages=[{"role": "user", "content": _anthropic_user_content(user, images)}],
+            output_config=output_config,
         )
         self._note_usage(response)
         self.last_stop_reason = _normalise_stop_reason(getattr(response, "stop_reason", None))
@@ -1023,6 +1044,25 @@ class FallbackProvider:
 # ────────────────────────────────────────────────────────────────────
 
 
+def get_llm_environment_variable(role: LLMRole, name: str, *, required: bool) -> str | None:
+    """Value of LLM_<ROLE>_<NAME>, else of the whole chain of roles `role` falls back to."""
+    seen: set[str] = set()
+    cur: str | None = role
+    val: str | None = None
+    while cur and cur not in seen:
+        val = os.environ.get(f"LLM_{cur.upper()}_{name}")
+        if val:
+            break
+        seen.add(cur)
+        cur = _ROLE_ENV_FALLBACK.get(cur)
+    if not val and required:
+        raise RuntimeError(
+            f"Missing env var LLM_{role.upper()}_{name}. "
+            "Set it in .env or export it.",
+        )
+    return val
+
+
 def make_llm_provider(role: LLMRole) -> LLMProvider:
     """Instantiate the LLM provider configured for ``role``.
 
@@ -1050,29 +1090,9 @@ def make_llm_provider(role: LLMRole) -> LLMProvider:
     chain (e.g. ``analysis_judge`` → ``analysis`` → ``extraction``), so a
     deployment that configures only an upstream role still serves the rest.
     """
-    def _env(suffix: str, *, required: bool) -> str | None:
-        # Walk the WHOLE fallback chain, not just one hop: a role can fall back
-        # through another role (e.g. analysis_judge → analysis → extraction), so a
-        # deployment that configures only LLM_EXTRACTION_* still serves the judge.
-        seen: set[str] = set()
-        cur: str | None = role
-        val: str | None = None
-        while cur and cur not in seen:
-            val = os.environ.get(f"LLM_{cur.upper()}_{suffix}")
-            if val:
-                break
-            seen.add(cur)
-            cur = _ROLE_ENV_FALLBACK.get(cur)
-        if not val and required:
-            raise RuntimeError(
-                f"Missing env var LLM_{role.upper()}_{suffix}. "
-                "Set it in .env or export it.",
-            )
-        return val
-
-    provider = (_env("PROVIDER", required=False) or "anthropic").strip().lower()
-    model = _env("MODEL", required=True)
-    api_key = _env("API_KEY", required=True)
+    provider = (get_llm_environment_variable(role, "PROVIDER", required=False) or "anthropic").strip().lower()
+    model = get_llm_environment_variable(role, "MODEL", required=True)
+    api_key = get_llm_environment_variable(role, "API_KEY", required=True)
     assert model is not None and api_key is not None  # narrow for type-checkers
 
     # Disable a reasoning model's thinking for this role (reasoning models emit
@@ -1082,10 +1102,10 @@ def make_llm_provider(role: LLMRole) -> LLMProvider:
     # nemotron), leaving it on reasons it into an empty response. Harmless on a
     # Claude fallback (AnthropicProvider ignores the flag) and on a non-reasoning
     # model (the switch is a no-op).
-    no_think = (_env("NO_THINK", required=False) or "").strip().lower() in ("1", "true", "yes")
+    no_think = (get_llm_environment_variable(role, "NO_THINK", required=False) or "").strip().lower() in ("1", "true", "yes")
     # Inverse switch: explicitly turn reasoning ON for a role whose model defaults
     # to non-thinking (the adversarial judge).
-    think = (_env("THINK", required=False) or "").strip().lower() in ("1", "true", "yes")
+    think = (get_llm_environment_variable(role, "THINK", required=False) or "").strip().lower() in ("1", "true", "yes")
     # An explicit THINK=true overrides NO_THINK. This matters because a role can
     # INHERIT NO_THINK from its fallback role (_ROLE_ENV_FALLBACK) — e.g. the
     # judge (analysis_judge) inherits LLM_ANALYSIS_NO_THINK=true — but must still
@@ -1095,7 +1115,7 @@ def make_llm_provider(role: LLMRole) -> LLMProvider:
     # Force OpenRouter to route to a backend that honours `response_format`;
     # without it a "supports structured outputs" model can still land on a
     # backend that ignores the schema → free-form output → truncation.
-    require_params = (_env("REQUIRE_PARAMETERS", required=False) or "").strip().lower() in ("1", "true", "yes")
+    require_params = (get_llm_environment_variable(role, "REQUIRE_PARAMETERS", required=False) or "").strip().lower() in ("1", "true", "yes")
 
     def _construct(
         prov: str, mdl: str, key: str, base_url: str | None, *,
@@ -1122,7 +1142,7 @@ def make_llm_provider(role: LLMRole) -> LLMProvider:
 
     primary = _construct(
         provider, model, api_key,
-        _env("BASE_URL", required=(provider == "openai_compat")),
+        get_llm_environment_variable(role, "BASE_URL", required=(provider == "openai_compat")),
         disable_thinking=no_think,
         enable_thinking=think,
         require_parameters=require_params,
@@ -1133,8 +1153,8 @@ def make_llm_provider(role: LLMRole) -> LLMProvider:
     # this provider so the pipeline never stalls or drops work. A circuit
     # breaker then routes straight to the fallback while the primary stays down.
     # Configure with LLM_<ROLE>_FALLBACK_{PROVIDER,MODEL,API_KEY,BASE_URL}.
-    fb_model = _env("FALLBACK_MODEL", required=False)
-    fb_key = _env("FALLBACK_API_KEY", required=False)
+    fb_model = get_llm_environment_variable(role, "FALLBACK_MODEL", required=False)
+    fb_key = get_llm_environment_variable(role, "FALLBACK_API_KEY", required=False)
     if bool(fb_model) != bool(fb_key):
         # A half-set fallback (e.g. a typo'd key var) would otherwise silently
         # run a bare cheap primary with NO fallback and NO breaker — the exact
@@ -1146,9 +1166,9 @@ def make_llm_provider(role: LLMRole) -> LLMProvider:
             role, fb_model or "(unset)", bool(fb_key),
         )
     if fb_model and fb_key:
-        fb_provider = (_env("FALLBACK_PROVIDER", required=False) or "anthropic").strip().lower()
+        fb_provider = (get_llm_environment_variable(role, "FALLBACK_PROVIDER", required=False) or "anthropic").strip().lower()
         fallback = _construct(
-            fb_provider, fb_model, fb_key, _env("FALLBACK_BASE_URL", required=False),
+            fb_provider, fb_model, fb_key, get_llm_environment_variable(role, "FALLBACK_BASE_URL", required=False),
             disable_thinking=no_think, enable_thinking=think,
             require_parameters=require_params,
         )

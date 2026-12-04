@@ -56,6 +56,7 @@ def test_run_health_sensors_are_registered():
     names = {s.name for s in defs.sensors}
     assert "stuck_run_monitor_sensor" in names
     assert "run_failure_glitchtip_sensor" in names
+    assert "run_logged_errors_glitchtip_sensor" in names
     assert {"run_success_metrics_sensor", "run_failure_metrics_sensor"} <= names
 
 
@@ -82,7 +83,7 @@ def test_sensors_run_on_deploy():
     # Both health sensors must ship RUNNING, or no alert ever fires.
     defs = definitions.defs()
     by_name = {s.name: s for s in defs.sensors}
-    for name in ("stuck_run_monitor_sensor", "run_failure_glitchtip_sensor"):
+    for name in ("stuck_run_monitor_sensor", "run_failure_glitchtip_sensor", "run_logged_errors_glitchtip_sensor"):
         assert by_name[name].default_status is dg.DefaultSensorStatus.RUNNING
 
 
@@ -202,9 +203,44 @@ def test_run_failure_alert_is_grouped_per_job():
     assert observability_defs.run_failure_alert(run, "a")["fingerprint"] == ["dagster-run-failed|", "idmc_gx"]
 
 
-def _finished(run_id, failed):
+DAY = "2026-11-26"
+DAY_TS = datetime(2026, 11, 26, 5, 38, tzinfo=UTC).timestamp()
+
+
+def _finished(run_id, failed, *, logged_errors=False, end_time=DAY_TS):
     status = dg.DagsterRunStatus.FAILURE if failed else dg.DagsterRunStatus.SUCCESS
-    return SimpleNamespace(dagster_run=SimpleNamespace(run_id=run_id, status=status))
+    tags = {observability_defs.LOGGED_ERRORS_TAG: "1"} if logged_errors else {}
+    return SimpleNamespace(dagster_run=SimpleNamespace(run_id=run_id, status=status, tags=tags), end_time=end_time)
+
+
+def _repeated_fp(job, start, day=DAY):
+    return ["dagster-repeated-failure|", job, "|", start, "|day=", day]
+
+
+def test_failure_streak_counts_a_success_that_logged_errors():
+    records = [
+        _finished("r3", False, logged_errors=True),
+        _finished("r2", True),
+        _finished("r1", False, logged_errors=True),
+        _finished("r0", False),
+    ]
+    assert observability_defs.failure_streak(records, "r3") == (3, "r1")
+
+
+def test_alert_day_is_the_day_the_run_ended_not_today():
+    records = [_finished("r2", True), _finished("r1", True, end_time=DAY_TS - 86400)]
+    assert observability_defs.alert_day(records, "r1", DAY_TS) == "2026-11-25"
+    assert observability_defs.alert_day(records, "gone", DAY_TS) == DAY
+
+
+def test_logged_errors_keeps_error_lines_and_skips_dagster_events():
+    entries = [
+        SimpleNamespace(dagster_event=None, level=20, user_message="fetching"),
+        SimpleNamespace(dagster_event=None, level=40, user_message="feed request failed"),
+        SimpleNamespace(dagster_event=None, level="CRITICAL", user_message="worse"),
+        SimpleNamespace(dagster_event=object(), level=40, user_message="STEP_FAILURE, then retried"),
+    ]
+    assert observability_defs.logged_errors(entries) == ["feed request failed", "worse"]
 
 
 def test_failure_streak_counts_leading_failures_newest_first():
@@ -222,14 +258,31 @@ def test_failure_streak_past_the_lookback_has_no_start(monkeypatch):
 
 def test_repeated_failure_alert_fires_from_the_second_failure_once_per_streak():
     run = SimpleNamespace(run_id="r3", job_name="idmc_gx")
-    assert observability_defs.repeated_failure_alert(run, 1, "r3", "boom") is None
-    second = observability_defs.repeated_failure_alert(run, 2, "r2", "boom")
-    third = observability_defs.repeated_failure_alert(SimpleNamespace(run_id="r4", job_name="idmc_gx"), 3, "r2", "boom")
-    assert second["fingerprint"] == third["fingerprint"] == ["dagster-repeated-failure|", "idmc_gx", "|", "r2"]
+    assert observability_defs.repeated_failure_alert(run, 1, "r3", "boom", DAY) is None
+    second = observability_defs.repeated_failure_alert(run, 2, "r2", "boom", DAY)
+    third = observability_defs.repeated_failure_alert(
+        SimpleNamespace(run_id="r4", job_name="idmc_gx"), 3, "r2", "boom", DAY
+    )
+    assert second["fingerprint"] == third["fingerprint"] == _repeated_fp("idmc_gx", "r2")
     assert second["message"].startswith("Dagster job failing repeatedly: idmc_gx failed its last 2 runs")
     assert second["tags"]["failure_streak"] == "2"
-    # Past the lookback the start is unknown: no new fingerprint, so no second issue.
-    assert observability_defs.repeated_failure_alert(run, 50, None, "boom") is None
+
+
+def test_repeated_failure_alert_opens_a_new_issue_each_day_the_streak_goes_on():
+    run = SimpleNamespace(run_id="r9", job_name="idmc_gx")
+    today = observability_defs.repeated_failure_alert(run, 5, "r2", "boom", "2026-11-25")
+    tomorrow = observability_defs.repeated_failure_alert(run, 6, "r2", "boom", "2026-11-26")
+    assert today["fingerprint"] != tomorrow["fingerprint"]
+    # Past the lookback the start is unknown: still one issue a day, not silence.
+    long_a = observability_defs.repeated_failure_alert(run, 50, None, "boom", "2026-11-27")
+    long_b = observability_defs.repeated_failure_alert(run, 50, None, "boom", "2026-11-27")
+    assert long_a["fingerprint"] == long_b["fingerprint"] == _repeated_fp("idmc_gx", "long-streak", "2026-11-27")
+
+
+def test_repeated_failure_alert_says_when_the_runs_only_logged_errors():
+    run = SimpleNamespace(run_id="r3", job_name="darfur24_ingest")
+    alert = observability_defs.repeated_failure_alert(run, 2, "r2", "429", DAY, failed=False)
+    assert alert["message"] == "Dagster job failing repeatedly: darfur24_ingest logged errors on its last 2 runs — 429"
 
 
 def test_failure_streak_counts_from_the_triggering_run_not_a_later_success():
@@ -240,17 +293,18 @@ def test_failure_streak_counts_from_the_triggering_run_not_a_later_success():
     assert observability_defs.failure_streak(records, "unknown") == (0, None)
 
 
-def test_long_streak_keeps_one_issue(monkeypatch):
+def test_long_streak_opens_at_most_two_issues_a_day(monkeypatch):
     monkeypatch.setattr(observability_defs, "FAILURE_STREAK_LOOKBACK", 3)
     run = SimpleNamespace(run_id="r2", job_name="idmc_gx")
     fingerprints = set()
     for n in range(1, 6):  # streak grows 1..5 with a lookback of 3
         records = [_finished(f"r{i}", True) for i in range(n, 0, -1)]
         streak, start = observability_defs.failure_streak(records, f"r{n}")
-        alert = observability_defs.repeated_failure_alert(run, streak, start, "boom")
+        alert = observability_defs.repeated_failure_alert(run, streak, start, "boom", DAY)
         if alert:
             fingerprints.add(tuple(alert["fingerprint"]))
-    assert fingerprints == {("dagster-repeated-failure|", "idmc_gx", "|", "r1")}
+    # Within one day: the issue of the known start, then one for the long streak.
+    assert fingerprints == {tuple(_repeated_fp("idmc_gx", "r1")), tuple(_repeated_fp("idmc_gx", "long-streak"))}
 
 
 def test_run_failure_sensor_alerts_on_a_streak_a_later_success_came_after(monkeypatch):
@@ -264,7 +318,7 @@ def test_run_failure_sensor_alerts_on_a_streak_a_later_success_came_after(monkey
     context = SimpleNamespace(dagster_run=run, failure_event=SimpleNamespace(message="boom"), instance=instance)
     observability_defs.run_failure_glitchtip_sensor._run_status_sensor_fn(context)
     assert [level for _, level, _ in sent] == ["error", "fatal"]
-    assert sent[1][2] == ["dagster-repeated-failure|", "idmc_gx", "|", "r2"]
+    assert sent[1][2] == _repeated_fp("idmc_gx", "r2")
 
 
 def test_run_failure_sensor_sends_the_repeated_alert_when_the_last_run_failed(monkeypatch):
@@ -278,7 +332,7 @@ def test_run_failure_sensor_sends_the_repeated_alert_when_the_last_run_failed(mo
     context = SimpleNamespace(dagster_run=run, failure_event=SimpleNamespace(message="boom"), instance=instance)
     observability_defs.run_failure_glitchtip_sensor._run_status_sensor_fn(context)
     assert [level for _, level, _ in sent] == ["error", "fatal"]
-    assert sent[1][2] == ["dagster-repeated-failure|", "idmc_gx", "|", "r2"]
+    assert sent[1][2] == _repeated_fp("idmc_gx", "r2")
 
 
 class _CapturingTransport(sentry_sdk.transport.Transport):
@@ -434,7 +488,7 @@ def test_dagster_log_lines_reach_glitchtip_with_the_job_step_fingerprint(monkeyp
     assert events[0]["tags"]["run_id"] == "e209a4cf-7912-4877-b4e8-93b9e18cf29b"
 
 
-def test_delayed_callback_on_a_cut_off_history_opens_no_second_issue(monkeypatch):
+def test_delayed_callback_on_a_cut_off_history_is_not_taken_for_a_new_streak(monkeypatch):
     # 100 failures in a row (r100 newest). The query returns only the 70 newest
     # (r100..r31). A delayed callback for r70 sees r70..r31, all failures, and the
     # history is cut off: the streak's start is unknown, so no new fingerprint.
@@ -443,7 +497,9 @@ def test_delayed_callback_on_a_cut_off_history_opens_no_second_issue(monkeypatch
     assert len(records) == 70
     assert observability_defs.failure_streak(records, "r70", 70) == (40, None)
     run = SimpleNamespace(run_id="r70", job_name="idmc_gx")
-    assert observability_defs.repeated_failure_alert(run, 40, None, "boom") is None
+    # It joins that day's long-streak issue; it does not open one keyed on r31.
+    late = observability_defs.repeated_failure_alert(run, 40, None, "boom", DAY)
+    assert late["fingerprint"] == _repeated_fp("idmc_gx", "long-streak")
 
 
 def test_a_short_history_is_not_cut_off():
@@ -461,7 +517,7 @@ def test_a_streak_that_ends_inside_a_full_history_keeps_its_start():
     assert observability_defs.failure_streak(records, "r70", 70) == (10, "r61")
 
 
-def test_run_failure_sensor_sends_no_repeated_alert_for_a_delayed_callback_on_a_cut_off_history(monkeypatch):
+def test_run_failure_sensor_files_a_delayed_callback_on_a_cut_off_history_under_its_own_day(monkeypatch):
     sent = []
     monkeypatch.setattr(
         observability_defs, "capture_message", lambda msg, **kw: sent.append((msg, kw.get("level"), kw.get("fingerprint")))
@@ -473,4 +529,130 @@ def test_run_failure_sensor_sends_no_repeated_alert_for_a_delayed_callback_on_a_
     instance = SimpleNamespace(get_run_records=lambda **kw: records)
     context = SimpleNamespace(dagster_run=run, failure_event=SimpleNamespace(message="boom"), instance=instance)
     observability_defs.run_failure_glitchtip_sensor._run_status_sensor_fn(context)
+    assert [level for _, level, _ in sent] == ["error", "fatal"]
+    assert sent[1][2] == _repeated_fp("idmc_gx", "long-streak")
+
+
+def test_a_job_that_logs_errors_but_never_fails_alerts_on_its_second_run(monkeypatch):
+    # The darfur24 case: the connector catches the 429, logs it and returns
+    # nothing, so every run succeeds. Real job, real instance, real event log.
+    sent = []
+    monkeypatch.setattr(
+        observability_defs, "capture_message", lambda msg, **kw: sent.append((msg, kw.get("level"), kw.get("fingerprint")))
+    )
+    state = {"broken": True}
+
+    @dg.op
+    def fetch(context):
+        if state["broken"]:
+            context.log.error("[DARFUR24] feed request failed: 429 Too Many Requests")
+
+    @dg.job
+    def flaky_ingest():
+        fetch()
+
+    def handle(result):
+        ctx = SimpleNamespace(dagster_run=result.dagster_run, instance=instance)
+        observability_defs.run_logged_errors_glitchtip_sensor._run_status_sensor_fn(ctx)
+
+    with dg.DagsterInstance.ephemeral() as instance:
+        first = flaky_ingest.execute_in_process(instance=instance)
+        handle(first)
+        assert sent == []  # one bad run is not a streak
+        assert instance.get_run_by_id(first.run_id).tags[observability_defs.LOGGED_ERRORS_TAG] == "1"
+
+        second = flaky_ingest.execute_in_process(instance=instance)
+        handle(second)
+        assert len(sent) == 1
+        message, level, fingerprint = sent[0]
+        assert level == "fatal"
+        assert message.startswith("Dagster job failing repeatedly: flaky_ingest logged errors on its last 2 runs")
+        assert fingerprint[:4] == ["dagster-repeated-failure|", "flaky_ingest", "|", first.run_id]
+
+        state["broken"] = False
+        clean = flaky_ingest.execute_in_process(instance=instance)
+        handle(clean)
+        assert len(sent) == 1
+        assert observability_defs.LOGGED_ERRORS_TAG not in instance.get_run_by_id(clean.run_id).tags
+
+        # Broken again after a recovery: a new streak, so a new issue.
+        state["broken"] = True
+        handle(flaky_ingest.execute_in_process(instance=instance))
+        fifth = flaky_ingest.execute_in_process(instance=instance)
+        handle(fifth)
+        assert len(sent) == 2
+        assert sent[1][2][3] != first.run_id
+
+
+def test_streak_head_is_the_newest_run_of_the_bad_block():
+    records = [_finished("r5", False), _finished("r4", True), _finished("r3", False, logged_errors=True), _finished("r2", False)]
+    assert observability_defs.streak_head(records, "r3") == "r4"
+    assert observability_defs.streak_head(records, "r4") == "r4"
+    assert observability_defs.streak_head(records, "r2") == "r2"  # a clean run is its own head
+    assert observability_defs.streak_head(records, "gone") == "gone"
+
+
+def test_a_failure_handled_before_the_earlier_logged_error_run_still_alerts(monkeypatch):
+    # r1 succeeded with errors, r2 failed. The failure sensor handles r2 first:
+    # r1 is not tagged yet, so it sees a streak of one and sends no repeated
+    # alert. When the success sensor then tags r1, it must send it.
+    sent = []
+    monkeypatch.setattr(
+        observability_defs, "capture_message", lambda msg, **kw: sent.append((msg, kw.get("level"), kw.get("fingerprint")))
+    )
+    r1 = _finished("r1", False)
+    r2 = _finished("r2", True)
+    records = [r2, r1, _finished("r0", False)]
+    r1.dagster_run.job_name = r2.dagster_run.job_name = "darfur24_ingest"
+
+    def add_run_tags(run_id, tags):
+        r1.dagster_run.tags.update(tags)
+
+    instance = SimpleNamespace(
+        get_run_records=lambda **kw: records,
+        all_logs=lambda run_id: [SimpleNamespace(dagster_event=None, level=40, user_message="429")],
+        add_run_tags=add_run_tags,
+    )
+    failure_ctx = SimpleNamespace(dagster_run=r2.dagster_run, failure_event=SimpleNamespace(message="boom"), instance=instance)
+    observability_defs.run_failure_glitchtip_sensor._run_status_sensor_fn(failure_ctx)
     assert [level for _, level, _ in sent] == ["error"]
+
+    success_ctx = SimpleNamespace(dagster_run=r1.dagster_run, instance=instance)
+    observability_defs.run_logged_errors_glitchtip_sensor._run_status_sensor_fn(success_ctx)
+    assert [level for _, level, _ in sent] == ["error", "fatal"]
+    assert sent[1][2] == _repeated_fp("darfur24_ingest", "r1")
+    assert "last 2 runs" in sent[1][0]
+
+
+def test_a_connector_module_logger_reaches_the_event_log_and_the_sensor(monkeypatch):
+    # Connectors log with logging.getLogger("clear_pipeline.…"), not context.log.
+    # Those lines enter the event log only through python_logs in dagster.yaml:
+    # this test loads the baked deploy/dagster.yaml setting, so dropping it fails here.
+    import logging
+    import pathlib
+
+    import yaml
+
+    sent = []
+    monkeypatch.setattr(
+        observability_defs, "capture_message", lambda msg, **kw: sent.append((msg, kw.get("level"), kw.get("fingerprint")))
+    )
+    config = yaml.safe_load((pathlib.Path(__file__).parent.parent / "deploy" / "dagster.yaml").read_text())
+    assert "clear_pipeline" in config["python_logs"]["managed_python_loggers"]
+    module_logger = logging.getLogger("clear_pipeline.providers.darfur24")
+
+    @dg.op
+    def fetch():
+        module_logger.error("[DARFUR24] feed request failed: 429 Too Many Requests")
+
+    @dg.job
+    def module_logger_ingest():
+        fetch()
+
+    with dg.instance_for_test(overrides={"python_logs": config["python_logs"]}) as instance:
+        for _ in range(2):
+            result = module_logger_ingest.execute_in_process(instance=instance)
+            ctx = SimpleNamespace(dagster_run=result.dagster_run, instance=instance)
+            observability_defs.run_logged_errors_glitchtip_sensor._run_status_sensor_fn(ctx)
+    assert len(sent) == 1
+    assert "module_logger_ingest logged errors on its last 2 runs" in sent[0][0]

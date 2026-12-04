@@ -1,5 +1,5 @@
 """The PyIceberg SQL catalog and warehouse shared by the pipeline's Iceberg tables,
-and the helpers that create and evolve them."""
+and the helpers that create, evolve and overwrite them."""
 
 import os
 
@@ -73,3 +73,13 @@ def snapshot_predates_schema(table: Table) -> bool:
     such a snapshot. Keyed on `schema_id`, so a run that died between evolving and rewriting resumes."""
     snapshot = table.current_snapshot()
     return snapshot is not None and snapshot.schema_id != table.metadata.current_schema_id
+
+
+def overwrite(table: Table, rows: list[dict]) -> None:
+    """Replace the whole table with `rows`, in one commit.
+    Raises instead of emptying a filled table."""
+    import pyarrow as pa  # lazy — keep the heavy arrow import out of module load
+
+    if not rows and table.scan(limit=1).to_arrow().num_rows:
+        raise ValueError(f"refusing to overwrite {table.name()} with 0 rows")
+    table.overwrite(pa.Table.from_pylist(rows, schema=table.schema().as_arrow()))

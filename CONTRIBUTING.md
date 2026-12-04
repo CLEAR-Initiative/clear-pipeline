@@ -16,6 +16,7 @@ cd clear-pipeline
 uv sync                            # dependencies plus the dev group (dagster-dg-cli, pytest, ty)
 uv run --frozen pytest -q          # the test suite, as CI runs it
 uvx ruff@0.16.9 check src tests    # lint, at the version CI pins
+uv run --frozen python scripts/ty_baseline.py  # type check: fails on a ty diagnostic not in the baseline
 uv run dg check defs               # check that every Dagster definition loads
 uv run dg dev                      # the Dagster UI at http://localhost:3000
 ```
@@ -72,9 +73,12 @@ Run the same checks CI runs ([`.github/workflows/check.yml`](.github/workflows/c
 ```bash
 uv run --frozen pytest -q
 uvx ruff@0.16.9 check src tests
+uv run --frozen python scripts/ty_baseline.py
 ```
 
 Ruff is pinned to 0.16.9. Use that version so your result matches CI.
+
+ty is pinned to 0.0.79 in `scripts/ty_baseline.py`. CI fails on a ty diagnostic that is not in `ty-baseline.json`. Fix the new diagnostic; do not add `# type: ignore` or `# noqa`. After you fix baseline diagnostics, run `uv run --frozen python scripts/ty_baseline.py --update` to lower the baseline.
 
 ### Commit messages
 
@@ -90,7 +94,8 @@ PRs are squash-merged, so the PR title becomes the commit on `dev`. Give it the 
 
 ### Review and merge
 
-- Every PR into `dev` runs pytest and ruff (`Check`). `Check` also fails while the PR description's **Manual deploy steps** section is blank: write "None", or list each step the code needs but no code performs (for example a clear-api `data_sources` row) with its exact command, a `- [ ] dev` and a `- [ ] prod` checkbox, and a link to the ticket that tracks the prod step. You own each step until prod is ticked.
+- Every PR into `dev` runs pytest, ruff and ty against its baseline (`Check`). `Check` also fails while the PR description's **Manual deploy steps** section is blank: write "None", or list each step the code needs but no code performs (for example a clear-api `data_sources` row) with its exact command, a `- [ ] dev` and a `- [ ] prod` checkbox, and a link to the ticket that tracks the prod step. You own each step until prod is ticked.
+- If a PR into `dev` is opened without the section (`gh pr create --body` skips the template), `pr-body.yml` adds an empty one and comments. Write exactly `None` when nothing is done by hand; a reason that names `dev`, `prod` or `staging` is read as a step.
 - [Greptile](https://www.greptile.com/) reviews PRs automatically. A workflow ([`bot-greptile-automerge.yml`](.github/workflows/bot-greptile-automerge.yml)) squash-merges the PR once Greptile has reviewed its latest commit with no unresolved P0/P1 findings and the required checks pass. P2 findings don't block.
 - Add the `no-automerge` label to keep a PR for a human.
 - PRs from forks, drafts and bot authors are never auto-merged. A maintainer merges them.

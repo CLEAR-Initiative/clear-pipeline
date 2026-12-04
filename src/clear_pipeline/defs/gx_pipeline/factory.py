@@ -43,17 +43,6 @@ Simplifications, each with an upgrade path (details in the doc §5):
     clear-api-resolved location, which only exists post-push). The
     authoritative admin-2 is resolved in ``<source>_push`` instead.
   - No LLM rewrite of merged event title/description — bootstrap only.
-  - Single-flight per source: ``_reconcile``, ``_gold`` and ``_push`` share
-    the ``gx_<source>_gold`` pool, and ``deploy/dagster.yaml`` runs pools at
-    run granularity with a limit of 1, so a run containing any of them queues
-    while another holds the slot. Pools sit on the assets, not the job, so an
-    ad-hoc UI materialization of a subset is queued too (a job run tag would
-    miss it). Load-bearing because ``_reconcile`` read-modify-writes whole
-    groups: Iceberg rejects the stale writer's commit (it validates against
-    the snapshot its table handle read), so an overlap fails a run rather than
-    corrupting gold — but only while the read and the write share one handle,
-    and ``_push`` calls clear-api before its own commit. In-process execution
-    (``dg launch``) skips the run queue and is not guarded.
 """
 
 import uuid
@@ -86,18 +75,21 @@ from clear_pipeline.providers.event import ACTIVE_EVENTS_WINDOW_DAYS
 from clear_pipeline.signals.config import settings
 
 _BRONZE_COLUMNS = ["externalId", "publishedAt", "s3Key"]
-_SILVER_COLUMNS = ["externalId", "signalId", "publishedAt", "title", "description", "severity"]
+_SILVER_COLUMNS = ["externalId", "signalId", "publishedAt", "title", "description", "severity", "envelope"]
 
 # Concurrency pool shared by every asset that writes a source's gold table
-# (see the module docstring and deploy/dagster.yaml's `concurrency.pools`).
+# (see deploy/dagster.yaml's `concurrency.pools`).
 # https://dagster.io/docs/guides/operate/managing-concurrency/concurrency-pools
 def gold_pool(source: str) -> str:
     return f"gx_{source}_gold"
 
-# Re-runs a step that failed on a transient fault, such as an S3 timeout while
-# Iceberg reads table metadata. Only on steps that are safe to re-run: bronze
-# re-polls the same window (its watermark holds until the step succeeds) and
-# gold's upsert is keyed on externalId. Not on push, which writes to clear-api.
+# Re-runs a step that failed on a transient fault while Iceberg reads table
+# metadata: an S3 timeout, or a 403 the S3 gateway sometimes sends for a valid
+# request. The S3 retry in providers/s3.py covers boto3 only, not the pyarrow
+# client Iceberg uses. Only on steps that are safe to re-run: bronze re-polls
+# the same window (its watermark holds until the step succeeds), reconcile's
+# and gold's upserts are keyed on externalId, and temporal and match only read.
+# Not on push, which writes to clear-api.
 GX_RETRY_POLICY = dg.RetryPolicy(max_retries=2, delay=30, backoff=dg.Backoff.EXPONENTIAL)
 
 # The only `resolve_group` verdict that retracts. Any other value keeps the
@@ -149,7 +141,7 @@ def _already_synced(polled_hash: str | None, gold_hash: str | None, pushed_state
 # only for these; all other sources keep the plain silver → reconcile path.
 # NOTE: `iom_dtm_flash_alerts` is deliberately EXCLUDED until its displacement-flows
 # integration lands — do not add it here before then.
-ROUTER_SOURCES: frozenset[str] = frozenset({"sudan_witness"})
+ROUTER_SOURCES: frozenset[str] = frozenset({"sudan_witness", "reliefweb"})
 
 
 def build_gx_source_assets(source: GXSource) -> list:
@@ -216,6 +208,9 @@ def build_gx_source_assets(source: GXSource) -> list:
         rows: list[dict] = []
         written = failed = quarantined = 0
         for record in records:
+            # Bound here so a failure can name the record even when it is
+            # `external_id` or `raw_key` itself that raised.
+            ext_id = key = None
             try:
                 ext_id = source.external_id(record)
                 pub_at = source.published_at(record)
@@ -235,8 +230,17 @@ def build_gx_source_assets(source: GXSource) -> list:
                     lake.write_json(s3, bucket, lake.sidecar_key(key), meta)
                 rows.append({"externalId": ext_id, "publishedAt": pub_at, "s3Key": key})
                 written += 1
-            except Exception:
-                context.log.exception("[%s bronze] failed to write a record", src)
+            except Exception as exc:
+                # A bare "failed to write a record" left the 2026-12-02 S3
+                # outage untraceable (clear #1833, as #1821 for signals).
+                http_status = None
+                response = getattr(exc, "response", None)
+                if isinstance(response, dict):
+                    http_status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                context.log.exception(
+                    "[%s bronze] failed to write a record (external_id=%s key=%s http_status=%s)",
+                    src, ext_id, key, http_status,
+                )
                 failed += 1
 
         # Skip rows Postgres already holds unchanged (their blob was rewritten
@@ -388,6 +392,12 @@ def build_gx_source_assets(source: GXSource) -> list:
                 "lng": intake.lng,
                 "geoparsedData": intake.geoparsed_data,
                 "signalInput": signal_input,
+                # Document segment's envelope (chunks / images / pre-decided route),
+                # carried in a column OF ITS OWN — never inside `signalInput`, which
+                # is the stripped clear-api input the event/gold/push path reads.
+                # `_route`/`_context` restore it via `apply_envelope`. None for a
+                # routed signal (not pre_routed), so existing sources are unchanged.
+                "envelope": intake.envelope_payload() if intake.pre_routed else None,
             })
 
         context.add_output_metadata({"rows": len(rows), "quarantined": quarantined, "id_failed": id_failed})
@@ -453,6 +463,10 @@ def build_gx_source_assets(source: GXSource) -> list:
                 # None) so it is on the routing surface AND carried to the context
                 # branch. A common field, extracted once, shared by both branches.
                 rec.event_type = row.get("eventType")
+                # Restore the document envelope (dropped from `signalInput`): a
+                # pre-routed segment then short-circuits the gate cascade to its
+                # carried occurrence/analysis decision. No-op for a signal row.
+                rec.apply_envelope(row.get("envelope"))
                 d = route(rec, llm=llm, metrics=metrics)
                 occ.append(d.occurrence)
                 ana.append(d.analysis)
@@ -540,13 +554,18 @@ def build_gx_source_assets(source: GXSource) -> list:
             )
             # Classified before the fork (see `_route`) — carry it to the KB chunk.
             rec.event_type = row.get("eventType")
+            # Restore the document envelope so `ingest_intake_records` embeds the
+            # carried chunks (no re-parse) and figure capture sees `rec.images`.
+            rec.apply_envelope(row.get("envelope"))
             records.append(rec)
         summary = ingest_intake_records(records, embedder=make_embedding_provider(), log=context.log)
         context.log.info(
             "[%s context] router context ACTIVE — ingested %d/%d analysis row(s) into the "
-            "knowledgebase (chunks_inserted=%d skipped=%d failed=%d)",
+            "knowledgebase (chunks_inserted=%d skipped=%d failed=%d figures_merged=%d "
+            "countries_aggregated=%d)",
             src, summary["records_ingested"], n, summary["chunks_inserted"],
-            summary["skipped"], summary["failed"],
+            summary["skipped"], summary["failed"], summary["figures_merged"],
+            summary["countries_aggregated"],
         )
         return dg.MaterializeResult(
             metadata={
@@ -556,6 +575,10 @@ def build_gx_source_assets(source: GXSource) -> list:
                 "chunks_inserted": summary["chunks_inserted"],
                 "skipped": summary["skipped"],
                 "failed": summary["failed"],
+                "figures_captured": summary["figures_captured"],
+                "figures_merged": summary["figures_merged"],
+                "datapoints_extracted": summary["datapoints_extracted"],
+                "countries_aggregated": summary["countries_aggregated"],
                 "mode": "active",
             },
         )
@@ -563,6 +586,7 @@ def build_gx_source_assets(source: GXSource) -> list:
     @dg.asset(
         name=f"{src}_reconcile",
         pool=gold_pool(src),
+        retry_policy=GX_RETRY_POLICY,
         group_name=group,
         ins={"silver_df": dg.AssetIn(key=f"{src}_route" if router_on else f"{src}_classify")},
         description=(
@@ -789,6 +813,7 @@ def build_gx_source_assets(source: GXSource) -> list:
     @dg.asset(
         name=f"{src}_temporal",
         group_name=group,
+        retry_policy=GX_RETRY_POLICY,
         ins={"geo_df": dg.AssetIn(key=f"{src}_geo")},
         description="Tag new-vs-merged against gold events still inside the active window (S3, not clear-api).",
     )
@@ -833,6 +858,7 @@ def build_gx_source_assets(source: GXSource) -> list:
     @dg.asset(
         name=f"{src}_match",
         group_name=group,
+        retry_policy=GX_RETRY_POLICY,
         ins={"temporal_df": dg.AssetIn(key=f"{src}_temporal")},
         description="Create-or-merge into a gold-shaped Event (in-memory) — no S3/clear-api write yet.",
     )
@@ -1284,5 +1310,18 @@ def build_gx_source_assets(source: GXSource) -> list:
             job=job,
             default_interval_minutes=poll_interval_minutes,
             default_status=dg.DefaultSensorStatus.RUNNING,
+        ))
+    # A source with a fixed cadence (ReliefWeb's weekly document poll) gets a cron
+    # schedule instead of a poll sensor. Default STOPPED: the full gx run includes
+    # the (unconditional) event push, so it is enabled deliberately — by the
+    # operator for the dev-run validation, then for the production cutover.
+    schedule_cron = getattr(source, "schedule_cron", None)
+    if schedule_cron is not None:
+        defs.append(dg.ScheduleDefinition(
+            name=f"{src}_gx_schedule",
+            job=job,
+            cron_schedule=schedule_cron,
+            execution_timezone="UTC",
+            default_status=dg.DefaultScheduleStatus.STOPPED,
         ))
     return defs

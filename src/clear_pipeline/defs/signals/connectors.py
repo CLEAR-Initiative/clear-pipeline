@@ -69,7 +69,12 @@ from clear_pipeline.providers.clear_api import (
     get_locations_by_level,
     get_source_id_by_name,
 )
-from clear_pipeline.providers.location import LocationsUnavailableError, locate_in_country
+from clear_pipeline.defs.signals.placement import locate_from_text
+from clear_pipeline.providers.location import (
+    LocationsUnavailableError,
+    PlacedBy,
+    Placement,
+)
 from clear_pipeline.providers.signal import build_signal_input
 from clear_pipeline.signals.config import settings
 
@@ -106,6 +111,37 @@ class SignalView:
     raw_context: str = "(no additional context)"
 
 
+@dataclass(frozen=True)
+class PollResult:
+    """What one poll read, for a source that polls several upstreams per window.
+
+    Carried back WITH the records rather than stored anywhere, because
+    ``gdacs_ingest`` runs may overlap: the poll sensor deliberately lets a new run
+    start alongside a STARTED one (see ``poll_sensor._WAITING_STATUSES``). Shared
+    completion state would let an older run's result answer a newer run's
+    question, and the newer run would advance its watermark past a window nobody
+    read — the bug this whole mechanism exists to prevent (clear #1683).
+    """
+
+    records: list[Any]
+    #: False when some of the poll's upstream requests failed, so the records are
+    #: only part of the window and the watermark must not move past it.
+    complete: bool = True
+    #: What went unread, for the held-watermark log line.
+    detail: str = ""
+    #: The lower bound this poll actually used. Only needed when the source had no
+    #: watermark yet and the provider derived the bound from ``now``: an incomplete
+    #: first poll pins it, so the retry doesn't recompute a later one and slide
+    #: past the oldest slice of the backfill window.
+    window_start: datetime | None = None
+
+
+def as_poll_result(raw: "list[Any] | PollResult") -> PollResult:
+    """Normalise a connector's ``poll`` return. A plain list read its whole
+    window: a single-request poll either returns records or raises."""
+    return raw if isinstance(raw, PollResult) else PollResult(records=raw)
+
+
 @runtime_checkable
 class SignalSource(Protocol):
     """Base contract every connector satisfies (drain side)."""
@@ -138,8 +174,10 @@ class LocatingSource(SignalSource, Protocol):
     has no origin/general/destination location, so it pins to a district and
     groups instead of landing as a lone, location-less event."""
 
-    def locate(self, view: SignalView) -> str | None:
-        """Resolve a ``locations.id`` for the signal, or None if nothing fits."""
+    def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
+        """Resolve the signal to a :class:`Placement` (location, how it was
+        placed, geocode misses). ``plan=True`` resolves without writing — a
+        point it would create comes back as ``Placement.planned_landmark``."""
         ...
 
 
@@ -147,8 +185,12 @@ class LocatingSource(SignalSource, Protocol):
 class PollSource(SignalSource, Protocol):
     """A connector that polls an external API and lands raw blobs in the lake."""
 
-    def poll(self, since: datetime | None) -> list[Any]:
-        """Fetch source records published since ``since`` (None = initial lookback)."""
+    def poll(self, since: datetime | None) -> "list[Any] | PollResult":
+        """Fetch source records published since ``since`` (None = initial lookback).
+
+        A plain list means the whole window was read. A source that fans one poll
+        out into several upstream requests (GDACS: one per country) returns a
+        :class:`PollResult` instead, so a half-successful poll can say so."""
         ...
 
     def external_id(self, record: Any) -> str:
@@ -185,7 +227,9 @@ class PollSource(SignalSource, Protocol):
     def post_create(self, record: Any) -> None:
         """Per-record hook after ``createSignal`` succeeds — marks the record seen
         in the source's dedup set so a failed persistence leaves it re-pollable.
-        No-op for sources with no seen-set (Dataminr uses the watermark alone)."""
+        A source with no seen-set returns None. Marking a record seen anywhere
+        EARLIER than here voids the watermark's retry guarantee: the re-poll
+        skips the record and the next clean poll advances past it (clear #1821)."""
         ...
 
     def to_content_update_input(self, input_data: dict, created: dict) -> dict | None:
@@ -247,7 +291,7 @@ class DataminrConnector:
         dataminr.set_last_synced(ts)
 
     def post_create(self, record: Any) -> None:
-        return None  # Dataminr dedups via the watermark — no seen-set to mark
+        dataminr.mark_seen(record.alertId)  # only after createSignal confirmed
 
     def to_content_update_input(self, input_data: dict, created: dict) -> dict | None:
         return None  # Dataminr signals are never revised in place
@@ -356,8 +400,15 @@ class GDACSConnector:
     drained = True
     poll_interval_minutes = settings.gdacs_poll_interval_minutes
 
-    def poll(self, since: datetime | None) -> list[Any]:
-        return gdacs.fetch_gdacs_events(since=since)
+    def poll(self, since: datetime | None) -> PollResult:
+        # One request per configured country, so a poll can half-succeed.
+        events, unread, window_start = gdacs.fetch_gdacs_events(since=since)
+        return PollResult(
+            records=events,
+            complete=not unread,
+            detail=f"countries not read: {', '.join(unread)}",
+            window_start=window_start,
+        )
 
     def external_id(self, record: Any) -> str:
         return record["gdacs_id"]
@@ -432,7 +483,7 @@ class Darfur24Connector:
         # so a darfur24 signal never ends up location-less (expo-385).
         return darfur24.build_darfur24_signal_input(record, api_source_id, None)
 
-    def locate(self, view: SignalView) -> str | None:
+    def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
         """Every article on this feed is about Sudan, but carries no
         coordinates: resolve the most specific state or district Claude can
         match in the text, geocode the place it names to a point inside that
@@ -441,13 +492,14 @@ class Darfur24Connector:
         (grouping keys on district)."""
         # Errors propagate: a locations outage defers the article (the drain), where
         # a country pin, or none, would lose its district for good.
-        return locate_in_country(
+        return locate_from_text(
             view.title,
             # The uncut article: a district named only after the first 500
             # characters would otherwise be missed.
             view.full_text or view.description,
             settings.darfur24_default_country,
             country_code=settings.darfur24_country_code or None,
+            plan=plan,
         )
 
     def last_synced(self) -> datetime | None:
@@ -576,13 +628,13 @@ class InsoConnector:
             url=created.get("url"),
         )
 
-    def locate(self, view: SignalView) -> str | None:
+    def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
         """Most specific state/district in the report's country, geocoded to a
         point when the country has an ISO2, else the country itself. Reads the
         incident's own title and description (written by extraction), not the
         report: one email spans several places."""
         if not view.location_name:
-            return None
+            return Placement(None, PlacedBy.NONE)
         if self._countries is None:
             try:
                 self._countries = get_locations_by_level(0)
@@ -591,10 +643,12 @@ class InsoConnector:
         country = inso.match_country(view.location_name, self._countries)
         if country is None:  # gx quarantines an unknown country, so only a renamed L0 lands here
             logger.warning("[inso] country %r matches no L0 location", view.location_name)
-            return None
+            return Placement(None, PlacedBy.NONE)
         # Errors propagate: a locations outage defers the incident (the drain), where
         # a country pin, or none, would lose its district for good.
-        return locate_in_country(view.title, view.description, country.name, country_code=country.iso2)
+        return locate_from_text(
+            view.title, view.description, country.name, country_code=country.iso2, plan=plan,
+        )
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -628,18 +682,19 @@ class IOMDTMFlashAlertsConnector:
             url=parsed.get("field_report_file"),
         )
 
-    def locate(self, view: SignalView) -> str | None:
+    def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
         """Most specific state/district in the bulletin's country, geocoded to a point if it has an ISO2,
         else the country itself. Pinned to the displacement's origin: the summary also lists where people went."""
         if not view.location_name:
-            return None
+            return Placement(None, PlacedBy.NONE)
         # Errors propagate: a locations outage defers the bulletin (the drain), where
         # a country pin, or none, would lose its district for good.
-        return locate_in_country(
+        return locate_from_text(
             view.title,
             view.description,
             view.location_name,
             country_code=settings.iom_dtm_flash_alerts_country_codes.get(view.location_name),
+            plan=plan,
         )
 
 
@@ -695,16 +750,17 @@ class SudanWarXConnector:
     drained = True
     poll_interval_minutes = settings.manual_poll_interval_minutes  # shared drain sensor
 
-    def locate(self, view: SignalView) -> str | None:
+    def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
         """Every post on this feed is about Sudan, but the poller sends no
         location: resolve the most specific Sudanese state/district Claude can
         match in the (mostly Arabic) text, geocode the place it names down to
         a point inside that area, else Sudan itself."""
-        return locate_in_country(
+        return locate_from_text(
             view.title,
             view.description,
             settings.sudan_war_x_default_country,
             country_code=settings.sudan_war_x_country_code or None,
+            plan=plan,
         )
 
     def project(self, record: Any, created: dict) -> SignalView:

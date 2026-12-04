@@ -48,7 +48,7 @@ Code lives in [`src/clear_pipeline/defs/`](src/clear_pipeline/defs/), one packag
 | **Task Worker** ([`defs/tasks`](src/clear_pipeline/defs/tasks)) | clear-api's generic Task queue | Completed Tasks | `drain_tasks` | Sensor; no Task kind is registered today |
 | **Evals** ([`defs/evals`](src/clear_pipeline/defs/evals)) | Non-sensitive PDFs in `evals/reports/` | A leaderboard of cheaper models vs Claude (local only) | `model_replacement_eval` | Manual; see [evals/README.md](evals/README.md) |
 
-How the knowledge-base chain works: ReliefWeb metadata and PDFs land in S3, then PDF text, then 800-token chunks, then LLM contextualisation and tag extraction, then embeddings, then `upsertKnowledgebaseChunks` in clear-api. In parallel, a six-domain datapoint extraction writes `report_datapoints`, and clear-api rolls them up at four tiers. See [docs/humanitarian-datapoint-extraction.md](docs/humanitarian-datapoint-extraction.md).
+How the knowledge-base chain works: ReliefWeb metadata and PDFs land in S3, then PDF text, then 140-token chunks, then LLM contextualisation and tag extraction, then embeddings, then `upsertKnowledgebaseChunks` in clear-api. In parallel, a six-domain datapoint extraction writes `report_datapoints`, and clear-api rolls them up at four tiers. See [docs/humanitarian-datapoint-extraction.md](docs/humanitarian-datapoint-extraction.md).
 
 ### Things to know before changing code
 
@@ -107,6 +107,7 @@ These are the same commands CI runs ([`.github/workflows/check.yml`](.github/wor
 ```bash
 uv run --frozen pytest -q
 uvx ruff@0.16.9 check src tests
+uv run --frozen python scripts/ty_baseline.py
 ```
 
 ## Project layout

@@ -101,7 +101,7 @@ data-coverage and data-quality gap for datapoint extraction and RAG.
 ## 3. Current state (code)
 
 - `defs/knowledgebase/_pdf_extract.py` → `extract_pages()` = text only.
-- `chunks.py` (800-token windows, page-range preserved) → `enrich.py` tags
+- `chunks.py` (140-token windows, page-range preserved) → `enrich.py` tags
   `locationIds` / `eventTypes` / `needSectors` / `timeRange` → `providers/embedding.py`
   (provider, **dim 1024**) → `upsert.py` writes chunk + embedding + those metadata fields.
 - Whitespace/empty pages are dropped — those are precisely the infographic/scanned pages.

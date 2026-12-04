@@ -136,19 +136,109 @@ def _parse_item(item: ET.Element) -> dict | None:
     }
 
 
+# The site sits behind Deflect (DDoS protection), which throttles anonymous
+# clients. Say who we are so the operator can allow or contact us.
+_USER_AGENT = "CLEAR-pipeline/1.0 (+https://clearinitiative.io; humanitarian early warning)"
+
+# Redis keys for a feed's health, one set per feed URL so that a healthy feed
+# cannot hide a broken one. `failing_since` is set by the first failed fetch
+# and deleted by the next usable one. `backoff_until` holds the site's
+# Retry-After and expires by itself. `stale_alerted` keeps the stale error to
+# one per outage.
+_MAX_BACKOFF_SECONDS = 6 * 3600
+
+
+def _failing_since_key(url: str) -> str:
+    return f"darfur24:failing_since:{url}"
+
+
+def _backoff_key(url: str) -> str:
+    return f"darfur24:backoff_until:{url}"
+
+
+def _stale_alerted_key(url: str) -> str:
+    return f"darfur24:stale_alerted:{url}"
+
+
+def _is_transient(error: httpx.HTTPError) -> bool:
+    """True for a failure the next poll normally recovers from: throttling,
+    a server error, or a network fault. A 403 or 404 is not transient."""
+    if isinstance(error, httpx.HTTPStatusError):
+        status = error.response.status_code
+        return status == 429 or status >= 500
+    return True
+
+
+def _retry_after_seconds(response: httpx.Response) -> int | None:
+    """The Retry-After header as seconds, capped; None when absent or invalid."""
+    raw = (response.headers.get("Retry-After") or "").strip()
+    if not raw:
+        return None
+    if raw.isdigit():
+        seconds = int(raw)
+    else:
+        try:
+            seconds = int((parsedate_to_datetime(raw) - datetime.now(UTC)).total_seconds())
+        except (ValueError, TypeError):
+            return None
+    return min(seconds, _MAX_BACKOFF_SECONDS) if seconds > 0 else None
+
+
+def _record_fetch_ok(url: str) -> None:
+    _redis.delete(_failing_since_key(url), _stale_alerted_key(url))
+
+
+def _alert_if_stale(url: str, reason: object) -> None:
+    """Log one error per outage when `url` has failed for longer than
+    `darfur24_stale_alert_hours`. Makes no request."""
+    since_raw = _redis.get(_failing_since_key(url))
+    if not since_raw:
+        return
+    since = datetime.fromisoformat(since_raw)
+    hours = (datetime.now(UTC) - since).total_seconds() / 3600
+    if hours >= settings.darfur24_stale_alert_hours and _redis.set(_stale_alerted_key(url), "1", nx=True):
+        logger.error(
+            "[DARFUR24] feed is stale: no usable fetch of %s since %s (%.1f hours). Last failure: %s",
+            url, since.isoformat(), hours, reason,
+        )
+
+
+def _record_fetch_failed(url: str, reason: object) -> None:
+    """Log a failure the next poll may recover from as a warning, and start
+    the outage clock if it is not running."""
+    _redis.set(_failing_since_key(url), datetime.now(UTC).isoformat(), nx=True)
+    logger.warning("[DARFUR24] feed request failed for %s: %s", url, reason)
+    _alert_if_stale(url, reason)
+
+
 def _fetch_feed(url: str) -> str | None:
     """Fetch one RSS feed; returns the response body or None on failure."""
+    if _redis.exists(_backoff_key(url)):
+        logger.info("[DARFUR24] Skipping %s: the site asked us to wait (Retry-After)", url)
+        # The outage clock keeps running while we wait.
+        _alert_if_stale(url, "waiting for Retry-After")
+        return None
+
     logger.info("[DARFUR24] Fetching feed url=%s", url)
     try:
-        resp = httpx.get(url, timeout=30, follow_redirects=True)
+        resp = httpx.get(url, timeout=30, follow_redirects=True, headers={"User-Agent": _USER_AGENT})
         resp.raise_for_status()
     except httpx.HTTPError as e:
-        logger.error("[DARFUR24] feed request failed for %s: %s", url, e)
+        if not _is_transient(e):
+            logger.error("[DARFUR24] feed request failed for %s: %s", url, e)
+            return None
+        if isinstance(e, httpx.HTTPStatusError):
+            wait = _retry_after_seconds(e.response)
+            if wait:
+                _redis.setex(_backoff_key(url), wait, "1")
+        _record_fetch_failed(url, e)
         return None
 
     if not resp.text.strip():
-        logger.warning("[DARFUR24] empty response for %s (status=%d)", url, resp.status_code)
+        # An empty 200 is not a usable feed: it must not reset the outage clock.
+        _record_fetch_failed(url, f"empty response (status={resp.status_code})")
         return None
+    _record_fetch_ok(url)
     return resp.text
 
 

@@ -1,0 +1,426 @@
+{
+  "source": {
+    "what": "Fixture copy — structure only, prose removed.",
+    "owner": "see the real artifact in the S3 store",
+    "regenerate": "uv run python scripts/build_artifact_fixtures.py --from <export dir>"
+  },
+  "hierarchy": "Task > Level1 > Level2 > Level3",
+  "counts": {
+    "tasks": 3,
+    "l1": 22,
+    "l2": 13,
+    "l3": 6
+  },
+  "nodes": [
+    {
+      "task": "Pillars 1D",
+      "level": 1,
+      "name": "Casualties",
+      "l1": "Casualties",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Casualties>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 2,
+      "name": "Dead",
+      "l1": "Casualties",
+      "l2": "Dead",
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Dead>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 3,
+      "name": "Bereaved Household Impacts",
+      "l1": "Casualties",
+      "l2": "Dead",
+      "l3": "Bereaved Household Impacts",
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Bereaved Household Impacts>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 3,
+      "name": "Fatality Reporting Dynamics",
+      "l1": "Casualties",
+      "l2": "Dead",
+      "l3": "Fatality Reporting Dynamics",
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Fatality Reporting Dynamics>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 3,
+      "name": "Multi-Source Count Discrepancies",
+      "l1": "Casualties",
+      "l2": "Dead",
+      "l3": "Multi-Source Count Discrepancies",
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Multi-Source Count Discrepancies>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 3,
+      "name": "Remains Recovery And Identification",
+      "l1": "Casualties",
+      "l2": "Dead",
+      "l3": "Remains Recovery And Identification",
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Remains Recovery And Identification>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 3,
+      "name": "Unconfirmed Fatality Estimates",
+      "l1": "Casualties",
+      "l2": "Dead",
+      "l3": "Unconfirmed Fatality Estimates",
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Unconfirmed Fatality Estimates>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 3,
+      "name": "Verified Fatality Tallies",
+      "l1": "Casualties",
+      "l2": "Dead",
+      "l3": "Verified Fatality Tallies",
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Verified Fatality Tallies>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 1,
+      "name": "Context",
+      "l1": "Context",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Context>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 2,
+      "name": "Demographic",
+      "l1": "Context",
+      "l2": "Demographic",
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Demographic>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 2,
+      "name": "Economics",
+      "l1": "Context",
+      "l2": "Economics",
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Economics>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 2,
+      "name": "Environment",
+      "l1": "Context",
+      "l2": "Environment",
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Environment>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 2,
+      "name": "Humanitarian coordination",
+      "l1": "Context",
+      "l2": "Humanitarian coordination",
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Humanitarian coordination>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 2,
+      "name": "Infrastructure & technology",
+      "l1": "Context",
+      "l2": "Infrastructure & technology",
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Infrastructure & technology>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 2,
+      "name": "Legal & policy",
+      "l1": "Context",
+      "l2": "Legal & policy",
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Legal & policy>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 2,
+      "name": "Politics",
+      "l1": "Context",
+      "l2": "Politics",
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Politics>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 2,
+      "name": "Security",
+      "l1": "Context",
+      "l2": "Security",
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Security>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 2,
+      "name": "Socio-cultural",
+      "l1": "Context",
+      "l2": "Socio-cultural",
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Socio-cultural>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 1,
+      "name": "Displacement",
+      "l1": "Displacement",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Displacement>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 2,
+      "name": "Intentions",
+      "l1": "Displacement",
+      "l2": "Intentions",
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Intentions>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 2,
+      "name": "Push factors",
+      "l1": "Displacement",
+      "l2": "Push factors",
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Push factors>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 1,
+      "name": "Humanitarian Access",
+      "l1": "Humanitarian Access",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Humanitarian Access>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 1,
+      "name": "Information And Communication",
+      "l1": "Information And Communication",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Information And Communication>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 1,
+      "name": "Operational Capacity",
+      "l1": "Operational Capacity",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Operational Capacity>"
+    },
+    {
+      "task": "Pillars 1D",
+      "level": 1,
+      "name": "Shock-Event",
+      "l1": "Shock-Event",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Shock-Event>"
+    },
+    {
+      "task": "Pillars 2D",
+      "level": 1,
+      "name": "Capacities & Response",
+      "l1": "Capacities & Response",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Capacities & Response>"
+    },
+    {
+      "task": "Pillars 2D",
+      "level": 1,
+      "name": "Humanitarian Conditions",
+      "l1": "Humanitarian Conditions",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Humanitarian Conditions>"
+    },
+    {
+      "task": "Pillars 2D",
+      "level": 1,
+      "name": "Impact",
+      "l1": "Impact",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Impact>"
+    },
+    {
+      "task": "Pillars 2D",
+      "level": 2,
+      "name": "Drivers",
+      "l1": "Impact",
+      "l2": "Drivers",
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Drivers>"
+    },
+    {
+      "task": "Pillars 2D",
+      "level": 1,
+      "name": "Priority Interventions",
+      "l1": "Priority Interventions",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Priority Interventions>"
+    },
+    {
+      "task": "Pillars 2D",
+      "level": 1,
+      "name": "Priority Needs",
+      "l1": "Priority Needs",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Priority Needs>"
+    },
+    {
+      "task": "Sectors",
+      "level": 1,
+      "name": "Agriculture",
+      "l1": "Agriculture",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Agriculture>"
+    },
+    {
+      "task": "Sectors",
+      "level": 1,
+      "name": "Education",
+      "l1": "Education",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Education>"
+    },
+    {
+      "task": "Sectors",
+      "level": 1,
+      "name": "Food Security",
+      "l1": "Food Security",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Food Security>"
+    },
+    {
+      "task": "Sectors",
+      "level": 1,
+      "name": "Health",
+      "l1": "Health",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Health>"
+    },
+    {
+      "task": "Sectors",
+      "level": 1,
+      "name": "Livelihoods",
+      "l1": "Livelihoods",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Livelihoods>"
+    },
+    {
+      "task": "Sectors",
+      "level": 1,
+      "name": "Logistics",
+      "l1": "Logistics",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Logistics>"
+    },
+    {
+      "task": "Sectors",
+      "level": 1,
+      "name": "Nutrition",
+      "l1": "Nutrition",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Nutrition>"
+    },
+    {
+      "task": "Sectors",
+      "level": 1,
+      "name": "Protection",
+      "l1": "Protection",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Protection>"
+    },
+    {
+      "task": "Sectors",
+      "level": 1,
+      "name": "Shelter",
+      "l1": "Shelter",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for Shelter>"
+    },
+    {
+      "task": "Sectors",
+      "level": 1,
+      "name": "WASH",
+      "l1": "WASH",
+      "l2": null,
+      "l3": null,
+      "definition": "<fixture definition>",
+      "question": "<fixture question for WASH>"
+    }
+  ]
+}

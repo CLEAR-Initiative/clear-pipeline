@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     darfur24_feed_urls: str = "https://darfur24.com/en/feed/"
     darfur24_poll_interval_minutes: int = 30
     darfur24_source_name: str = "darfur24"
+    # Hours of failed fetches before one "feed is stale" error is logged. A
+    # single 429 or timeout only logs a warning: the next poll recovers.
+    darfur24_stale_alert_hours: float = 3
     # Country every darfur24 article is about. The drain resolves each
     # article's location from its text, scoped to this country's states and
     # districts (``Darfur24Connector.locate``), and falls back to the country
@@ -358,6 +361,21 @@ class Settings(BaseSettings):
     # email is technically correct but stale. Set to 0 to disable the gate.
     alert_max_signal_age_hours: int = 48
 
+    # How often the alert-email flush runs, in minutes. clear-api's `createAlert`
+    # queues an email per matching subscriber instead of sending it, and this
+    # cadence is what actually sends — rolling a recipient's alerts into one
+    # digest when a burst gave them more than clear-api's
+    # ALERT_EMAIL_DIGEST_THRESHOLD inside its window (clear #1731).
+    #
+    # It is a ceiling on how long an alert email waits, so it trades promptness
+    # against how much of a burst one flush can see. 5 minutes keeps "immediate"
+    # honest while still catching a burst whole: the 48-alert incident arrived
+    # inside a single 3.7-second materialisation.
+    #
+    # NOTE: nothing else sends alert email. With `alert_email_flush_sensor`
+    # stopped, subscribers get NONE — which is why it ships RUNNING.
+    alert_email_flush_interval_minutes: int = 5
+
     # (Removed: default_population_displaced / default_population_affected — the
     # pipeline no longer invents a last-resort population constant; an unknown
     # population is left null rather than fabricated.)
@@ -410,6 +428,12 @@ class Settings(BaseSettings):
     # cross-country mis-resolution is still caught downstream by clear-api's
     # same-A2 check against the signal's source coordinates.
     geoparser_country_codes: str = "sd,ve,af"
+    # The one geocoding flow (V6, D-0291): countries whose drained signals are
+    # placed by `place_signal`, from every source. Comma-separated ISO-3166-1
+    # alpha-2. Empty means off: the drain places signals as before. For these
+    # countries the builders write no geoparser point at ingest (D-0289).
+    # Setting it on dev or prod is ticket #1667, by a person.
+    placement_flow_country_codes: str = ""
     # Country scope for geoparsing hotline messages (defs/ground/stages.py).
     # Hotline messages carry no coordinates, so unlike signals the country
     # can't be inferred per message. Comma-separated ISO-3166-1 alpha-2.
@@ -472,3 +496,8 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+def placement_flow_countries() -> frozenset[str]:
+    """The ISO2 codes (lower case) in ``placement_flow_country_codes``."""
+    return frozenset(c.strip().lower() for c in settings.placement_flow_country_codes.split(",") if c.strip())

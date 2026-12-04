@@ -1,15 +1,15 @@
 """Split extracted PDF text into overlapping token windows.
 
 Chunk parameters:
-  size   = 800 tokens   — large enough to preserve local context
-                          (a single sitrep bullet + its rationale),
-                          small enough that a chunk still fits inside
-                          the LLM contextualization prompt without
-                          eating the doc-level cache budget.
-  overlap = 100 tokens  — enough to keep sentences that straddle a
-                          boundary retrievable from either side. The
-                          same paragraph may appear in two chunks;
-                          that's a feature for retrieval, not a bug.
+  size   = 140 tokens   — about 4-6 sentences, so retrieved evidence
+                          stays short and does not overload the
+                          generation prompt.
+  overlap = 40 tokens   — about 1-2 sentences, so a sentence that
+                          straddles a boundary stays retrievable from
+                          either side.
+
+Both are token windows, so the sentence counts are approximate and a
+chunk can start or end mid-sentence.
 
 We tokenise with ``cl100k_base`` (tiktoken) because it's a stable,
 provider-agnostic proxy. Actual per-model token counts differ (Voyage
@@ -36,7 +36,6 @@ import os
 from pathlib import Path
 
 import dagster as dg
-import tiktoken
 from dagster import AssetExecutionContext
 from dotenv import load_dotenv
 
@@ -45,28 +44,19 @@ from clear_pipeline.defs.reliefweb_partitions import (
     country_partitions,
 )
 
+# The chunker now lives in the source-neutral document primitives
+# (``providers.document``); re-exported here under its historical names so the
+# existing importers (``kb_chunks``, ``router_context``, ``manual_ingest``,
+# ``evals.runner``) and their tests are unaffected.
+from clear_pipeline.providers.document import _encoding as _encoding
+from clear_pipeline.providers.document import chunk_pages as _slice_into_chunks
+
 load_dotenv(dotenv_path=Path(__file__).resolve().parents[4] / ".env")
 
 # Country scope is a Dagster partition (see reliefweb_partitions); this stage's
 # S3 layout is `chunks_prefix(iso3)`.
-CHUNK_TOKENS = 800
-CHUNK_OVERLAP_TOKENS = 100
-
-# Lazily-loaded tiktoken encoding — deliberately NOT loaded at import.
-# `get_encoding` downloads the BPE vocab over the network on a cold cache,
-# and this module is imported by every Dagster step worker when the code
-# location reloads. Loading it at import would turn a cold cache or blocked
-# egress into a hang at *step startup* — for every step, not just chunking.
-# Load on first use (in the op body); it's then amortised across the run.
-_ENCODING = None
-
-
-def _encoding():
-    global _ENCODING
-    if _ENCODING is None:
-        _ENCODING = tiktoken.get_encoding("cl100k_base")
-    return _ENCODING
-
+CHUNK_TOKENS = 140
+CHUNK_OVERLAP_TOKENS = 40
 
 def _s3_client():
     from clear_pipeline.providers.s3 import s3_client
@@ -83,64 +73,20 @@ def _read_pages(s3, bucket: str, key: str) -> list[dict]:
     return [json.loads(line) for line in body.splitlines() if line]
 
 
-def _slice_into_chunks(
-    pages: list[dict], *, chunk_tokens: int, overlap_tokens: int,
-) -> list[dict]:
-    """Concatenate pages, encode once, window over token IDs.
+def _existing_chunk_count(s3, bucket: str, key: str) -> int | None:
+    """Line count of a report's already-written chunk JSONL, or None if it has
+    not been chunked yet (or cannot be read).
 
-    The alternative — chunking per-page — leaves short pages under-
-    represented and long pages sliced arbitrarily. Whole-doc windowing
-    is simpler and produces uniformly-sized chunks; the per-token page
-    map lets us still recover the source pages a chunk spans.
+    A read failure returns None so we fall back to chunking rather than
+    dropping the report, matching `_existing_page_count` in `pdf_text` and
+    `_existing_enriched_count` in `enrich`.
     """
-    # Build a token stream with an index → page_num side map. `+ 1` on
-    # the encoded page appends a small delimiter's worth so successive
-    # pages don't get glued into a single word by the tokenizer's
-    # boundary handling — using "\n\n" between pages is enough.
-    enc = _encoding()
-    token_ids: list[int] = []
-    token_to_page: list[int] = []
-    for page in pages:
-        page_tokens = enc.encode(page["text"])
-        token_ids.extend(page_tokens)
-        token_to_page.extend([page["page_num"]] * len(page_tokens))
-        # Separator tokens; count against the page they follow so they
-        # don't distort chunk boundaries.
-        sep_tokens = enc.encode("\n\n")
-        token_ids.extend(sep_tokens)
-        token_to_page.extend([page["page_num"]] * len(sep_tokens))
-
-    if not token_ids:
-        return []
-
-    chunks: list[dict] = []
-    step = chunk_tokens - overlap_tokens
-    if step <= 0:
-        raise ValueError(
-            f"Overlap {overlap_tokens} must be less than chunk size "
-            f"{chunk_tokens}",
-        )
-
-    for start in range(0, len(token_ids), step):
-        end = min(start + chunk_tokens, len(token_ids))
-        window = token_ids[start:end]
-        if not window:
-            break
-        text = enc.decode(window).strip()
-        if not text:
-            continue
-        page_start = token_to_page[start]
-        page_end = token_to_page[end - 1]
-        chunks.append({
-            "chunk_index": len(chunks),
-            "page_start": page_start,
-            "page_end": page_end,
-            "text": text,
-        })
-        if end == len(token_ids):
-            break
-
-    return chunks
+    try:
+        body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+    except Exception:  # noqa: BLE001 — not chunked / unreadable → chunk it
+        return None
+    count = sum(1 for line in body.splitlines() if line.strip())
+    return count or None
 
 
 @dg.asset(group_name="kb", partitions_def=country_partitions)
@@ -160,7 +106,32 @@ def kb_chunks(
 
     summaries: list[dict] = []
     total_chunks = 0
+    reused = 0
     for report in kb_pdf_text:
+        chunks_key = _chunks_key(iso3, report["report_id"])
+
+        # A report already chunked by a prior run keeps the windows it was
+        # ingested with. `kb_pdf_text` reuses an extracted report but still
+        # passes it on, so without this every run re-chunks the whole staged
+        # back-catalogue — and after a change to CHUNK_TOKENS it would rewrite
+        # those files with windows that no longer match the enriched rows
+        # beside them, which `kb_upsert` reads.
+        #
+        # Deliberate: new settings apply to new reports. Re-chunking an old one
+        # means re-paying for an LLM call per chunk across the whole archive, at
+        # ~6x more chunks than before, to change evidence that is already indexed
+        # and working. If a reindex is ever wanted it should be an explicit,
+        # costed job — not a silent side effect of editing a constant.
+        cached = _existing_chunk_count(s3, bucket, chunks_key)
+        if cached is not None:
+            summaries.append({**report, "s3_chunks_key": chunks_key, "num_chunks": cached})
+            reused += 1
+            context.log.info(
+                "report %s already chunked (%d chunks) — reusing s3://%s/%s",
+                report["report_id"], cached, bucket, chunks_key,
+            )
+            continue
+
         pages = _read_pages(s3, bucket, report["s3_text_key"])
         chunks = _slice_into_chunks(
             pages,
@@ -173,7 +144,6 @@ def kb_chunks(
             )
             continue
 
-        chunks_key = _chunks_key(iso3, report["report_id"])
         body = b"\n".join(
             json.dumps(
                 {"report_id": report["report_id"], **c},
@@ -195,8 +165,12 @@ def kb_chunks(
         )
 
     context.add_output_metadata({
-        "reports_chunked": dg.MetadataValue.int(len(summaries)),
+        "reports_chunked": dg.MetadataValue.int(len(summaries) - reused),
+        "reports_reused": dg.MetadataValue.int(reused),
         "total_chunks": dg.MetadataValue.int(total_chunks),
+        # The settings NEW reports were chunked with. A reused report keeps
+        # whatever it was ingested with, so this is not a claim about the whole
+        # store.
         "chunk_size_tokens": dg.MetadataValue.int(CHUNK_TOKENS),
         "chunk_overlap_tokens": dg.MetadataValue.int(CHUNK_OVERLAP_TOKENS),
         "s3_prefix": dg.MetadataValue.text(f"s3://{bucket}/{chunks_prefix(iso3)}/"),

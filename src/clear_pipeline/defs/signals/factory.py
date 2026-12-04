@@ -24,7 +24,7 @@ import dagster as dg
 
 from clear_pipeline.defs.run_limits import max_runtime_tags
 from clear_pipeline.defs.signals import lake
-from clear_pipeline.defs.signals.connectors import SignalSource
+from clear_pipeline.defs.signals.connectors import SignalSource, as_poll_result
 from clear_pipeline.defs.signals.poll_sensor import build_poll_sensor
 from clear_pipeline.providers.clear_api import create_signal, dagster_run_id, pipeline_run, update_signal_content
 from clear_pipeline.signals.config import settings
@@ -56,10 +56,41 @@ def build_source_assets(connector: SignalSource) -> list:
         # newly-enabled source (e.g. ACLED after Dataminr has run) skip its entire
         # backfill history.
         since = connector.last_synced()
-        records = connector.poll(since)
+
+        # A source that fans one poll out into several upstream requests can
+        # half-succeed: the requests that failed returned no records, which is
+        # indistinguishable from a quiet window. Such a connector says so in its
+        # PollResult, and the watermark waits — otherwise it advances past a
+        # window nobody read and those records are never fetched again (GDACS,
+        # 2026-11-27). The report rides WITH the records because these runs may
+        # overlap, so nothing about this poll may be read from shared state.
+        poll = as_poll_result(connector.poll(since))
+        records = poll.records
+        if not poll.complete:
+            context.log.warning(
+                "[%s] poll incomplete (%s) — holding the watermark at %s so the "
+                "unread window is polled again next tick",
+                src, poll.detail or "some upstream requests failed",
+                since.isoformat() if since else "initial lookback",
+            )
+
+        # First poll (no watermark yet) that came back incomplete: pin the lower
+        # bound it used. Otherwise the next attempt recomputes `now - lookback`
+        # and the floor slides forward by one poll interval each time, dropping
+        # the oldest slice of the backfill window. This write can only move the
+        # watermark BACK (to a bound we have already read from), so a race with
+        # an overlapping run costs a re-poll, never a skipped window.
+        if not poll.complete and since is None and poll.window_start is not None:
+            connector.set_watermark(poll.window_start)
+            context.log.info(
+                "[%s] pinned the backfill window start at %s", src, poll.window_start.isoformat()
+            )
+
         if not records:
             context.log.info("[%s] no new signals", src)
-            return dg.MaterializeResult(metadata={"signals_created": 0})
+            return dg.MaterializeResult(
+                metadata={"signals_created": 0, "poll_complete": poll.complete}
+            )
 
         s3 = lake.s3_client()
         bucket = settings.s3_bucket
@@ -75,10 +106,10 @@ def build_source_assets(connector: SignalSource) -> list:
             # place (to_content_update_input returning non-None), createSignal
             # alone would silently no-op on the revision; the follow-up update is
             # what actually applies it.
+            external_id = key = None
             try:
-                key = lake.raw_key(
-                    src, connector.published_at(record), connector.external_id(record)
-                )
+                external_id = connector.external_id(record)
+                key = lake.raw_key(src, connector.published_at(record), external_id)
                 lake.write_raw(s3, bucket, key, connector.raw_bytes(record))
                 input_data = connector.to_signal_input(record, api_source_id)
                 input_data["rawS3Key"] = key
@@ -93,14 +124,25 @@ def build_source_assets(connector: SignalSource) -> list:
                     update_signal_content(update_input)
                 connector.post_create(record)
                 created += 1
-            except Exception:  # noqa: BLE001 — isolate one record's failure
-                context.log.exception("[%s] failed to ingest a record", src)
+            except Exception as exc:  # noqa: BLE001 — isolate one record's failure
+                # Name the record, its lake key and the HTTP status. A bare
+                # "failed to ingest a record" left the 2026-12-02 S3 outage
+                # traceable only by dating Redis TTLs (clear #1821).
+                http_status = None
+                response = getattr(exc, "response", None)
+                if isinstance(response, dict):
+                    http_status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                context.log.exception(
+                    "[%s] failed to ingest a record (external_id=%s key=%s http_status=%s)",
+                    src, external_id, key, http_status,
+                )
                 failed += 1
 
-        # Advance the watermark ONLY when every record persisted. On any failure we
-        # leave it, so the next poll re-fetches the whole window and retries the
-        # failed records (idempotent) instead of skipping past them.
-        if failed == 0 and created:
+        # Advance the watermark ONLY when every record persisted AND the poll read
+        # everything it set out to. On any failure we leave it, so the next poll
+        # re-fetches the whole window and retries the failed records (idempotent)
+        # instead of skipping past them.
+        if failed == 0 and created and poll.complete:
             connector.set_watermark(poll_started)
         elif failed:
             context.log.warning(
@@ -108,7 +150,13 @@ def build_source_assets(connector: SignalSource) -> list:
             )
 
         context.log.info("[%s] created %d signals (failed %d)", src, created, failed)
-        return dg.MaterializeResult(metadata={"signals_created": created, "failed": failed})
+        return dg.MaterializeResult(
+            metadata={
+                "signals_created": created,
+                "failed": failed,
+                "poll_complete": poll.complete,
+            }
+        )
 
     ingest_job = dg.define_asset_job(
         name=f"{src}_ingest", selection=[_ingest], tags=max_runtime_tags(1800)

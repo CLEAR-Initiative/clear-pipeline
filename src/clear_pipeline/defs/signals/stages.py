@@ -22,6 +22,7 @@ No ``from __future__ import annotations`` — Dagster inspects the ``context``
 annotation on assets.
 """
 
+import contextvars
 import logging
 
 import dagster as dg
@@ -37,6 +38,7 @@ from clear_pipeline.defs.signals.connectors import (
     LocatingSource,
     SignalView,
 )
+from clear_pipeline.defs.signals.placement import PlacedBy, place_drained_signal
 from clear_pipeline.defs.signals.poll_sensor import build_poll_sensor
 from clear_pipeline.providers.alert import escalate_to_alert
 from clear_pipeline.providers.jev import JevError
@@ -44,7 +46,6 @@ from clear_pipeline.providers.llm import LLMUnavailableError
 from clear_pipeline.providers.location import (
     GeocodeMiss,
     LocationsUnavailableError,
-    collect_geocode_misses,
 )
 from clear_pipeline.providers.signal_classifier import (
     classifier_stats_snapshot,
@@ -52,9 +53,11 @@ from clear_pipeline.providers.signal_classifier import (
     reset_classifier_stats,
 )
 from clear_pipeline.providers.clear_api import (
+    ClearApiError,
     ClearApiStaleMembers,
     enqueue_translation,
     events_pending_alert,
+    flush_alert_emails,
     get_crisis_canonical,
     get_event_canonical,
     get_analysis_canonical,
@@ -70,9 +73,13 @@ from clear_pipeline.providers.clear_api import (
     pending_recomputes,
     pending_signals,
     pending_translations,
+    file_signal_location_challenge_from_pipeline,
     get_signal_location,
     record_unresolved_place_name,
+    set_signal_other_sites,
     sync_event_cards,
+    refused_writes_snapshot,
+    reset_refused_writes,
     update_signal_location,
     update_signal_severity,
 )
@@ -111,7 +118,7 @@ _INGEST_DEPS = [f"raw_{c.source}" for c in CONNECTORS if c.polled]
 # Stage 1 — classify + group (source-agnostic)
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _project(created: dict):
+def project_signal(created: dict):
     """Rehydrate + project a NEW signal via its source connector.
     Reads the lake blob whenever the row has a ``rawS3Key``; otherwise a
     non-polled source projects from the row (``record=None``).
@@ -147,7 +154,10 @@ def _event_location_id(created: dict) -> str | None:
 
 
 def _needs_locating(created: dict) -> bool:
-    """True iff the drain would call the LLM to place this signal (``_locate_if_unplaced``)."""
+    """True iff the drain would call the LLM to place this signal and must hold
+    it while the LLM is down (``_locate_if_unplaced``). A signal of the one
+    flow with source coordinates drains at them, and a country-only alert at
+    its country, instead (D-0263)."""
     connector = CONNECTORS_BY_SOURCE.get((created.get("source") or {}).get("name") or "")
     return isinstance(connector, LocatingSource) and not _event_location_id(created)
 
@@ -193,6 +203,55 @@ def _record_geocode_misses(signal_id: str, misses: list[GeocodeMiss]) -> bool:
     return resolved
 
 
+def _place_in_flow(view: SignalView, created: dict) -> dict:
+    """The one geocoding flow (V6) for a signal with source coordinates in a
+    country of ``placement_flow_country_codes``: ``place_signal`` selects the
+    location, and the drain writes it before grouping. Returns the row with
+    ``generalLocation`` as clear-api saved it. Every other signal passes
+    through untouched (the setting empty: the drain as before)."""
+    placement = place_drained_signal(created, view.title, view.full_text or view.description,
+                                     source_name=view.location_name)
+    if placement is None:
+        return created
+    current = (created.get("generalLocation") or {}).get("id")
+    general_location = created.get("generalLocation")
+    if placement.location_id and placement.placed_by is not PlacedBy.SOURCE_KEPT and placement.location_id != current:
+        # The primary location first: grouping keys on it. A failure here
+        # propagates, and the signal stays NEW for the next drain.
+        updated = update_signal_location(created["id"], placement.location_id)
+        general_location = updated.get("generalLocation") or general_location
+        logger.info("[classify_group] signal %s: placed → %s (%s)", created["id"],
+                    (general_location or {}).get("name") or placement.location_id, placement.placed_by.value)
+    # Then the other sites: the set replaces what an earlier run stored.
+    # Best-effort: the primary location is what grouping needs.
+    sites = [{"locationId": site.location_id, "name": site.name}
+             for site in placement.other_sites if site.location_id]
+    try:
+        set_signal_other_sites(signal_id=created["id"], sites=sites)
+    except Exception as exc:  # noqa: BLE001 — a side note; the drain carries on
+        logger.warning("[classify_group] signal %s: could not store its other sites: %s", created["id"], exc)
+    # Then each name no lookup placed, for Inbox -> Places, from every source.
+    # Best-effort. clear-api applies an alias a person already made as it
+    # records the name, so the signal may have moved: read where it is.
+    if _record_geocode_misses(created["id"], list(placement.misses)):
+        try:
+            general_location = get_signal_location(created["id"]) or general_location
+        except Exception as exc:  # noqa: BLE001 — keep the saved location; grouping still works
+            logger.warning("[classify_group] signal %s: could not re-read its location: %s", created["id"], exc)
+    # Last: the text names a place in another state, so the signal stayed at
+    # its source point and a person decides (D-0283). Best-effort.
+    if placement.challenge is not None:
+        try:
+            file_signal_location_challenge_from_pipeline(
+                signal_id=created["id"], proposed_lat=placement.challenge.lat,
+                proposed_lng=placement.challenge.lng, proposed_name=placement.challenge.name,
+                note=f"The text names {placement.challenge.name}, in another state than the source's point.",
+            )
+        except Exception as exc:  # noqa: BLE001 — a side note; the drain carries on
+            logger.warning("[classify_group] signal %s: could not file a Location challenge: %s", created["id"], exc)
+    return {**created, "generalLocation": general_location}
+
+
 def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
     """For a connector that can locate its own signals (``LocatingSource`` —
     push feeds that arrive with no location), resolve and persist a location
@@ -204,19 +263,32 @@ def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
     retry leaves the signal NEW rather than grouping it location-less."""
     if _event_location_id(created) or not isinstance(connector, LocatingSource):
         return created
-    with collect_geocode_misses() as misses:
-        location_id = connector.locate(view)
-    if not location_id:
-        _record_geocode_misses(created["id"], misses)
+    # The locator carries its geocode misses on the Placement — no ambient
+    # collector to open (C-1636).
+    placement = connector.locate(view)
+    if not placement.location_id:
+        _record_geocode_misses(created["id"], placement.misses)
         logger.info("[classify_group] signal %s: no location resolved", created["id"])
         return created
-    updated = update_signal_location(created["id"], location_id)
+    updated = update_signal_location(created["id"], placement.location_id)
+    if placement.other_sites:
+        # The one flow (place_signal) found other places in the text.
+        try:
+            set_signal_other_sites(signal_id=created["id"], sites=[
+                {"locationId": site.location_id, "name": site.name}
+                for site in placement.other_sites if site.location_id])
+        except Exception as exc:  # noqa: BLE001 — a side note; the drain carries on
+            logger.warning("[classify_group] signal %s: could not store its other sites: %s", created["id"], exc)
+    if updated.get("locationCorrectedAt"):
+        # A person decided this Signal's location (clear-api ADR-0024): clear-api
+        # kept it, and the drain groups on the kept location below.
+        logger.info("[classify_group] signal %s: location kept (a person decided it)", created["id"])
     # After the location is saved: when the name was resolved in the meantime,
     # clear-api moves the signal from its saved location to the alias location
     # as it records the miss. A failed save leaves the signal NEW, and the
     # next drain locates it and records the miss again.
     general_location = updated.get("generalLocation")
-    if _record_geocode_misses(created["id"], misses):
+    if _record_geocode_misses(created["id"], placement.misses):
         # The signal may now be at the alias location: group on where it is,
         # not on the location saved a moment ago.
         try:
@@ -228,7 +300,7 @@ def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
             )
     logger.info(
         "[classify_group] signal %s: located → %s",
-        created["id"], (general_location or {}).get("name") or location_id,
+        created["id"], (general_location or {}).get("name") or placement.location_id,
     )
     return {**created, "generalLocation": general_location}
 
@@ -293,12 +365,21 @@ def _apply_llm_severity_at_drain(view: SignalView, created: dict) -> dict:
     # unsaved score would be lost there even though it stays in-memory for the
     # relevance classifier below. Retry rides out a transient clear-api blip.
     last_err: Exception | None = None
-    for attempt in range(_DRAIN_SEVERITY_WRITE_ATTEMPTS):
+    for _attempt in range(_DRAIN_SEVERITY_WRITE_ATTEMPTS):
         try:
             updated = update_signal_severity(created["id"], extracted.severity)
-            return {**created, "severity": updated.get("severity", extracted.severity)}
         except Exception as err:  # noqa: BLE001 — grouping can still proceed
             last_err = err
+            continue
+        if updated.get("severityCorrectedAt"):
+            # A person decided this severity (clear-api ADR-0024): clear-api kept
+            # it and the call succeeded. Group with the kept value; no retry.
+            logger.info(
+                "[classify_group] signal %s: severity %s kept (a person decided it); model said %s",
+                created.get("id"), updated.get("severity"), extracted.severity,
+            )
+            return {**created, "severity": updated.get("severity")}
+        return {**created, "severity": updated.get("severity", extracted.severity)}
     logger.warning(
         "[classify_group] signal %s: updateSignalSeverity failed after %d attempts — "
         "severity %s kept in-memory for classification only (not persisted)",
@@ -310,15 +391,28 @@ def _apply_llm_severity_at_drain(view: SignalView, created: dict) -> dict:
     return {**created, "severity": extracted.severity}
 
 
+# Jev relevance of each signal the current drain batch classified (#1612):
+# `_group` records it before the threshold, the drain loop reads it into the
+# signal's mark item. None outside a drain (a direct `_group` call records nothing).
+_batch_relevances: contextvars.ContextVar[dict[str, float] | None] = contextvars.ContextVar(
+    "classify_group_batch_relevances", default=None,
+)
+
+
 def _group(view: SignalView, created: dict) -> dict | None:
     """Classify + group one signal into an event (create or add-to-existing).
     Returns the event dict, or None when below the relevance threshold.
 
     Classification goes through `classify_signal` (Jev only — raises JevError on a
     Jev/OpenRouter failure, which the caller turns into a requeue); the event
-    reuses this result downstream (see providers/event.py)."""
+    reuses this result downstream (see providers/event.py). The relevance is
+    recorded for the drain's batch before the threshold, so a signal below it
+    keeps its score too (#1612); the drain stores it with the signal's mark."""
     created = _apply_llm_severity_at_drain(view, created)
     classification = classify_signal(view.title, view.description, created.get("severity"))
+    relevances = _batch_relevances.get()
+    if relevances is not None:
+        relevances[created["id"]] = classification.relevance
     if classification.relevance < settings.relevance_threshold:
         return None
 
@@ -350,7 +444,7 @@ _DROP_FAILED = "drop_failed"   # unknown/undrained source → mark FAILED (anoma
 
 
 def _process_one_signal(created: dict, touched_events: set[str]) -> str:
-    projected = _project(created)
+    projected = project_signal(created)
     if isinstance(projected, str):
         # Permanent skip — mark it out of the queue so it can't poison the head.
         return _DROP_DONE if projected == "no_blob" else _DROP_FAILED
@@ -359,6 +453,7 @@ def _process_one_signal(created: dict, touched_events: set[str]) -> str:
     with redis_lock(lock_key, ttl_seconds=_SIGNAL_LOCK_TTL_SECONDS, wait_seconds=0) as acquired:
         if not acquired:
             return _REQUEUE  # a peer holds it (or is processing it) — leave NEW
+        created = _place_in_flow(view, created)
         created = _locate_if_unplaced(connector, view, created)
         try:
             event = _group(view, created)
@@ -406,7 +501,12 @@ def _drain_signals(context) -> dg.MaterializeResult:
             return dg.MaterializeResult(metadata={"skipped_concurrent": True})
         # clear-api logs where this run placed each signal (clear-api ADR-0020).
         with pipeline_run(RUN_KIND_LIVE, run_id=dagster_run_id(context)):
-            return _drain_signals_locked(context)
+            # Each batch of the locked drain sets its own dict; reset after.
+            relevances_token = _batch_relevances.set(None)
+            try:
+                return _drain_signals_locked(context)
+            finally:
+                _batch_relevances.reset(relevances_token)
 
 
 # Chunk the sync so a cutover/backfill (touched_events in the hundreds–thousands)
@@ -443,10 +543,15 @@ def _sync_event_cards(context, touched_events: set[str]) -> None:
     )
 
 
-def _item(created: dict) -> dict:
+def _item(created: dict, relevance: float | None = None) -> dict:
     """Compare-and-set mark key: the row is marked only if its revision is still
-    the one fetched (0 for every source that is never revised)."""
-    return {"id": created["id"], "revision": created.get("revision") or 0}
+    the one fetched (0 for every source that is never revised). ``relevance``
+    rides along when this run classified the signal (#1612); without it
+    clear-api keeps the stored value (null when never classified)."""
+    item = {"id": created["id"], "revision": created.get("revision") or 0}
+    if relevance is not None:
+        item["relevance"] = relevance
+    return item
 
 
 def _mark(items: list[dict], status: str) -> int:
@@ -467,6 +572,7 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
     # whole lifetime (a serial drain owns the single-flight lock, so no other
     # drain is mutating these counters concurrently).
     reset_classifier_stats()
+    reset_refused_writes()
     queues: list[str | None] = [None]  # None: every source, oldest-first
     capped = False
     while queues and not capped:
@@ -477,6 +583,9 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
                 break
             done_ids: list[dict] = []
             failed_ids: list[dict] = []
+            # Jev relevance per signal classified in this batch (#1612).
+            relevances: dict[str, float] = {}
+            _batch_relevances.set(relevances)
             for created in batch:
                 if locating_unavailable and _needs_locating(created):
                     deferred.add(created["id"])  # would fail the same way: leave NEW, no attempt charged
@@ -501,7 +610,7 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
                         context.log.exception(
                             "[classify_group] signal %s failed %d× — marking FAILED", sid, attempts
                         )
-                        failed_ids.append(_item(created))
+                        failed_ids.append(_item(created, relevances.get(sid)))
                         failed += 1
                     else:
                         context.log.warning(
@@ -511,7 +620,7 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
                         requeued += 1
                     continue
                 if outcome == _PROCESSED:
-                    done_ids.append(_item(created))
+                    done_ids.append(_item(created, relevances.get(created["id"])))
                     processed += 1
                 elif outcome == _DROP_DONE:
                     done_ids.append(_item(created))  # mark PROCESSED — leaves the queue
@@ -570,8 +679,12 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
             settings.signal_jev_failure_alert_rate * 100,
         )
 
+    # Writes clear-api refused because a person decided the field (clear-api
+    # ADR-0024): what a replay tried to change, and what its model calls cost.
+    refused = refused_writes_snapshot()
     metadata = {
         "processed": processed, "dropped": dropped, "requeued": requeued, "failed": failed,
+        "refused_severity_writes": refused["severity"], "refused_location_writes": refused["location"],
         "locate_deferred": len(deferred), "mark_conflicts": conflicts, **recompute,
         "jev_classified": jev_ok, "jev_failed": jev_failed,
         "jev_failure_rate": round(failure_rate, 4),
@@ -590,7 +703,7 @@ def _member_text(member: dict) -> tuple[str | None, str | None]:
     if not member.get("rawS3Key"):
         return fallback
     try:
-        projected = _project(member)
+        projected = project_signal(member)
     except ClientError as e:
         if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
             return fallback
@@ -753,6 +866,91 @@ def alert(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
 
     context.log.info("[alert] alerted=%d failed=%d", alerted, failed)
     return dg.MaterializeResult(metadata={"alerted": alerted, "failed": failed})
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Stage 2b — alert email flush (the cadence behind clear-api's email batching)
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _is_missing_flush_mutation(exc: Exception) -> bool:
+    """True only for the one error that means "clear-api predates the queue".
+
+    ``_execute`` raises ``ClearApiError`` for a schema mismatch *and* for
+    ordinary client errors (401/403/429), so the message has to be read. It
+    names the field it could not query, which is what distinguishes
+    "flushAlertEmails does not exist" from "clear-api refused this request".
+    """
+    text = str(exc)
+    return "schema mismatch" in text and "flushAlertEmails" in text
+
+
+@dg.asset(
+    name="alert_email_flush",
+    group_name="signals",
+    description="Send the alert emails clear-api queued, batched per recipient (digest above the threshold).",
+)
+def alert_email_flush(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
+    """Drive clear-api's alert-email flush.
+
+    NOT eager on ``alert``. The whole point of the flush is to wait: it needs to
+    see a recipient's load for the window before deciding whether their alerts
+    go out one-by-one or as a single digest. Firing it the instant ``alert``
+    materialises would hand every alert its own email again — exactly the
+    behaviour clear #1731 removed, where one 3.7-second materialisation put 48
+    messages in each matching subscriber's inbox.
+
+    So it runs on an interval (``alert_email_flush_sensor``) and makes no
+    decisions of its own: the threshold, the window and the caps all live in
+    clear-api, which is the side that can count what a recipient is owed.
+    """
+    try:
+        counts = flush_alert_emails()
+    except ClearApiError as exc:
+        # ONLY a missing mutation is a skip. `_execute` raises ClearApiError for
+        # a schema mismatch, but the same class covers 401/403/429 and other
+        # client errors — reporting those as "not deployed" would tell an
+        # operator the wrong thing and hide a flush that is being rejected by a
+        # clear-api that is perfectly well deployed. Anything else propagates
+        # and fails the run, which is what should page.
+        if not _is_missing_flush_mutation(exc):
+            raise
+        context.log.warning(
+            "[alert-email] clear-api has no flushAlertEmails yet — alert emails stay "
+            "queued until it is deployed: %s",
+            exc,
+        )
+        return dg.MaterializeResult(metadata={"skipped": "clear-api not deployed"})
+
+    context.log.info(
+        "[alert-email] recipients=%s emails=%s individual=%s digested=%s digests=%s failed=%s",
+        counts.get("recipients"), counts.get("emails"), counts.get("individual"),
+        counts.get("digested"), counts.get("digests"), counts.get("failed"),
+    )
+    if counts.get("failed"):
+        context.log.warning(
+            "[alert-email] %s recipient(s) failed to send — their emails stay queued "
+            "for the next flush",
+            counts["failed"],
+        )
+    return dg.MaterializeResult(metadata={k: counts.get(k, 0) for k in (
+        "recipients", "emails", "individual", "digested", "digests", "failed",
+    )})
+
+
+alert_email_flush_job = dg.define_asset_job(
+    name="alert_email_flush_job", selection=[alert_email_flush], tags=max_runtime_tags(900)
+)
+# Ships RUNNING, and this is not a preference: `createAlert` no longer sends
+# alert email itself, so with this sensor stopped subscribers receive NONE. The
+# cadence is editable live from the sensor's cursor in the Dagster UI, which is
+# the knob to reach for during an incident — it bounds how long an alert email
+# waits and how much of a burst one flush sees.
+alert_email_flush_sensor = build_poll_sensor(
+    name="alert_email_flush_sensor",
+    job=alert_email_flush_job,
+    default_interval_minutes=settings.alert_email_flush_interval_minutes,
+    default_status=dg.DefaultSensorStatus.RUNNING,
+)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

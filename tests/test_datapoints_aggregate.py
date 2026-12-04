@@ -16,7 +16,11 @@ import pytest
 
 from clear_pipeline.defs.knowledgebase.datapoints_aggregate import (
     kb_datapoint_aggregations,
+    refresh_country_datapoint_aggregation,
 )
+from clear_pipeline.providers import clear_api
+
+_AGG = "clear_pipeline.defs.knowledgebase.datapoints_aggregate"
 
 
 def _build_op_context():
@@ -228,6 +232,63 @@ class TestAggregationAsset:
                 assert 13 <= (to_dt - from_dt).days <= 15
         finally:
             os.environ.pop("KB_AGGREGATION_LOOKBACK_DAYS", None)
+
+
+class TestRefreshFunction:
+    """The extracted, Dagster-free core shared by the weekly asset and the gx
+    context path (C-1661). The window branches are covered via the asset above
+    (thin wrapper over this); here we pin the fn's own contract."""
+
+    def _log(self):
+        import logging
+
+        return logging.getLogger("test-agg")
+
+    def test_empty_batch_skips_without_calling_clear_api(self):
+        with patch(f"{_AGG}.clear_api.refresh_aggregated_datapoints") as mock_refresh:
+            result = refresh_country_datapoint_aggregation("sdn", [], self._log())
+        mock_refresh.assert_not_called()
+        assert result == {"computed_buckets": 0, "superseded_buckets": 0, "skipped": True}
+
+    def test_returns_superset_dict_on_success(self):
+        with (
+            patch(f"{_AGG}.clear_api.resolve_country_location_id_by_iso3", return_value="loc-sdn"),
+            patch(f"{_AGG}.clear_api.has_aggregated_datapoints", return_value=True),
+            patch(f"{_AGG}.clear_api.refresh_aggregated_datapoints", return_value={
+                "computedBuckets": 3, "supersededBuckets": 1, "schemaVersion": "v1",
+                "situationAnalysesInvalidated": 2,
+            }),
+        ):
+            result = refresh_country_datapoint_aggregation(
+                "sdn", [{"report_id": "r1"}], self._log(),
+            )
+        assert result["skipped"] is False
+        assert result["computed_buckets"] == 3 and result["superseded_buckets"] == 1
+        assert result["situation_analyses_invalidated"] == 2
+        assert result["mode"] == "weekly" and result["lookback_days"] >= 1
+
+    def test_clear_api_error_propagates(self):
+        # The fn is Dagster-free: a 4xx propagates so each caller decides (the asset
+        # raises dg.Failure; the context back-half isolates best-effort).
+        with (
+            patch(f"{_AGG}.clear_api.resolve_country_location_id_by_iso3", return_value="loc-sdn"),
+            patch(f"{_AGG}.clear_api.has_aggregated_datapoints", return_value=True),
+            patch(f"{_AGG}.clear_api.refresh_aggregated_datapoints",
+                  side_effect=clear_api.ClearApiError("400 bad shape")),
+            pytest.raises(clear_api.ClearApiError),
+        ):
+            refresh_country_datapoint_aggregation("sdn", [{"report_id": "r1"}], self._log())
+
+
+def test_asset_wrapper_converts_clear_api_error_to_dagster_failure():
+    with (
+        patch(f"{_AGG}.clear_api.resolve_country_location_id_by_iso3", return_value="loc-sdn"),
+        patch(f"{_AGG}.clear_api.has_aggregated_datapoints", return_value=True),
+        patch(f"{_AGG}.clear_api.refresh_aggregated_datapoints",
+              side_effect=clear_api.ClearApiError("400 bad shape")),
+        pytest.raises(dg.Failure),
+    ):
+        kb_datapoint_aggregations(_build_op_context(), kb_datapoints=[{"report_id": "r1"}])
 
 
 def _parse_iso(s: str):

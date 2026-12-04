@@ -1,8 +1,11 @@
-"""Weekly situation-analysis generation.
+"""Situation-analysis generation.
 
-Downstream of ``kb_datapoint_aggregations``, this
-package produces one pre-computed snapshot per (country × year)
-covering:
+The on-demand situation-analysis generators (``generate_and_upsert_for_country_*``
+in ``generate.py``). These are invoked by the manual-upload path and the analysis
+agentic DAG; the weekly ``weekly_situation_analyses`` asset that used to run them
+from the KB pipeline was retired (C-1661) so the context (KB) pipeline is
+independent of country-level analysis. Each run produces one pre-computed snapshot
+per (country × window) covering:
 
   1. datapoints                  (deterministic, from aggregated_datapoints)
   2. ai_summary                  (LLM, RAG-grounded)

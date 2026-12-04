@@ -32,9 +32,9 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from clear_pipeline.defs.situation.citations import (
     _SENTENCE_RE,
@@ -179,6 +179,33 @@ _SCOPE = (
 _SECTION_SUMMARY = "ONE sentence, at most 30 words: the main takeaway of this section. No [Rn] markers."
 
 
+def _drop_off_taxonomy(items: Any, allowed: Any, field: str) -> Any:
+    """Drop the items whose topic is not one of ``allowed``, keep the rest.
+
+    The model sometimes files a finding under a topic from the wrong list
+    (an aggravating ``governance_policy`` under mitigating factors). One such
+    item used to fail the whole schema, so the section came back empty.
+    """
+    if not isinstance(items, list):
+        return items
+    topics = set(get_args(allowed))
+
+    def on_taxonomy(item: Any) -> bool:
+        # A list or object topic is unhashable: test the type first, so a
+        # malformed topic drops its item instead of raising.
+        if not isinstance(item, dict):
+            return True
+        topic = item.get("topic")
+        return isinstance(topic, str) and topic in topics
+
+    kept = [i for i in items if on_taxonomy(i)]
+    if len(kept) < len(items):
+        dropped = sorted({repr(i.get("topic"))[:40] for i in items if not on_taxonomy(i)})
+        logger.warning("[situation] dropped %d %s item(s) with an off-taxonomy topic: %s",
+                       len(items) - len(kept), field, ", ".join(dropped))
+    return kept
+
+
 class _AggravatingLLM(BaseModel):
     topic: AggravatingTopic = Field(description=(
         "economic_fragility: markets, income, debt, prices, livelihoods, poverty. "
@@ -233,6 +260,16 @@ class _ShocksLLM(GuidedCoverageLLM):
         "under one topic. Only what the evidence states."
     ))
 
+    @field_validator("aggravating_factors", mode="before")
+    @classmethod
+    def _aggravating_on_taxonomy(cls, v: Any) -> Any:
+        return _drop_off_taxonomy(v, AggravatingTopic, "aggravating_factors")
+
+    @field_validator("mitigating_factors", mode="before")
+    @classmethod
+    def _mitigating_on_taxonomy(cls, v: Any) -> Any:
+        return _drop_off_taxonomy(v, MitigatingTopic, "mitigating_factors")
+
 
 class _AccessLLM(GuidedCoverageLLM):
     summary: str = Field(default="", description=_SECTION_SUMMARY)
@@ -240,6 +277,11 @@ class _AccessLLM(GuidedCoverageLLM):
         f"At most {MAX_ACCESS_ITEMS} access findings, most severe first, each under one topic. "
         "Merge items about the same constraint."
     ))
+
+    @field_validator("items", mode="before")
+    @classmethod
+    def _items_on_taxonomy(cls, v: Any) -> Any:
+        return _drop_off_taxonomy(v, AccessTopic, "access items")
 
 
 def _resolve_one(text: str, rag: RAGContext) -> tuple[str, list[str]]:

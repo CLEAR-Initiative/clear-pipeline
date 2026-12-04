@@ -24,6 +24,7 @@ import contextvars
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -270,6 +271,23 @@ query AggregatedDatapoint(
 _GET_PIPELINE_COUNTRIES = """
 query PipelineCountriesForSituation {
   pipelineCountries { name iso3 pcode bbox }
+}
+"""
+
+# Source scorecard v1 (#1615): per data source, volume, days with no Signal,
+# freshness against the expected cadence and ingest lag, computed by clear-api
+# from the stored Signals. Read hourly and exported to the Pushgateway.
+_GET_SOURCE_SCORECARD = """
+query SourceScorecard($relevanceThreshold: Float) {
+  sourceScorecard(input: { relevanceThreshold: $relevanceThreshold }) {
+    measuredAt
+    sources {
+      source registered status cadenceDays signals daysMeasured daysWithoutSignal
+      onScheduleDays freshnessSeconds ingestLagMedianSeconds ingestLagP90Seconds negativeLagSignals
+      scoredSignals relevantSignals
+    }
+    series { source day signals onSchedule }
+  }
 }
 """
 
@@ -906,6 +924,18 @@ def get_pipeline_countries() -> list[dict[str, Any]]:
     return data.get("pipelineCountries") or []
 
 
+def get_source_scorecard(relevance_threshold: float) -> dict[str, Any]:
+    """The source scorecard over the last 30 days (#1615): ``measuredAt``,
+    ``sources`` (one row per source) and ``series`` (per source and measured
+    day). Each source also counts its scored Signals and those at or above
+    ``relevance_threshold`` (#1617). Unknown values come back as None, never 0."""
+    data = _execute(_GET_SOURCE_SCORECARD, {"relevanceThreshold": relevance_threshold}, retries=2)
+    card = data.get("sourceScorecard")
+    if not card or not isinstance(card.get("sources"), list):
+        raise RuntimeError("sourceScorecard returned no sources list")
+    return card
+
+
 def get_locations_by_level(level: int) -> list[dict[str, Any]]:
     """Every clear-api location at one admin level (``{id, name, level, pCode,
     population}``). Location-metadata ingests use this to build a pcode→id map
@@ -1446,6 +1476,7 @@ mutation UpdateSignalSeverity($id: String!, $severity: Int!) {
   updateSignalSeverity(id: $id, severity: $severity) {
     id
     severity
+    severityCorrectedAt
   }
 }
 """
@@ -1472,6 +1503,7 @@ mutation UpdateSignalLocation($id: String!, $locationId: String!) {
   updateSignalLocation(id: $id, locationId: $locationId) {
     id
     generalLocation { id name level ancestorIds }
+    locationCorrectedAt
   }
 }
 """
@@ -1490,6 +1522,7 @@ mutation UpdateSignalLocation(
   ) {
     id
     generalLocation { id name level ancestorIds }
+    locationCorrectedAt
   }
 }
 """
@@ -1581,6 +1614,23 @@ mutation CreateLocation($input: CreateLocationInput!) {
 ARCHIVE_STALE_ALERTS = """
 mutation ArchiveStaleAlerts($olderThanDays: Int) {
   archiveStaleAlerts(olderThanDays: $olderThanDays) { alertsArchived }
+}
+"""
+
+FLUSH_ALERT_EMAILS = """
+mutation FlushAlertEmails($digestThreshold: Int, $windowMinutes: Int, $maxRecipients: Int) {
+  flushAlertEmails(
+    digestThreshold: $digestThreshold
+    windowMinutes: $windowMinutes
+    maxRecipients: $maxRecipients
+  ) {
+    recipients
+    individual
+    digested
+    digests
+    emails
+    failed
+  }
 }
 """
 
@@ -1866,7 +1916,8 @@ _PENDING_SIGNAL_FIELDS = """
     source { id name }
     originLocation { id name level ancestorIds }
     destinationLocation { id name level ancestorIds }
-    generalLocation { id name level ancestorIds }
+    generalLocation { id name level ancestorIds geometry pointType }
+    locationCorrectedAt
     events { id title types severity casualties populationAffected }
 """
 
@@ -2040,14 +2091,18 @@ def _rejects_run_inputs(exc: Exception) -> bool:
     return any(m in text for m in unknown) and any(name in text for name in _RUN_INPUT_NAMES)
 
 
-def _execute_with_run(query: str, variables: dict, legacy_query: str, legacy_variables: dict) -> dict[str, Any]:
+def _execute_with_run(
+    query: str, variables: dict, legacy_query: str, legacy_variables: dict, *, marked: bool = False,
+) -> dict[str, Any]:
     """Send ``query`` with the run inputs. If clear-api does not know them yet,
     send ``legacy_query`` instead, now and for the rest of the process, so a
-    pipeline deployed before clear-api keeps draining."""
+    pipeline deployed before clear-api keeps draining. ``marked``: the query
+    selects a decided-field marker, which has its own fallback."""
     global _run_inputs_supported
+    execute = _execute_marked if marked else _execute
     if _run_inputs_supported:
         try:
-            return _execute(query, variables)
+            return execute(query, variables)
         except (ClearApiError, GraphQLErrors) as exc:
             if not _rejects_run_inputs(exc):
                 raise
@@ -2056,7 +2111,7 @@ def _execute_with_run(query: str, variables: dict, legacy_query: str, legacy_var
                 "clear-api does not accept the location Outcome run inputs yet; "
                 "sending signal writes without them until restart"
             )
-    return _execute(legacy_query, legacy_variables)
+    return execute(legacy_query, legacy_variables)
 
 
 def _create_signal(query: str, input_data: dict) -> dict:
@@ -2097,13 +2152,51 @@ def pending_signals(first: int = 100, source: str | None = None) -> list[dict]:
     return result["pendingSignals"]
 
 
+# False once clear-api refuses `relevance` on SignalRevisionInput: it is older
+# than #1612. The marks then go without it (the Signals keep a null relevance)
+# instead of failing, which would leave the batch NEW after grouping ran and
+# re-group it on every drain. A restart checks again.
+# TODO(#1612): remove this fallback once prod clear-api has the field.
+_relevance_supported = True
+
+# graphql-js's refusal of an unknown input field, escaped (`\"` inside a 400
+# body) or not. clear-api's own range refusal names relevance too and must
+# still fail the call.
+_RELEVANCE_UNKNOWN = re.compile(r'Field \\?"relevance\\?" is not defined by type')
+
+
+def _rejects_relevance(exc: Exception) -> bool:
+    return bool(_RELEVANCE_UNKNOWN.search(str(exc)))
+
+
 def mark_signals_processed(items: list[dict], status: str = "PROCESSED") -> int:
     """Mark signals done for the drain — PROCESSED (default) or FAILED.
-    ``items`` are ``{"id", "revision"}`` as fetched: a row whose revision moved
-    since (revised or retracted meanwhile) is left for the next run. Returns
-    the number of rows updated. Sends the run named by ``pipeline_run``."""
+    ``items`` are ``{"id", "revision"}`` as fetched, plus the ``relevance``
+    this run's classification gave when there was one (#1612): a row whose
+    revision moved since (revised or retracted meanwhile) is left for the next
+    run, relevance included. Returns the number of rows updated. Sends the run
+    named by ``pipeline_run``."""
+    global _relevance_supported
     if not items:
         return 0
+    with_relevance = any("relevance" in item for item in items)
+    if with_relevance and _relevance_supported:
+        try:
+            return _mark_signals(items, status)
+        except (ClearApiError, GraphQLErrors) as exc:
+            if not _rejects_relevance(exc):
+                raise
+            _relevance_supported = False
+            logger.warning(
+                "clear-api does not accept Signal relevance yet (#1612); "
+                "marking signals without it until restart"
+            )
+    if with_relevance:
+        items = [{k: v for k, v in item.items() if k != "relevance"} for item in items]
+    return _mark_signals(items, status)
+
+
+def _mark_signals(items: list[dict], status: str) -> int:
     legacy = {"items": items, "status": status}
     # clear-api logs where this run left each signal (see ``pipeline_run``).
     variables = {**legacy, "runKind": _run_kind.get(), **_run_fields()}
@@ -2161,10 +2254,78 @@ def get_signal(signal_id: str) -> dict | None:
     return result.get("signal")
 
 
+# ─── Decided fields (clear-api ADR-0024) ─────────────────────────────────────
+#
+# A person can decide a Signal's severity or location. clear-api then refuses a
+# pipeline write over it: the call succeeds and returns the kept value with
+# ``severityCorrectedAt`` / ``locationCorrectedAt`` set. A refusal is not an
+# error and is never retried; it is counted, so each run shows what a replay
+# tried to change.
+
+_DECIDED_MARKERS = ("severityCorrectedAt", "locationCorrectedAt")
+
+# Refused writes since the last reset, by field. The drain resets it at the
+# start of each run and reports it in the run metadata.
+_REFUSED: dict[str, int] = {"severity": 0, "location": 0}
+
+
+def _count_refused(field: str) -> None:
+    _REFUSED[field] += 1
+
+
+def refused_writes_snapshot() -> dict[str, int]:
+    """Pipeline writes clear-api refused because a person decided the field."""
+    return dict(_REFUSED)
+
+
+def reset_refused_writes() -> None:
+    for field in _REFUSED:
+        _REFUSED[field] = 0
+
+
+# Flipped off for the process when clear-api does not have the marker fields
+# yet (a clear-api without #585), so a pipeline deployed first keeps draining.
+_decided_markers_supported = True
+
+
+def _without_markers(query: str) -> str:
+    return "\n".join(line for line in query.splitlines() if line.strip() not in _DECIDED_MARKERS)
+
+
+def _rejects_markers(exc: Exception) -> bool:
+    text = str(exc)
+    return "Cannot query field" in text and any(m in text for m in _DECIDED_MARKERS)
+
+
+def _execute_marked(query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+    """``_execute`` for a write that selects a decided-field marker. If clear-api
+    does not know the marker yet, send the query without it, now and for the
+    rest of the process. clear-api validates the selection before it writes, so
+    the second send never writes twice."""
+    global _decided_markers_supported
+    if _decided_markers_supported:
+        try:
+            return _execute(query, variables)
+        except (ClearApiError, GraphQLErrors) as exc:
+            if not _rejects_markers(exc):
+                raise
+            _decided_markers_supported = False
+            logger.warning(
+                "clear-api does not expose the decided-field markers yet; "
+                "sending severity and location writes without them until restart"
+            )
+    return _execute(_without_markers(query), variables)
+
+
 def update_signal_severity(signal_id: str, severity: int) -> dict:
-    """Update a signal's severity score (1-5)."""
-    result = _execute(UPDATE_SIGNAL_SEVERITY, {"id": signal_id, "severity": severity})
-    return result["updateSignalSeverity"]
+    """Update a signal's severity score (1-5). Returns ``{id, severity,
+    severityCorrectedAt}``. When a person decided the severity, clear-api keeps
+    it: ``severity`` is the kept value and ``severityCorrectedAt`` is set."""
+    result = _execute_marked(UPDATE_SIGNAL_SEVERITY, {"id": signal_id, "severity": severity})
+    written = result["updateSignalSeverity"]
+    if written.get("severityCorrectedAt"):
+        _count_refused("severity")
+    return written
 
 
 def set_signal_glide_code(signal_id: str, glide_code: str) -> dict:
@@ -2191,14 +2352,23 @@ def update_signal_location(signal_id: str, location_id: str) -> dict:
     Used by the drain for push feeds that arrive without a location
     (``LocatingSource``), and by replay jobs that move a signal without the
     drain. Inside ``pipeline_run(RUN_KIND_REPLAY)`` the move tells clear-api
-    that it is a replay, so clear-api logs it."""
+    that it is a replay, so clear-api logs it.
+
+    When a person decided the location, clear-api keeps it: the result holds
+    the kept ``generalLocation`` and ``locationCorrectedAt`` is set. That is
+    counted as a refused write (``refused_writes_snapshot``)."""
     legacy = {"id": signal_id, "locationId": location_id}
     if _run_kind.get() == RUN_KIND_REPLAY:
         variables = {**legacy, "runKind": RUN_KIND_REPLAY, **_run_fields()}
-        result = _execute_with_run(UPDATE_SIGNAL_LOCATION_REPLAY, variables, UPDATE_SIGNAL_LOCATION, legacy)
+        result = _execute_with_run(
+            UPDATE_SIGNAL_LOCATION_REPLAY, variables, UPDATE_SIGNAL_LOCATION, legacy, marked=True,
+        )
     else:
-        result = _execute(UPDATE_SIGNAL_LOCATION, legacy)
-    return result["updateSignalLocation"]
+        result = _execute_marked(UPDATE_SIGNAL_LOCATION, legacy)
+    moved = result["updateSignalLocation"]
+    if moved.get("locationCorrectedAt"):
+        _count_refused("location")
+    return moved
 
 
 RECORD_UNRESOLVED_PLACE_NAME = """
@@ -2275,6 +2445,92 @@ def record_unresolved_place_name(
     return data["recordUnresolvedPlaceName"]
 
 
+def _missing_operation(exc: ClearApiError, operation: str) -> bool:
+    """True when clear-api refused a request because it has no ``operation``
+    yet (an older clear-api): the pipeline may deploy before clear-api."""
+    text = str(exc)
+    return operation[1:] in text and any(
+        m in text for m in ("Cannot query field", "Unknown type", "Unknown argument")
+    )
+
+
+FILE_LOCATION_CHALLENGE_FROM_PIPELINE = """
+mutation FileSignalLocationChallengeFromPipeline($input: FileSignalLocationChallengeFromPipelineInput!) {
+  fileSignalLocationChallengeFromPipeline(input: $input) { id status teamId }
+}
+"""
+
+# Flipped off for the process when clear-api does not have the mutation yet.
+_file_challenge_supported = True
+
+
+def file_signal_location_challenge_from_pipeline(
+    *, signal_id: str, proposed_lat: float, proposed_lng: float,
+    proposed_name: str | None = None, note: str | None = None,
+) -> dict | None:
+    """File a Location challenge from the pipeline (origin PIPELINE): the
+    signal stays where it is and the proposed point is the place its text
+    names in another state (D-0283). clear-api assigns the team of the
+    proposed place, and returns the open challenge instead of filing a
+    second one, so a re-drain is harmless.
+
+    Returns ``{id, status, teamId}``, or None once clear-api is known not to
+    have the mutation. One attempt with a short timeout; any other failure
+    raises, and the caller decides (the drain logs and carries on)."""
+    global _file_challenge_supported
+    if not _file_challenge_supported:
+        return None
+    payload: dict = {"signalId": signal_id, "proposedLat": proposed_lat, "proposedLng": proposed_lng}
+    if proposed_name:
+        payload["proposedName"] = proposed_name
+    if note:
+        payload["note"] = note
+    try:
+        data = _execute(FILE_LOCATION_CHALLENGE_FROM_PIPELINE, {"input": payload},
+                        retries=1, timeout=_RECORD_UNRESOLVED_TIMEOUT)
+    except ClearApiError as exc:
+        if not _missing_operation(exc, "fileSignalLocationChallengeFromPipeline"):
+            raise
+        _file_challenge_supported = False
+        logger.warning("clear-api has no fileSignalLocationChallengeFromPipeline — deploy clear-api #1653; "
+                       "Location challenges are not filed for this process")
+        return None
+    return data["fileSignalLocationChallengeFromPipeline"]
+
+
+SET_SIGNAL_OTHER_SITES = """
+mutation SetSignalOtherSites($signalId: String!, $sites: [SignalSiteInput!]!) {
+  setSignalOtherSites(signalId: $signalId, sites: $sites) { id }
+}
+"""
+
+# Flipped off for the process when clear-api does not have the mutation yet.
+_set_other_sites_supported = True
+
+
+def set_signal_other_sites(*, signal_id: str, sites: list[dict]) -> bool:
+    """Store the other sites of a signal (clear-api ADR-0025): ``sites`` is a
+    list of ``{"locationId", "name"}``. clear-api replaces the signal's whole
+    set, so a replay gives the same set and an empty list clears it.
+
+    Returns False once clear-api is known not to have the mutation (the
+    pipeline may deploy first), else True. Any other failure raises."""
+    global _set_other_sites_supported
+    if not _set_other_sites_supported:
+        return False
+    try:
+        _execute(SET_SIGNAL_OTHER_SITES, {"signalId": signal_id, "sites": sites},
+                 retries=1, timeout=_RECORD_UNRESOLVED_TIMEOUT)
+    except ClearApiError as exc:
+        if not _missing_operation(exc, "setSignalOtherSites") and "SignalSiteInput" not in str(exc):
+            raise
+        _set_other_sites_supported = False
+        logger.warning("clear-api has no setSignalOtherSites — deploy clear-api #1690; "
+                       "other sites are not stored for this process")
+        return False
+    return True
+
+
 # The place-name backfill (clear_pipeline.backfill.place_names). clear-api has
 # no signal query with a date or a source filter, so the backfill lists every
 # signal inside a country with few fields, filters them itself, and reads each
@@ -2310,7 +2566,7 @@ query BackfillSignal($id: String!) {
     source { id name }
     originLocation { id name level ancestorIds }
     destinationLocation { id name level ancestorIds }
-    generalLocation { id name level ancestorIds }
+    generalLocation { id name level ancestorIds geometry pointType }
   }
 }
 """
@@ -2526,6 +2782,27 @@ def get_dataminr_source_id() -> str:
 # ─── Population / Geometry helpers ────────────────────────────────────────────
 
 
+LOCATION_PLACEMENT = """
+query LocationPlacement($lat: Float!, $lng: Float!) {
+  locationPlacement(lat: $lat, lng: $lng) {
+    id
+    name
+    level
+    ancestorIds
+  }
+}
+"""
+
+
+def location_placement(lat: float, lng: float) -> dict | None:
+    """The existing admin area a point falls in (district, else state, else
+    country), as clear-api's PostGIS lookup places it: ``{id, name, level,
+    ancestorIds}`` with ancestors nearest first. None outside every area CLEAR
+    covers. Read-only."""
+    result = _execute(LOCATION_PLACEMENT, {"lat": lat, "lng": lng})
+    return result.get("locationPlacement")
+
+
 def get_location_with_geometry(location_id: str) -> dict | None:
     result = _execute(GET_LOCATION_WITH_GEOMETRY, {"id": location_id})
     return result.get("location")
@@ -2570,6 +2847,34 @@ def archive_stale_alerts(older_than_days: int = 14) -> int:
     Returns the number of rows affected."""
     result = _execute(ARCHIVE_STALE_ALERTS, {"olderThanDays": older_than_days})
     return int(result["archiveStaleAlerts"]["alertsArchived"])
+
+
+def flush_alert_emails(
+    *,
+    digest_threshold: int | None = None,
+    window_minutes: int | None = None,
+    max_recipients: int | None = None,
+) -> dict:
+    """Send the alert emails ``createAlert`` queued, batching per recipient.
+
+    clear-api decides individual-vs-digest, because it is the side that knows
+    each recipient's load for the window; this is only the cadence. Returns the
+    counts it reports (``recipients``, ``individual``, ``digested``, ``digests``,
+    ``emails``, ``failed``).
+
+    The keyword arguments override clear-api's configured defaults and are meant
+    for testing or for throttling an incident — normal runs pass none, so the
+    policy lives in one place (clear-api's ``ALERT_EMAIL_*`` env).
+    """
+    result = _execute(
+        FLUSH_ALERT_EMAILS,
+        {
+            "digestThreshold": digest_threshold,
+            "windowMinutes": window_minutes,
+            "maxRecipients": max_recipients,
+        },
+    )
+    return result["flushAlertEmails"]
 
 
 def set_crisis_needs_analysis(

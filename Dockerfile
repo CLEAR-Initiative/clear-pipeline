@@ -48,8 +48,16 @@ ENV DAGSTER_HOME=/opt/dagster
 # mount (e.g. plain `docker run`) pick them up automatically. The VM/
 # compose deployment bind-mounts its own dagster.yaml / workspace.yaml over
 # these, so this changes nothing there.
-RUN mkdir -p /opt/dagster
 COPY deploy/dagster.yaml deploy/workspace.yaml /opt/dagster/
+
+# Run as an unprivileged user (uid 1000), not root. The code stays root-owned
+# and read-only to it; it writes only to DAGSTER_HOME, /tmp and its home.
+# /opt/dagster/storage is created here, owned by the user, so a new
+# dagster_runs volume mounted there starts out writable. An existing volume
+# keeps its old owner: it needs a one-time chown to 1000 (see the PR).
+RUN useradd --create-home --uid 1000 --user-group dagster \
+    && mkdir -p /opt/dagster/storage \
+    && chown -R dagster:dagster /opt/dagster
 
 # The git SHA of this build. The pipeline sends it to clear-api with each
 # signal write, so clear-api can record which pipeline version placed a
@@ -58,6 +66,8 @@ COPY deploy/dagster.yaml deploy/workspace.yaml /opt/dagster/
 ARG GIT_SHA=""
 ENV PIPELINE_VERSION=$GIT_SHA
 LABEL org.opencontainers.image.revision=$GIT_SHA
+
+USER dagster
 
 # No ENTRYPOINT — compose supplies the full command per service. If we
 # left `ENTRYPOINT ["bash", "-lc"]` here (as an earlier version did),

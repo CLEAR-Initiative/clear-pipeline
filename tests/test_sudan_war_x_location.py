@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from clear_pipeline.backfill import place_names
 from clear_pipeline.defs.signals import stages
 from clear_pipeline.defs.signals.connectors import (
     LocatingSource,
@@ -91,7 +92,7 @@ def test_locate_in_country_returns_the_matched_district():
     patcher, _ = _llm_returning(
         location_type="general", location_id="sd-wk-dibab", place_name="Al Dibab")
     with patcher:
-        assert location.locate_in_country(POST, POST, "Sudan") == "sd-wk-dibab"
+        assert location.locate_in_country(POST, POST, "Sudan").location_id == "sd-wk-dibab"
 
 
 def test_locate_in_country_pins_displacement_to_its_origin():
@@ -100,27 +101,27 @@ def test_locate_in_country_pins_displacement_to_its_origin():
         place_name="Al Dibab",
     )
     with patcher:
-        assert location.locate_in_country(POST, POST, "Sudan") == "sd-wk-dibab"
+        assert location.locate_in_country(POST, POST, "Sudan").location_id == "sd-wk-dibab"
 
 
 def test_locate_in_country_falls_back_to_the_country_when_nothing_matches():
     patcher, _ = _llm_returning(location_type="general")
     with patcher:
-        assert location.locate_in_country("قصف مستمر", None, "Sudan") == "sd"
+        assert location.locate_in_country("قصف مستمر", None, "Sudan").location_id == "sd"
 
 
 def test_locate_in_country_falls_back_when_the_llm_fails():
     provider = MagicMock()
     provider.complete_structured.side_effect = RuntimeError("model down")
     with patch.object(location, "make_llm_provider", return_value=provider):
-        assert location.locate_in_country(POST, POST, "Sudan") == "sd"
+        assert location.locate_in_country(POST, POST, "Sudan").location_id == "sd"
 
 
 def test_locate_in_country_drops_ids_outside_the_scope():
     # A hallucinated / out-of-scope id (Chad's) is rejected, not persisted.
     patcher, _ = _llm_returning(location_type="general", location_id="td-ou")
     with patcher:
-        assert location.locate_in_country(POST, POST, "Sudan") == "sd"
+        assert location.locate_in_country(POST, POST, "Sudan").location_id == "sd"
 
 
 # ── connectors ───────────────────────────────────────────────────────────────
@@ -186,7 +187,11 @@ def _drain(rows, *, locate_to="sd-wk-dibab", update_side_effect=None):
         patch.object(stages, "sync_event_cards", return_value={"synced": 1, "skipped": 0}),
         patch.object(stages, "update_signal_location",
                      side_effect=update_side_effect or update) as update_loc,
-        patch.object(SudanWarXConnector, "locate", return_value=locate_to) as locate,
+        patch.object(
+            SudanWarXConnector, "locate",
+            return_value=location.Placement(
+                locate_to, location.PlacedBy.AREA_CHOSEN if locate_to else location.PlacedBy.NONE),
+        ) as locate,
         patch.object(stages, "_redis", MagicMock(**{"incr.return_value": 1})),
     ):
         yield {"group": group, "update": update_loc, "locate": locate, "marked": marked}
@@ -296,7 +301,7 @@ def test_prompt_asks_for_the_district_of_a_named_town_and_its_place_name():
 def test_state_pick_with_a_named_town_inside_it_becomes_a_point():
     patcher, _ = _llm_returning(location_type="general", location_id="sd-wk", place_name="Al Dibab")
     with patcher, _geocoding(hit=_hit(11.5, 28.5)) as m:
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "l4-dibab"
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "l4-dibab"
 
     assert m["geocode"].call_args.args == ("Al Dibab",)
     assert m["geocode"].call_args.kwargs["expected_country_codes"] == {"sd"}
@@ -309,7 +314,7 @@ def test_a_same_named_place_outside_the_picked_area_is_rejected():
     # Village names repeat across Sudan: a hit in another state is the wrong one.
     patcher, _ = _llm_returning(location_type="general", location_id="sd-wk", place_name="Al Dibab")
     with patcher, _geocoding(hit=_hit(15.6, 32.5)) as m:
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "sd-wk"
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "sd-wk"
     m["promote"].assert_not_called()
 
 
@@ -318,7 +323,7 @@ def test_a_point_just_over_the_area_boundary_is_rejected():
     # the area would be parented to the neighbouring state's district.
     patcher, _ = _llm_returning(location_type="general", location_id="sd-wk", place_name="Al Dibab")
     with patcher, _geocoding(hit=_hit(11.5, 30.01)) as m:
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "sd-wk"
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "sd-wk"
     m["promote"].assert_not_called()
 
 
@@ -328,7 +333,7 @@ def test_a_state_or_country_name_is_not_geocoded(place):
     # a state-wide post to the capital's district.
     patcher, _ = _llm_returning(location_type="general", location_id="sd-kh", place_name=place)
     with patcher, _geocoding(hit=_hit(11.5, 28.5)) as m:
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "sd-kh"
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "sd-kh"
     m["geocode"].assert_not_called()
 
 
@@ -349,20 +354,20 @@ def test_a_district_sharing_a_town_name_is_still_geocoded():
 def test_geocoding_failures_keep_the_area(kwargs):
     patcher, _ = _llm_returning(location_type="general", location_id="sd-wk", place_name="Al Dibab")
     with patcher, _geocoding(**kwargs):
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "sd-wk"
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "sd-wk"
 
 
 def test_no_place_name_means_no_geocoding():
     patcher, _ = _llm_returning(location_type="general", location_id="sd-wk")
     with patcher, _geocoding(hit=_hit(11.5, 28.5)) as m:
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "sd-wk"
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "sd-wk"
     m["geocode"].assert_not_called()
 
 
 def test_without_a_country_code_the_place_is_not_geocoded():
     patcher, _ = _llm_returning(location_type="general", location_id="sd-wk", place_name="Al Dibab")
     with patcher, _geocoding(hit=_hit(11.5, 28.5)) as m:
-        assert location.locate_in_country(POST, POST, "Sudan") == "sd-wk"
+        assert location.locate_in_country(POST, POST, "Sudan").location_id == "sd-wk"
     m["geocode"].assert_not_called()
 
 
@@ -370,7 +375,7 @@ def test_a_point_exactly_on_the_area_boundary_is_rejected():
     # A rounded coordinate on a shared border doesn't say which side owns it.
     patcher, _ = _llm_returning(location_type="general", location_id="sd-wk", place_name="Al Dibab")
     with patcher, _geocoding(hit=_hit(11.5, 30.0)) as m:
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "sd-wk"
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "sd-wk"
     m["promote"].assert_not_called()
 
 
@@ -379,7 +384,7 @@ def test_an_explicit_country_answer_is_not_geocoded():
     # point would pull a multi-state report into that town's district.
     patcher, _ = _llm_returning(location_type="general", location_id="sd", place_name="Al Dibab")
     with patcher, _geocoding(hit=_hit(11.5, 28.5)) as m:
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "sd"
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "sd"
     m["geocode"].assert_not_called()
 
 
@@ -387,16 +392,16 @@ def test_a_country_fallback_is_still_refined_by_a_geocoded_place():
     # Claude named a town but matched no admin area: check against Sudan itself.
     patcher, _ = _llm_returning(location_type="general", place_name="Al Dibab")
     with patcher, _geocoding(hit=_hit(11.5, 28.5)) as m:
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "l4-dibab"
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "l4-dibab"
     assert m["promote"].called
 
 
 def test_sudan_war_x_connector_geocodes_within_sudan():
     view = MagicMock(title="t", description="d")
-    with patch("clear_pipeline.defs.signals.connectors.locate_in_country",
-               return_value="l4") as locate:
-        assert SudanWarXConnector().locate(view) == "l4"
-    locate.assert_called_once_with("t", "d", "Sudan", country_code="sd")
+    with patch("clear_pipeline.defs.signals.connectors.locate_from_text",
+               return_value=location.Placement("l4", location.PlacedBy.POINT)) as locate:
+        assert SudanWarXConnector().locate(view).location_id == "l4"
+    locate.assert_called_once_with("t", "d", "Sudan", country_code="sd", plan=False)
 
 
 # ── geoparser.geocode_place_name ─────────────────────────────────────────────
@@ -706,7 +711,7 @@ def test_the_gazetteer_client_drops_the_argument_on_an_older_clear_api():
 # ── incident site over impact area (location-v3), country-scoped (location-v4) ─
 
 def test_prompt_prefers_the_incident_site_over_the_impact_area():
-    assert location.LOCATION_PROMPT_VERSION == "location-v5"
+    assert location.LOCATION_PROMPT_VERSION == "location-v6"
     assert "belongs to the site's district, not the country" in location.SYSTEM_PROMPT
     assert "or the places named span several states, use the country-level Sudan entry" in location.SYSTEM_PROMPT
 
@@ -723,7 +728,7 @@ def test_a_non_sudan_bulletin_is_located_under_its_own_country_prompt():
     provider = MagicMock()
     provider.complete_structured.side_effect = answer
     with patch.object(location, "make_llm_provider", return_value=provider):
-        located = location.locate_in_country("Displacement in Ouaddai", "Families fled.", "Chad")
+        located = location.locate_in_country("Displacement in Ouaddai", "Families fled.", "Chad").location_id
 
     assert located == "td-ou"
     system, user = calls[0]["system"], calls[0]["user"]
@@ -738,7 +743,7 @@ def test_explicit_country_answer_with_a_facility_keeps_the_country():
     # state and hide its scope from location filters (Greptile on PR #152).
     patcher, _ = _llm_returning(location_type="general", location_id="sd", place_name="Merowe Dam")
     with patcher, patch.object(location, "_geocode_within") as geocode:
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "sd"
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "sd"
     geocode.assert_not_called()
 
 
@@ -747,14 +752,16 @@ def test_explicit_country_answer_with_a_town_keeps_the_country():
     # whole report into its district.
     patcher, _ = _llm_returning(location_type="general", location_id="sd", place_name="Nyala")
     with patcher, patch.object(location, "_geocode_within") as geocode:
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "sd"
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "sd"
     geocode.assert_not_called()
 
 
 def test_state_answer_with_a_facility_is_geocoded_inside_the_state():
     patcher, _ = _llm_returning(location_type="general", location_id="sd-wk", place_name="Al Dibab power station")
-    with patcher, patch.object(location, "_geocode_within", return_value="sd-pt") as geocode:
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "sd-pt"
+    with patcher, patch.object(location, "_geocode_within",
+                               return_value=location.PlacedPoint("sd-pt", location.PlacedBy.POINT,
+                                                                 area_id="sd-wk")) as geocode:
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "sd-pt"
     assert geocode.call_args.args[:2] == ("Al Dibab power station", "sd-wk")
 
 
@@ -803,7 +810,7 @@ def test_a_per_input_rejection_degrades_instead_of_failing():
         "prompt is too long", response=httpx.Response(400, request=request), body=None
     )
     with patch.object(location, "make_llm_provider", return_value=provider):
-        assert location.locate_in_country(POST, POST, "Sudan") == "sd"
+        assert location.locate_in_country(POST, POST, "Sudan").location_id == "sd"
 
 
 @pytest.mark.parametrize(
@@ -867,19 +874,20 @@ def test_a_failed_arabic_spelling_still_geocodes_the_latin_name():
         patch.object(geoparser.settings, "geoparser_use_gazetteer", True),
         _geocoding(hit=_hit(11.5, 28.5)) as m,
     ):
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "l4-dibab"
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "l4-dibab"
     assert m["geocode"].call_args.kwargs["arabic_name"] is None
 
 
 # ── geocode misses go to the unresolved place-name queue (#1308) ─────────────
 
 def _locate_collecting(*, llm=None, country_code="sd", **geocoding):
-    """Run locate_in_country inside a miss collector; returns (location, misses)."""
+    """Run locate_in_country; returns (location_id, misses) from the placement
+    (C-1636 — the misses ride on the return, no collector to open)."""
     fields = {"location_type": "general", "location_id": "sd-wk", "place_name": "Al Dibab"}
     patcher, _ = _llm_returning(**(llm or fields))
-    with patcher, _geocoding(**geocoding), location.collect_geocode_misses() as misses:
-        located = location.locate_in_country(POST, POST, "Sudan", country_code=country_code)
-    return located, misses
+    with patcher, _geocoding(**geocoding):
+        placement = location.locate_in_country(POST, POST, "Sudan", country_code=country_code)
+    return placement.location_id, list(placement.misses)
 
 
 def _miss(reason, name_ar=None):
@@ -924,10 +932,9 @@ def test_a_miss_carries_the_posts_arabic_spelling():
         patch.object(location, "make_llm_provider", return_value=provider),
         patch.object(location, "arabic_lookup_applies", return_value=True),
         _geocoding(hit=None),
-        location.collect_geocode_misses() as misses,
     ):
-        location.locate_in_country(POST, POST, "Sudan", country_code="sd")
-    assert misses == [_miss("NO_MATCH", "الدبيب")]
+        placement = location.locate_in_country(POST, POST, "Sudan", country_code="sd")
+    assert list(placement.misses) == [_miss("NO_MATCH", "الدبيب")]
 
 
 @pytest.mark.parametrize("case", [
@@ -949,33 +956,23 @@ def test_these_exits_are_not_misses(case):
     assert misses == []
 
 
-def test_without_a_collector_a_miss_is_only_logged():
-    # A dry run or an evaluation calls locate_in_country with no drain around it.
+def test_a_states_name_is_looked_up_to_decide_a_match_elsewhere():
+    # For a state the gazetteer lookup is made to decide whether a match
+    # elsewhere is looked for (#1414); the miss rides on the placement — there
+    # is no ambient collector any more (C-1636).
     patcher, _ = _llm_returning(location_type="general", location_id="sd-wk", place_name="Al Dibab")
     with patcher, _geocoding(hit=None), patch.object(location, "gazetteer_knows", return_value=False) as knows:
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "sd-wk"
-    assert location._geocode_misses.get() is None
-    # Nothing is recorded. For a state the lookup is made once all the same:
-    # it decides whether a match elsewhere is looked for (#1414).
-    knows.assert_called_once()
-
-
-def test_a_collector_closes_with_its_block():
-    with location.collect_geocode_misses() as outer:
-        with location.collect_geocode_misses() as inner:
-            location._note_miss("Kamo", None, "sd", "sd-wk", "NO_MATCH")
-        location._note_miss("Aruri", None, "sd", "sd-wk", "NO_MATCH")
-    assert [m.name for m in inner] == ["Kamo"]
-    assert [m.name for m in outer] == ["Aruri"]
+        placement = location.locate_in_country(POST, POST, "Sudan", country_code="sd")
+    assert placement.location_id == "sd-wk"
+    assert list(placement.misses) == [_miss("NO_MATCH")]
+    knows.assert_called()
 
 
 @contextmanager
 def _drain_with_misses(misses, *, record_side_effect=None):
     """The drain with a connector whose locate reports `misses`."""
     def locate(_view):
-        for miss in misses:
-            location._note_miss(miss.name, miss.name_ar, miss.country_code, miss.area_id, miss.reason)
-        return "sd-wk"
+        return location.Placement("sd-wk", location.PlacedBy.AREA_CHOSEN, misses=tuple(misses))
 
     with (
         _drain([_x_row()]) as m,
@@ -1238,19 +1235,21 @@ def _alias_hit(lat, lng, **kwargs) -> GeoparseResult:
 
 def test_an_alias_hit_is_used_as_the_signals_location_with_no_promote():
     patcher, _ = _llm_returning(location_type="general", location_id="sd-wk", place_name="Um Dabakir")
-    with patcher, _geocoding(hit=_alias_hit(11.5, 28.5)) as m, location.collect_geocode_misses() as misses:
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "loc-um-dabakir"
+    with patcher, _geocoding(hit=_alias_hit(11.5, 28.5)) as m:
+        placement = location.locate_in_country(POST, POST, "Sudan", country_code="sd")
+    assert placement.location_id == "loc-um-dabakir"
     m["promote"].assert_not_called()
-    assert misses == []
+    assert list(placement.misses) == []
 
 
 def test_an_alias_location_outside_the_area_is_rejected():
     # The same area check as for any hit: the alias's point is outside West Kordofan.
     patcher, _ = _llm_returning(location_type="general", location_id="sd-wk", place_name="Um Dabakir")
-    with patcher, _geocoding(hit=_alias_hit(15.6, 32.5)) as m, location.collect_geocode_misses() as misses:
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "sd-wk"
+    with patcher, _geocoding(hit=_alias_hit(15.6, 32.5)) as m:
+        placement = location.locate_in_country(POST, POST, "Sudan", country_code="sd")
+    assert placement.location_id == "sd-wk"
     m["promote"].assert_not_called()
-    assert [m.reason for m in misses] == ["OUTSIDE_AREA"]
+    assert [x.reason for x in placement.misses] == ["OUTSIDE_AREA"]
 
 
 def test_the_latin_tier_returns_an_alias_hit_with_its_location():
@@ -1351,7 +1350,7 @@ def test_the_arabic_spelling_is_bought_for_a_landmark_name():
         patch.object(location, "arabic_spelling", return_value="مطار الدبيب") as spelling,
         _geocoding(hit=_alias_hit(11.5, 28.5)) as m,
     ):
-        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd") == "loc-um-dabakir"
+        assert location.locate_in_country(POST, POST, "Sudan", country_code="sd").location_id == "loc-um-dabakir"
     spelling.assert_called_once()
     assert m["geocode"].call_args.kwargs["arabic_name"] == "مطار الدبيب"
 
@@ -1424,8 +1423,9 @@ def test_drain_records_a_miss_after_it_saves_the_location():
 
 def test_drain_records_a_miss_when_no_location_resolves():
     def locate(_view):
-        location._note_miss("Kamo", None, "SD", "sd", "NO_MATCH")
-        return None
+        return location.Placement(
+            None, location.PlacedBy.NONE,
+            misses=(location.GeocodeMiss("Kamo", None, "SD", "sd", "NO_MATCH"),))
 
     with (
         _drain([_x_row()]) as m,
@@ -1565,12 +1565,12 @@ def test_a_three_village_post_tries_each_name_and_queues_each_miss():
     # The answer is based on Mazbud. It misses, and so does Aruri: Kamo places the post.
     patcher, provider = _llm_with_places(
         ["Mazbud", "Aruri", "Kamo"], location_type="general", location_id="sd-nd", place_name="Mazbud")
-    with patcher, _north_darfur({"Kamo": _hit(11.5, 28.5)}) as m, location.collect_geocode_misses() as misses:
-        located = location.locate_in_country(VILLAGES_POST, VILLAGES_POST, "Sudan", country_code="sd")
+    with patcher, _north_darfur({"Kamo": _hit(11.5, 28.5)}) as m:
+        placement = location.locate_in_country(VILLAGES_POST, VILLAGES_POST, "Sudan", country_code="sd")
 
-    assert located == "l4-kamo"
+    assert placement.location_id == "l4-kamo"
     assert _tried(m) == ["Mazbud", "Aruri", "Kamo"]
-    assert [(miss.name, miss.area_id, miss.reason) for miss in misses] == [
+    assert [(miss.name, miss.area_id, miss.reason) for miss in placement.misses] == [
         ("Mazbud", "sd-nd", "NO_MATCH"), ("Aruri", "sd-nd", "NO_MATCH")]
     assert len(_place_name_calls(provider)) == 1
 
@@ -1578,18 +1578,20 @@ def test_a_three_village_post_tries_each_name_and_queues_each_miss():
 def test_when_every_village_misses_each_is_queued_and_the_state_stands():
     patcher, _ = _llm_with_places(
         ["Mazbud", "Aruri", "Kamo"], location_type="general", location_id="sd-nd", place_name="Mazbud")
-    with patcher, _north_darfur({}), location.collect_geocode_misses() as misses:
-        assert location.locate_in_country(VILLAGES_POST, VILLAGES_POST, "Sudan", country_code="sd") == "sd-nd"
-    assert [miss.name for miss in misses] == ["Mazbud", "Aruri", "Kamo"]
+    with patcher, _north_darfur({}):
+        placement = location.locate_in_country(VILLAGES_POST, VILLAGES_POST, "Sudan", country_code="sd")
+    assert placement.location_id == "sd-nd"
+    assert [miss.name for miss in placement.misses] == ["Mazbud", "Aruri", "Kamo"]
 
 
 def test_the_first_name_that_geocodes_ends_the_search_and_costs_no_second_call():
     patcher, provider = _llm_with_places(
         ["Aruri", "Kamo"], location_type="general", location_id="sd-nd", place_name="Mazbud")
-    with patcher, _north_darfur({"Mazbud": _hit(11.5, 28.5)}) as m, location.collect_geocode_misses() as misses:
-        assert location.locate_in_country(VILLAGES_POST, VILLAGES_POST, "Sudan", country_code="sd") == "l4-mazbud"
+    with patcher, _north_darfur({"Mazbud": _hit(11.5, 28.5)}) as m:
+        placement = location.locate_in_country(VILLAGES_POST, VILLAGES_POST, "Sudan", country_code="sd")
+    assert placement.location_id == "l4-mazbud"
     assert _tried(m) == ["Mazbud"]
-    assert misses == []
+    assert list(placement.misses) == []
     assert _place_name_calls(provider) == []
 
 
@@ -1599,7 +1601,7 @@ def test_a_facility_only_post_is_placed_by_the_facility_it_names():
     patcher, provider = _llm_with_places(
         ["Um Dabakir Power Station"], location_type="general", location_id="sd-nd", place_name=None)
     with patcher, _north_darfur({"Um Dabakir Power Station": _hit(11.5, 28.5, kind="landmark")}) as m:
-        located = location.locate_in_country(post, post, "Sudan", country_code="sd")
+        located = location.locate_in_country(post, post, "Sudan", country_code="sd").location_id
     assert located == "l4-um dabakir power station"
     assert _tried(m) == ["Um Dabakir Power Station"]
     # The post, title and description, goes to the separate call under its own prompt.
@@ -1612,10 +1614,11 @@ def test_a_state_only_post_stays_at_the_state():
     post = "تدهور الأوضاع الإنسانية في ولاية شمال دارفور"
     for places in ([], ["North Darfur"], ["Darfur", "North Darfur State", "Sudan"]):
         patcher, _ = _llm_with_places(places, location_type="general", location_id="sd-nd", place_name=None)
-        with patcher, _north_darfur({"Darfur": _hit(11.5, 28.5)}) as m, location.collect_geocode_misses() as misses:
-            assert location.locate_in_country(post, post, "Sudan", country_code="sd") == "sd-nd"
+        with patcher, _north_darfur({"Darfur": _hit(11.5, 28.5)}) as m:
+            placement = location.locate_in_country(post, post, "Sudan", country_code="sd")
+        assert placement.location_id == "sd-nd"
         m["geocode"].assert_not_called()
-        assert misses == []
+        assert list(placement.misses) == []
 
 
 def test_the_other_names_skip_repeats_region_phrases_and_natural_features():
@@ -1634,7 +1637,7 @@ def test_a_displacement_report_tries_only_its_origins_name():
     patcher, provider = _llm_with_places(
         ["Kamo"], location_type="displacement", origin_id="sd-nd", place_name="Mazbud")
     with patcher, _north_darfur({"Kamo": _hit(11.5, 28.5)}) as m:
-        assert location.locate_in_country(VILLAGES_POST, VILLAGES_POST, "Sudan", country_code="sd") == "sd-nd"
+        assert location.locate_in_country(VILLAGES_POST, VILLAGES_POST, "Sudan", country_code="sd").location_id == "sd-nd"
     assert _tried(m) == ["Mazbud"]
     assert _place_name_calls(provider) == []
 
@@ -1645,7 +1648,7 @@ def test_another_spelling_of_a_missed_name_is_still_tried():
     patcher, _ = _llm_with_places(
         ["Tandilti", "TENDALTI", "Tendal-ti"], location_type="general", location_id="sd-nd", place_name="Tendalti")
     with patcher, _north_darfur({"Tandilti": _hit(11.5, 28.5)}) as m:
-        assert location.locate_in_country(VILLAGES_POST, VILLAGES_POST, "Sudan", country_code="sd") == "l4-tandilti"
+        assert location.locate_in_country(VILLAGES_POST, VILLAGES_POST, "Sudan", country_code="sd").location_id == "l4-tandilti"
     assert _tried(m) == ["Tendalti", "Tandilti"]
 
 
@@ -1658,7 +1661,7 @@ def test_no_other_names_are_bought_for_a_state_with_no_outline():
         patch.object(location, "get_location_with_geometry", return_value={"id": "sd-nd", "geometry": None}),
     ):
         location.invalidate_locations_cache()
-        assert location.locate_in_country(VILLAGES_POST, VILLAGES_POST, "Sudan", country_code="sd") == "sd-nd"
+        assert location.locate_in_country(VILLAGES_POST, VILLAGES_POST, "Sudan", country_code="sd").location_id == "sd-nd"
     assert _place_name_calls(provider) == []
 
 
@@ -1707,7 +1710,7 @@ def test_a_failed_place_names_call_keeps_the_state_and_an_outage_defers_the_post
         return patch.object(location, "make_llm_provider", return_value=provider)
 
     with provider_raising(ValueError("bad JSON")), _north_darfur({}):
-        assert location.locate_in_country(VILLAGES_POST, VILLAGES_POST, "Sudan", country_code="sd") == "sd-nd"
+        assert location.locate_in_country(VILLAGES_POST, VILLAGES_POST, "Sudan", country_code="sd").location_id == "sd-nd"
     outage = RuntimeError("credit balance is too low")
     with (
         provider_raising(outage),
@@ -1742,10 +1745,20 @@ def test_region_phrases_and_natural_features_are_told_from_places(name, region):
     assert location._names_region_or_feature(name, "Sudan") is region
 
 
+def test_the_location_prompt_gives_no_real_place_as_an_example():
+    # The model copied the examples for posts that do not name them (#1652),
+    # and with placeholders alone it answered in Arabic script (#1694).
+    prompt = location.system_prompt("Sudan")
+    for name in ("Tendalti", "El Fasher", "Um Sufaifa"):
+        assert name not in prompt
+    assert "written in Latin letters even when the text is in Arabic" in prompt
+
+
 def test_the_location_prompt_is_unchanged_by_the_place_names_call():
     # Its wording is fragile: the new output is a separate call, with its own
-    # version. (location-v5 took the district examples out of rule 3, #1412.)
-    assert location.LOCATION_PROMPT_VERSION == "location-v5"
+    # version. (location-v5 took the district examples out of rule 3, #1412;
+    # location-v6 the place examples out of rule 4, #1694.)
+    assert location.LOCATION_PROMPT_VERSION == "location-v6"
     assert location.PLACE_NAMES_PROMPT_VERSION == "place-names-v1"
     assert "place_names" not in location.system_prompt("Sudan")
 
@@ -1816,7 +1829,7 @@ def test_a_kazgeil_post_answered_with_tendalti_does_not_land_in_tendalti():
     patcher, _ = _llm_with_places(
         [], location_type="general", location_id="sd-wn-tendalti", place_name="Kazgeil")
     with patcher, _white_nile({"Kazgeil": _hit(12.75, 30.25)}) as m:
-        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd")
+        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd").location_id
     assert located == "sd-wn"
     # Tried inside the district first, then inside its state.
     assert _areas_asked(m) == [("Kazgeil", "sd-wn-tendalti"), ("Kazgeil", "sd-wn")]
@@ -1828,7 +1841,7 @@ def test_an_unconfirmed_district_is_geocoded_inside_its_state():
     patcher, _ = _llm_with_places(
         [], location_type="general", location_id="sd-wn-tendalti", place_name="Rabak")
     with patcher, _white_nile({"Rabak": _hit(13.18, 32.74)}) as m:
-        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd")
+        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd").location_id
     assert located == "l4-rabak"
     assert _areas_asked(m) == [("Rabak", "sd-wn-tendalti"), ("Rabak", "sd-wn")]
 
@@ -1837,7 +1850,7 @@ def test_an_unconfirmed_district_tries_the_posts_other_places_in_its_state():
     patcher, provider = _llm_with_places(
         ["Kosti"], location_type="general", location_id="sd-wn-tendalti", place_name="Kazgeil")
     with patcher, _white_nile({"Kosti": _hit(13.16, 32.66)}) as m:
-        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd")
+        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd").location_id
     assert located == "l4-kosti"
     assert len(_place_name_calls(provider)) == 1
     assert _areas_asked(m)[-1] == ("Kosti", "sd-wn")
@@ -1847,7 +1860,7 @@ def test_a_district_is_confirmed_by_a_place_geocoded_inside_it():
     patcher, _ = _llm_with_places(
         [], location_type="general", location_id="sd-wn-tendalti", place_name="Um Sufaifa")
     with patcher, _white_nile({"Um Sufaifa": _hit(13.1, 32.0)}) as m:
-        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd")
+        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd").location_id
     assert located == "l4-um sufaifa"
     assert _areas_asked(m) == [("Um Sufaifa", "sd-wn-tendalti")]
 
@@ -1858,7 +1871,7 @@ def test_a_district_is_confirmed_by_its_own_name(place):
     patcher, provider = _llm_with_places(
         ["Kosti"], location_type="general", location_id="sd-wn-tendalti", place_name=place)
     with patcher, _white_nile({}) as m:
-        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd")
+        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd").location_id
     assert located == "sd-wn-tendalti"
     assert _areas_asked(m) == [(place, "sd-wn-tendalti")]
     assert _place_name_calls(provider) == []
@@ -1868,7 +1881,7 @@ def test_a_district_is_confirmed_by_its_own_name_without_a_country_code():
     patcher, _ = _llm_with_places(
         [], location_type="general", location_id="sd-wn-tendalti", place_name="Tendalti")
     with patcher, _white_nile({}) as m:
-        assert location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan") == "sd-wn-tendalti"
+        assert location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan").location_id == "sd-wn-tendalti"
     m["geocode"].assert_not_called()
 
 
@@ -1877,7 +1890,7 @@ def test_a_district_with_no_place_to_check_falls_back_to_its_state(place):
     patcher, _ = _llm_with_places(
         [], location_type="general", location_id="sd-wn-tendalti", place_name=place)
     with patcher, _white_nile({}):
-        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd")
+        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd").location_id
     assert located == "sd-wn"
 
 
@@ -1886,7 +1899,7 @@ def test_an_unconfirmed_displacement_origin_falls_back_to_its_state():
         ["Kosti"], location_type="displacement", origin_id="sd-wn-tendalti",
         destination_id="sd-kh", place_name="Kazgeil")
     with patcher, _white_nile({"Kosti": _hit(13.16, 32.66)}):
-        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd")
+        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd").location_id
     # The other names of a displacement post are not tried (where people fled to).
     assert located == "sd-wn"
     assert _place_name_calls(provider) == []
@@ -1914,18 +1927,17 @@ def test_an_unconfirmed_district_records_one_miss_under_its_state():
     with (
         patcher,
         _white_nile({"Kazgeil": _hit(12.75, 30.25)}),
-        location.collect_geocode_misses() as misses,
     ):
-        location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd")
-    assert misses == [location.GeocodeMiss("Kazgeil", None, "SD", "sd-wn", "OUTSIDE_AREA")]
+        placement = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd")
+    assert list(placement.misses) == [location.GeocodeMiss("Kazgeil", None, "SD", "sd-wn", "OUTSIDE_AREA")]
 
 
 def test_a_district_confirmed_by_its_name_records_the_miss_inside_it():
     patcher, _ = _llm_with_places(
         [], location_type="general", location_id="sd-wn-tendalti", place_name="Tendalti")
-    with patcher, _white_nile({}), location.collect_geocode_misses() as misses:
-        location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd")
-    assert misses == [location.GeocodeMiss("Tendalti", None, "SD", "sd-wn-tendalti", "NO_MATCH")]
+    with patcher, _white_nile({}):
+        placement = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd")
+    assert list(placement.misses) == [location.GeocodeMiss("Tendalti", None, "SD", "sd-wn-tendalti", "NO_MATCH")]
 
 
 # ── a name returned in place of an id (#1412) ────────────────────────────────
@@ -1972,7 +1984,7 @@ def test_a_name_in_place_of_an_id_then_goes_through_the_district_check():
     patcher, _ = _llm_with_places(
         [], location_type="general", location_id="Tendalti", place_name="Kazgeil")
     with patcher, _white_nile({}):
-        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd")
+        located = location.locate_in_country(KAZGEIL_POST, KAZGEIL_POST, "Sudan", country_code="sd").location_id
     assert located == "sd-wn"
 
 
@@ -2048,9 +2060,25 @@ def _elsewhere(places, *, arabic=None, state_in_arabic=None):
 
 def _locate_elsewhere(post, **answer):
     patcher, _ = _llm_with_places([], location_type="general", **answer)
-    with patcher, location.collect_geocode_misses() as misses:
-        located = location.locate_in_country(post, post, "Sudan", country_code="sd")
-    return located, misses
+    with patcher:
+        placement = location.locate_in_country(post, post, "Sudan", country_code="sd")
+    return placement.location_id, list(placement.misses)
+
+
+def test_place_elsewhere_carries_the_match_district_not_a_reverse_geocode():
+    # The point's admin-2 comes from _exact_match_elsewhere, which already found
+    # the one containing district, so the backfill can position the move without
+    # a second geocoder (which, if down, would have made decide() say "differs").
+    geo = _hit(11.5, 28.5)  # a GeoNames point (no location_id) → promoted
+    with (
+        patch.object(location, "gazetteer_knows", return_value=True),
+        patch.object(location, "arabic_lookup_applies", return_value=False),
+        patch.object(location, "_exact_match_elsewhere", return_value=(geo, "sd-wk-dibab")),
+    ):
+        placed = location._place_elsewhere("Al Dibab", "sd-kh", "Sudan", "sd", misses=[], plan=True)
+    assert placed.placed_by is location.PlacedBy.POINT
+    assert placed.area_id == "sd-wk-dibab"
+    assert placed.planned_landmark.area_id == "sd-wk-dibab"
 
 
 WAD_MADANI = {"ود مدني": [_place("sd-gz-medani", code="PPLA", population=332714)]}
@@ -2064,6 +2092,31 @@ def test_an_exact_match_in_another_state_places_the_signal():
     assert m["promote"].call_args.kwargs["lat"] == 14.4
     # A name placed by the rule is not a miss.
     assert misses == []
+
+
+def test_an_exact_match_elsewhere_carries_its_district_into_the_backfill_move():
+    # End to end through the REAL `_exact_match_elsewhere` (unpatched): the post's
+    # own spelling (Wad Madani) is an exact gazetteer match in Gezira, a state the
+    # model did not pick. The placement must carry THAT match's containing district
+    # — found while matching, not by a second reverse-geocode — so the backfill can
+    # position the move: a move from the country, but `differs` from the model's own
+    # state (White Nile), where the point does not sit. This is the gap behind
+    # C-1636's fix; `decide()` must see a real area_id, not a hand-built one.
+    index = place_names.LocationIndex(ELSEWHERE_LOCATIONS)
+    patcher, _ = _llm_with_places([], location_type="general",
+                                  location_id="sd-wn", place_name="Wad Madani")
+    with _elsewhere(WAD_MADANI, arabic="ود مدني"), patcher:
+        placement = location.locate_in_country(
+            MADANI_POST, MADANI_POST, "Sudan", country_code="sd", plan=True)
+
+    assert placement.placed_by is location.PlacedBy.POINT
+    assert placement.area_id == "sd-gz-medani"  # the match's district, not a reverse-geocode
+
+    def at(loc):
+        return {"id": loc["id"], "name": loc["name"], "level": loc["level"], "ancestorIds": []}
+
+    assert place_names.decide(at(SUDAN), placement, index)[0] == "move"
+    assert place_names.decide(at(WN_STATE), placement, index)[0] == "differs"
 
 
 def test_two_exact_matches_in_two_states_are_refused():
@@ -2164,7 +2217,7 @@ def test_the_rule_is_for_the_answers_own_place_not_the_posts_other_names():
     patcher, _ = _llm_with_places(["Wad Madani"], location_type="general", location_id="sd-wn",
                                   place_name="Um Sufaifa")
     with patcher, _elsewhere({"Wad Madani": [_place("sd-gz-medani", code="PPLA", population=332714)]}):
-        located = location.locate_in_country("Clashes near Um Sufaifa", None, "Sudan", country_code="sd")
+        located = location.locate_in_country("Clashes near Um Sufaifa", None, "Sudan", country_code="sd").location_id
     assert located == "sd-wn"
 
 
@@ -2265,7 +2318,7 @@ def test_the_posts_other_places_inside_the_state_are_tried_before_a_match_elsewh
     with patcher, _elsewhere({"الدبب": [_place("sd-wk-dibab", code="ADM2")]}, arabic="الدبب") as m:
         with patch.object(location, "geocode_place_name",
                           side_effect=lambda name, **kw: inside if name == "Dabaibat" else None):
-            located = location.locate_in_country("مسيرات في الدبيبات", None, "Sudan", country_code="sd")
+            located = location.locate_in_country("مسيرات في الدبيبات", None, "Sudan", country_code="sd").location_id
     assert located == "l4-dabaibat"
     m["exact"].assert_not_called()
 
@@ -2384,7 +2437,8 @@ def _locate_named(post=TENDALTI_POST, *, places=(), hits=None, place_name="Um Su
     patcher, _ = _llm_with_places(list(places), location_type="general",
                                   location_id="sd-wn-tendalti", place_name=place_name)
     with patcher, _white_nile(hits or {}), _district_named(**named) as m:
-        return location.locate_in_country(post, post, "Sudan", country_code="sd"), m
+        placement = location.locate_in_country(post, post, "Sudan", country_code="sd")
+    return placement.location_id, m
 
 
 def test_a_district_the_post_names_in_arabic_is_kept():
@@ -2399,7 +2453,53 @@ def test_a_district_the_post_names_through_a_place_alias_is_kept():
     assert _locate_named(match="sd-wn-tendalti")[0] == "sd-wn-tendalti"
     # An alias is returned whatever area was asked about: one that points at
     # another location says nothing about this district.
-    assert _locate_named(match="sd-nk-sheikan")[0] == "sd-wn"
+    with patch.object(location, "location_placement", return_value={"id": "sd-nk-sheikan", "level": 2}):
+        assert _locate_named(match="sd-nk-sheikan")[0] == "sd-wn"
+
+
+def test_a_district_the_post_names_through_its_seeded_town_is_kept():
+    # #1751: the #1709 seed gave the district's own town an alias with the
+    # district's name ("أم دخن" → the town Um Dukhun, inside Um Dukhun district).
+    # The alias points at the town, not the district, and must still confirm it.
+    with patch.object(location, "location_placement",
+                      return_value={"id": "sd-wn-tendalti", "level": 2}) as placement:
+        assert _locate_named(match="l4-tendalti-town")[0] == "sd-wn-tendalti"
+    placement.assert_called_once_with(13.1, 32.0)
+
+
+def test_a_town_alias_outside_the_district_does_not_confirm_it():
+    for placed in ({"id": "sd-wn-kosti", "level": 2}, {"id": "sd-wn", "level": 1}, None):
+        with patch.object(location, "location_placement", return_value=placed):
+            assert _locate_named(match="l4-other-town")[0] == "sd-wn"
+
+
+def test_a_short_district_name_is_checked_in_arabic_but_not_matched_in_latin():
+    # "Yassin" keeps two consonants ("sn"): too weak for a word match in Latin
+    # text, but the Arabic path still asks the gazetteer inside the district.
+    yassin = {"id": "sd-ed-yassin", "name": "Yassin", "level": 2}
+    hit = _hit(11.5, 25.5)
+    hit.location_id = None
+    with (
+        patch.object(geoparser.settings, "geoparser_use_gazetteer", True),
+        patch.object(location, "_names_country_or_state", return_value=False),
+        patch.object(location, "arabic_spelling", return_value="ياسين"),
+        patch.object(location, "exact_gazetteer_match", return_value=hit) as exact,
+    ):
+        assert location._post_names_district(yassin, "حرق قرى لمحلية ياسين", "Sudan", "sd", {})
+        assert exact.call_args.kwargs["within_location_id"] == "sd-ed-yassin"
+    with (
+        patch.object(geoparser.settings, "geoparser_use_gazetteer", True),
+        patch.object(location, "_names_country_or_state", return_value=False),
+        patch.object(location, "arabic_spelling", return_value=None),
+        patch.object(location, "exact_gazetteer_match") as exact,
+    ):
+        assert not location._post_names_district(yassin, "Clashes in Yassin.", "Sudan", "sd", {})
+        exact.assert_not_called()
+
+
+def test_a_failed_placement_lookup_confirms_nothing():
+    with patch.object(location, "location_placement", side_effect=RuntimeError("timed out")):
+        assert _locate_named(match="l4-tendalti-town")[0] == "sd-wn"
 
 
 @pytest.mark.parametrize("named", [
@@ -2437,7 +2537,7 @@ def test_a_district_the_post_names_wins_over_a_match_in_another_state():
         patcher, _white_nile({}), _district_named(),
         patch.object(location, "_place_elsewhere") as elsewhere,
     ):
-        located = location.locate_in_country(TENDALTI_POST, TENDALTI_POST, "Sudan", country_code="sd")
+        located = location.locate_in_country(TENDALTI_POST, TENDALTI_POST, "Sudan", country_code="sd").location_id
     assert located == "sd-wn-tendalti"
     elsewhere.assert_not_called()
 
@@ -2479,7 +2579,7 @@ def test_a_district_that_shares_its_states_name_needs_a_word_that_says_district(
                      side_effect=lambda text, name: "الخرطوم" if name == "Khartoum" and "الخرطوم" in text else None),
         patch.object(location, "exact_gazetteer_match", return_value=hit),
     ):
-        located = location.locate_in_country(post, post, "Sudan", country_code="sd")
+        located = location.locate_in_country(post, post, "Sudan", country_code="sd").location_id
     assert located == ("sd-kh-kh" if kept else "sd-kh")
 
 
@@ -2489,6 +2589,6 @@ def test_a_district_named_in_the_title_only_is_kept():
                                   place_name="Um Sufaifa")
     with patcher, _white_nile({}), _district_named() as m:
         located = location.locate_in_country(
-            "محلية تندلتي: اشتباكات", "اشتباكات في قرية أم صفيفة", "Sudan", country_code="sd")
+            "محلية تندلتي: اشتباكات", "اشتباكات في قرية أم صفيفة", "Sudan", country_code="sd").location_id
     assert located == "sd-wn-tendalti"
     assert "محلية تندلتي" in m["spelling"].call_args_list[-1].args[0]

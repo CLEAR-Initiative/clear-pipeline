@@ -1,0 +1,51 @@
+# Code owners for the protected paths (T3) in the CLEAR Engineering Release Standards, §2 and §2A.
+# A PR that touches a path below needs an approval from one of its owners on the PR's latest commit.
+# bot-greptile-automerge.yml enforces this: it does not merge a PR until an owner has approved.
+# request-code-owner-reviews.yml asks the owners for that review (GitHub's free plan does not).
+# Both match paths with .github/scripts/codeowners.mjs.
+# A path not listed here has no owner and follows the normal tier rules.
+# The last matching line wins. Owners agreed by James on 2026-11-30.
+
+# Pipeline core, part 1: the LLM chokepoint, prompts and output schemas (prompt or model change = T3)
+/src/clear_pipeline/providers/llm.py                     @pranman @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/providers/prompts/                   @pranman @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/defs/*/prompts.py                    @pranman @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/defs/*/schemas.py                    @pranman @Azouu @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/defs/analysis/output_schemas.py      @pranman @Azouu @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/defs/analysis/schema_registry.py     @pranman @Prajjawalk @CyrilFrancois
+# The partner-derived artifacts moved to the private S3 store (ADR-0017, clear #1806), so
+# `defs/analysis/data/` is gone. What is left in the repository is the minimal structure-only
+# fixture and the script that builds it — the only place partner structure can grow back, and
+# clear-home ADR-0002 allows a minimal copy only with the owner's OK. Owned so a person looks.
+/tests/fixtures/artifacts/                               @pranman @Prajjawalk @CyrilFrancois
+/scripts/build_artifact_fixtures.py                      @pranman @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/defs/knowledgebase/datapoints_schemas.py  @pranman @Prajjawalk @CyrilFrancois
+
+# Prompts that live outside prompts.py
+/src/clear_pipeline/providers/translate.py               @pranman @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/providers/inso.py                    @pranman @Azouu @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/defs/analysis/registry.py            @pranman @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/defs/analysis/judge.py               @pranman @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/defs/knowledgebase/datapoints_extract.py  @pranman @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/defs/displacement_flows/*/extracted_flow_store.py  @pranman @Azouu @Prajjawalk @CyrilFrancois
+
+# Pipeline core, part 2: signal and event processing
+/src/clear_pipeline/providers/signal*.py                 @Azouu @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/providers/event*                     @Azouu @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/providers/classify.py                @Azouu @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/providers/location.py                @pranman @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/providers/geoparser.py               @pranman @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/providers/router.py                  @Azouu @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/providers/guardrails.py              @pranman @Prajjawalk @CyrilFrancois
+
+# Deployment config and the review system (workflows, reviewer config, this file)
+/Dockerfile                        @positonic @Prajjawalk @CyrilFrancois
+/deploy/                           @positonic @Prajjawalk @CyrilFrancois
+/.coderabbit.yaml                  @positonic @Prajjawalk @CyrilFrancois
+/.github/                          @positonic @Prajjawalk @CyrilFrancois
+
+# Agent instructions
+/AGENTS.md                         @positonic @CyrilFrancois
+/CLAUDE.md                         @positonic @CyrilFrancois
+/.claude/                          @positonic @CyrilFrancois
+/.agents/                          @positonic @CyrilFrancois

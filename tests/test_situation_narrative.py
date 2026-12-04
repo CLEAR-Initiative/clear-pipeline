@@ -175,7 +175,7 @@ class TestGenerateAISummary:
         assert all(c.kwargs["filters"] == {"countryLocationId": "sdn"} for c in themed)
         assert all(c.kwargs["mode"] == "TOPICAL" for c in themed)
         # Each themed search uses the CSV analysis question as the query.
-        for call, q in zip(themed, sit_qs):
+        for call, q in zip(themed, sit_qs, strict=True):
             assert call.kwargs["query"].startswith("Sudan ")
             assert q.question in call.kwargs["query"]
         call = llm.complete_structured.call_args.kwargs
@@ -414,6 +414,38 @@ class TestGenerateHazardsAndVulnerabilities:
         }
         assert result.completeness == 0.6
         assert result.questions_not_answered == ["preparedness measures"]
+
+
+def test_an_off_taxonomy_topic_drops_that_item_not_the_section():
+    # dev GlitchTip 4165: the model filed `governance_policy` (an aggravating
+    # topic) under mitigating factors, the schema failed, and the whole
+    # hazards section came back empty.
+    parsed = _ShocksLLM.model_validate({
+        "hazards": ["Drought: below-normal rains in July. [R1]"],
+        "aggravating_factors": [{"topic": "economic_fragility", "text": "Prices: up 40%. [R1]"}],
+        "mitigating_factors": [
+            {"topic": "preparedness", "text": "Stocks: kits pre-positioned. [R1]"},
+            {"topic": "governance_policy", "text": "Policy: new decree. [R1]"},
+        ],
+    })
+    assert [f.topic for f in parsed.mitigating_factors] == ["preparedness"]
+    assert [f.topic for f in parsed.aggravating_factors] == ["economic_fragility"]
+
+    access = _AccessLLM.model_validate({
+        "items": [{"topic": "security", "text": "Clashes: road closed. [R1]"}, {"topic": "weather", "text": "x"}],
+    })
+    assert [i.topic for i in access.items] == ["security"]
+
+
+def test_a_list_or_object_topic_drops_that_item_without_raising():
+    parsed = _ShocksLLM.model_validate({
+        "mitigating_factors": [
+            {"topic": ["preparedness"], "text": "List topic. [R1]"},
+            {"topic": {"name": "preparedness"}, "text": "Object topic. [R1]"},
+            {"topic": "preparedness", "text": "Stocks: kits pre-positioned. [R1]"},
+        ],
+    })
+    assert [f.text for f in parsed.mitigating_factors] == ["Stocks: kits pre-positioned. [R1]"]
 
 
 # ────────────────────────────────────────────────────────────────────

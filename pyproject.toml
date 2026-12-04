@@ -1,6 +1,6 @@
 [project]
 name = "clear_pipeline"
-requires-python = ">=3.10,<3.15"
+requires-python = ">=3.12,<3.15"
 version = "0.1.0"
 license = "AGPL-3.0-or-later"
 dependencies = [
@@ -45,8 +45,9 @@ dependencies = [
     "psycopg[binary]>=3.3.4",
     "great-expectations>=1.22,<2",
     "pandas>=2.3.3",
-    "pyiceberg[pyarrow,sql-sqlite]>=0.12.0",
+    "pyiceberg[pyarrow,polars,sql-sqlite]>=0.12.0",
     "prometheus-client>=0.26.0",
+    "polars-iceberg>=0.1.1",
 ]
 
 [dependency-groups]
@@ -64,11 +65,14 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 
 # Ruff runs in CI (.github/workflows/check.yml) at a pinned version. The rule set
-# is deliberately small — syntax errors + pyflakes (undefined names, unused
-# imports/variables) — so the check is green today. Widen it in its own PR,
-# alongside the autofixes it needs.
+# grows one set at a time: syntax errors, pyflakes (undefined names, unused
+# imports/variables) and bugbear (`B`, clear #1760). Add the next set in its own
+# PR, alongside the autofixes it needs. Do not add `# noqa` to make a set pass.
+# How: the add-ruff-rule-set skill (.claude/skills/add-ruff-rule-set/SKILL.md).
+#
+# ty runs in CI too, against ty-baseline.json (scripts/ty_baseline.py).
 [tool.ruff.lint]
-select = ["E9", "F"]
+select = ["E9", "F", "B"]
 
 [build-system]
 requires = ["hatchling"]
@@ -83,10 +87,15 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/clear_pipeline"]
 
+# The partner-derived artifacts (taxonomy, its schema registry, the situation
+# questions) used to be force-included here, because the wheel would otherwise
+# ship without them and the deployed image would fail at startup rather than in
+# CI. They are no longer in the repository at all: `clear_pipeline.artifacts`
+# fetches them from the private S3 store at first use (clear #1806). Nothing to
+# include — but an environment whose bucket has no `artifacts/` prefix fails the
+# first analysis run, so upload before deploying.
 [tool.hatch.build.targets.wheel.force-include]
 "pyproject.toml" = "pyproject.toml"
-"src/clear_pipeline/defs/situation/data/analysis_questions_first_level.csv" = "clear_pipeline/defs/situation/data/analysis_questions_first_level.csv"
-"src/clear_pipeline/defs/analysis/data/taxonomy.json" = "clear_pipeline/defs/analysis/data/taxonomy.json"
 
 [tool.dg]
 directory_type = "project"

@@ -32,6 +32,13 @@ GDACS_TYPE_MAP: dict[str, str] = {
     "TS": "ts",   # Tsunami
 }
 
+# GDACS answers a contract-correct request with 400 after ~38s when its own
+# backend is overloaded — measured 2026-11-27, when a 12-request sample scored
+# 3/12 and the same URL returned 204, 400 and a read timeout within minutes. Its
+# swagger declares 200 as the only response for this endpoint, so a 400 here is
+# upstream load, not a bad request, and is worth retrying.
+_TRANSIENT_STATUSES = frozenset({400})
+
 # GDACS alert level → severity (1-5)
 GDACS_SEVERITY_MAP: dict[str, int] = {
     "Red": 5,
@@ -122,8 +129,14 @@ def _parse_event(raw: dict) -> dict | None:
     }
 
 
-def _fetch_for_country(country: str, since: datetime, now: datetime) -> list[dict]:
-    """Fetch raw events from GDACS for a single country."""
+def _fetch_for_country(country: str, since: datetime, now: datetime) -> tuple[list[dict], bool]:
+    """Fetch raw events from GDACS for a single country.
+
+    Returns ``(events, ok)``. ``ok`` is False when the fetch failed, which is NOT
+    the same as an empty list: an empty list from a successful call means "this
+    country had no events in the window", and the caller may advance the
+    watermark past it. A failure means the window was never read.
+    """
     params: dict = {
         "country": country,
         "fromDate": since.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -137,29 +150,39 @@ def _fetch_for_country(country: str, since: datetime, now: datetime) -> list[dic
 
     # GDACS is intermittently slow; a bare 30s GET that read-timed out used to
     # drop the whole country for this poll window. http_retry.get retries read
-    # timeouts / 5xx / 429 with exponential backoff before giving up. A country
-    # that still fails after all retries returns [] (per-country isolation) so
-    # one slow country can't fail the ingest for the rest.
+    # timeouts / 5xx / 429 with exponential backoff before giving up, plus the
+    # 400 in _TRANSIENT_STATUSES. A country that still fails after all retries
+    # yields ok=False (per-country isolation) so one slow country can't fail the
+    # ingest for the rest — but the caller then holds the watermark, so this
+    # country's window is read again on the next poll instead of being skipped.
     try:
-        resp = http_retry.get(url, params=params, headers={"Accept": "application/json"}, timeout=60)
+        resp = http_retry.get(
+            url,
+            params=params,
+            headers={"Accept": "application/json"},
+            timeout=60,
+            retry_statuses=_TRANSIENT_STATUSES,
+        )
     except httpx.HTTPError as e:
-        logger.error("[GDACS] API request failed for %s after retries: %s", country, e)
-        return []
+        logger.error("[GDACS] API request failed for %s, giving up on this poll: %s", country, e)
+        return [], False
 
-    # GDACS may return empty body, XML, or HTML instead of JSON
+    # GDACS may return empty body, XML, or HTML instead of JSON. An empty body is
+    # how it says "no events in this window" (204), so that is a clean read; HTML
+    # or unparseable JSON is a failed one and must not advance the watermark.
     content_type = resp.headers.get("content-type", "")
     if not resp.text.strip():
-        logger.warning("[GDACS] empty response for %s (status=%d)", country, resp.status_code)
-        return []
+        logger.info("[GDACS] no events for %s (status=%d)", country, resp.status_code)
+        return [], True
     if "json" not in content_type and not resp.text.strip().startswith(("{", "[")):
         logger.warning("[GDACS] non-JSON response for %s: content-type=%s, body=%s", country, content_type, resp.text[:200])
-        return []
+        return [], False
 
     try:
         data = resp.json()
     except Exception as e:
         logger.error("[GDACS] JSON parse failed for %s: %s, body=%s", country, e, resp.text[:200])
-        return []
+        return [], False
 
     raw_events: list[dict] = []
     if isinstance(data, dict):
@@ -173,15 +196,27 @@ def _fetch_for_country(country: str, since: datetime, now: datetime) -> list[dic
         raw_events = data
 
     logger.info("[GDACS] returned %d raw events for %s", len(raw_events), country)
-    return raw_events
+    return raw_events, True
 
 
-def fetch_gdacs_events(since: datetime | None = None) -> list[dict]:
+def fetch_gdacs_events(
+    since: datetime | None = None,
+) -> tuple[list[dict], list[str], datetime]:
     """
     Fetch GDACS events for all configured countries within a time window.
 
     Deduplicates against Redis seen-set.
-    Returns a list of normalized event dicts.
+
+    Returns ``(events, unread_countries, window_start)``:
+
+    * ``events`` — normalised dicts from the countries that answered. One failing
+      country does not hold up the rest; the watermark is what waits for it.
+    * ``unread_countries`` — the ones whose window was never read, so the caller
+      can hold the watermark. Returned WITH the events rather than stored, since
+      ``gdacs_ingest`` runs may overlap and shared state would let one run's
+      result answer another's question (clear #1683).
+    * ``window_start`` — the lower bound actually used, so a caller with no
+      watermark yet can pin it instead of recomputing a later one next time.
     """
     if since is None:
         since = datetime.now(UTC) - timedelta(days=settings.initial_lookback_days)
@@ -194,9 +229,12 @@ def fetch_gdacs_events(since: datetime | None = None) -> list[dict]:
     logger.info("[GDACS] Configured countries: %s", countries)
 
     all_raw: list[dict] = []
+    unread: list[str] = []
     for country in countries:
-        raw = _fetch_for_country(country, since, now)
-        logger.info("[GDACS] %s: %d raw events fetched", country, len(raw))
+        raw, ok = _fetch_for_country(country, since, now)
+        if not ok:
+            unread.append(country)
+        logger.info("[GDACS] %s: %d raw events fetched (ok=%s)", country, len(raw), ok)
         all_raw.extend(raw)
 
     logger.info("[GDACS] Total raw events across all countries: %d", len(all_raw))
@@ -226,7 +264,7 @@ def fetch_gdacs_events(since: datetime | None = None) -> list[dict]:
         "[GDACS] Result: %d new events (parse_failed=%d, already_seen=%d) out of %d raw",
         len(events), parse_failed, deduped, len(all_raw),
     )
-    return events
+    return events, unread, since
 
 
 def mark_seen(gdacs_id: str) -> None:

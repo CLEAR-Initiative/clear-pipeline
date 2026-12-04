@@ -38,9 +38,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version: "3.12" # matches the Dockerfile's python:3.12-slim
           enable-cache: true
@@ -51,8 +51,19 @@ jobs:
       - name: Lint (ruff, pinned)
         run: uvx ruff@0.16.9 check src tests
 
+      # Fails on a type diagnostic that is not in ty-baseline.json (clear #1760).
+      # The ty version is pinned in scripts/ty_baseline.py (TY_VERSION), as
+      # Ruff is pinned above.
+      - name: Type check (ty, pinned, against the baseline)
+        run: uv run --frozen python scripts/ty_baseline.py
+
       - name: Test
         run: uv run --frozen pytest -q
+
+      # The CODEOWNERS matching shared by bot-greptile-automerge.yml and
+      # request-code-owner-reviews.yml (clear #1890).
+      - name: Workflow script tests
+        run: node --test .github/scripts/codeowners.test.mjs .github/scripts/request-code-owner-reviews.test.mjs
 
       # A step the code needs but no code performs must be written down with a
       # prod checkbox and a ticket, or the PR says "None" (clear #1524).

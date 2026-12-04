@@ -230,3 +230,29 @@ def test_settings_rejects_bad_router_thresholds(deny, assert_):
 def test_settings_accepts_valid_router_thresholds():
     s = Settings(router_deny_threshold=0.3, router_assert_threshold=0.7)
     assert (s.router_deny_threshold, s.router_assert_threshold) == (0.3, 0.7)
+
+
+# ── Pre-routed records (C-1661: document segments classified at intake) ───────
+from clear_pipeline.providers.router import BY_PRECLASSIFIED  # noqa: E402
+
+
+def _pre_routed(occ, ana) -> IntakeRecord:
+    r = IntakeRecord.from_signal_input(
+        {"externalId": "reliefweb:r#s0", "title": "t"}, external_id="r#s0", source="reliefweb",
+    )
+    r.occurrence, r.analysis = occ, ana
+    return r
+
+
+def test_pre_routed_record_skips_the_cascade():
+    # A record that already carries its route must NOT touch Jev or the LLM.
+    d = route(_pre_routed(True, False), jev_fn=_never_called, llm=None)
+    assert (d.occurrence, d.analysis) == (True, False)
+    assert d.decided_by == BY_PRECLASSIFIED
+
+
+@pytest.mark.parametrize("occ,ana", [(True, False), (False, True), (True, True), (False, False)])
+def test_pre_routed_carries_each_combination_without_gates(occ, ana):
+    d = route(_pre_routed(occ, ana), jev_fn=_never_called, llm=None)
+    assert (d.occurrence, d.analysis) == (occ, ana)
+    assert d.decided_by == BY_PRECLASSIFIED

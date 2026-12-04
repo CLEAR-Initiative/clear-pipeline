@@ -18,7 +18,7 @@ from clear_pipeline.defs.signals.connectors import InsoConnector, LocatingSource
 from clear_pipeline.providers import inso
 from clear_pipeline.providers.clear_api import ClearApiError
 from clear_pipeline.providers.llm import LLMUnavailableError
-from clear_pipeline.providers.location import LocationsUnavailableError
+from clear_pipeline.providers.location import LocationsUnavailableError, PlacedBy, Placement
 
 GOLDEN = Path(__file__).parent / "golden" / "inso"
 REPORT = inso.parse((GOLDEN / "01_multi_incident.eml").read_bytes())  # header: "Republic of Sudan, Darfur"
@@ -46,10 +46,11 @@ def _locate(view, l0=L0, located="sd-nd-tawila"):
     connector = InsoConnector()
     with (
         patch.object(connectors, "get_locations_by_level", return_value=l0) as levels,
-        patch.object(connectors, "locate_in_country", return_value=located) as locate,
+        patch.object(connectors, "locate_from_text",
+                     return_value=Placement(located, PlacedBy.AREA_CHOSEN)) as locate,
     ):
         result = connector.locate(view)
-    return result, locate, levels
+    return result.location_id, locate, levels
 
 
 def test_inso_is_a_locating_source():
@@ -63,7 +64,7 @@ def test_view_carries_the_header_country_as_written():
 def test_locate_reads_the_incident_text_inside_the_report_country():
     result, locate, _ = _locate(_view())
     assert result == "sd-nd-tawila"
-    locate.assert_called_once_with(ROW["title"], ROW["description"], "Sudan", country_code="sd")
+    locate.assert_called_once_with(ROW["title"], ROW["description"], "Sudan", country_code="sd", plan=False)
 
 
 def test_a_long_form_header_country_is_not_mistaken_for_its_neighbour():
@@ -108,7 +109,7 @@ def test_countries_are_fetched_once_per_connector():
     connector = InsoConnector()
     with (
         patch.object(connectors, "get_locations_by_level", return_value=L0) as levels,
-        patch.object(connectors, "locate_in_country", return_value="sd"),
+        patch.object(connectors, "locate_from_text", return_value="sd"),
     ):
         connector.locate(_view())
         connector.locate(_view())
@@ -126,7 +127,7 @@ def test_locate_lets_an_outage_through(error):
     # Pinning to the country would lose the district for good; the drain defers the incident instead.
     with (
         patch.object(connectors, "get_locations_by_level", return_value=L0),
-        patch.object(connectors, "locate_in_country", side_effect=error),
+        patch.object(connectors, "locate_from_text", side_effect=error),
         pytest.raises(type(error)),
     ):
         InsoConnector().locate(_view())
@@ -136,7 +137,7 @@ def test_drain_locates_an_unplaced_incident_before_grouping():
     connector = InsoConnector()
     located = {"id": "sd-nd-tawila", "name": "Tawila", "level": 2, "ancestorIds": ["sd", "sd-nd"]}
     with (
-        patch.object(connector, "locate", return_value="sd-nd-tawila"),
+        patch.object(connector, "locate", return_value=Placement("sd-nd-tawila", PlacedBy.AREA_CHOSEN)),
         patch.object(stages, "update_signal_location", return_value={"id": ROW["id"], "generalLocation": located}) as update,
     ):
         row = stages._locate_if_unplaced(connector, _view(), dict(ROW))
