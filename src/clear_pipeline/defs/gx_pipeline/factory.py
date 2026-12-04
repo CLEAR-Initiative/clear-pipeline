@@ -588,7 +588,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         name=f"{src}_geo",
         group_name=group,
         ins={"classify_df": dg.AssetIn(key=f"{src}_reconcile")},
-        description="Heuristic district key from the geoparser's display_name — see factory.py's module docstring.",
+        description="Heuristic district key from the geoparser's display_name.",
     )
     def _geo(context: dg.AssetExecutionContext, classify_df: pd.DataFrame) -> pd.DataFrame:
         df = classify_df.copy()
