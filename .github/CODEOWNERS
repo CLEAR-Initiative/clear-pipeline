@@ -23,11 +23,11 @@
 
 # Prompts that live outside prompts.py
 /src/clear_pipeline/providers/translate.py               @pranman @Prajjawalk @CyrilFrancois
-/src/clear_pipeline/providers/inso.py                    @Azouu @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/providers/inso.py                    @pranman @Azouu @Prajjawalk @CyrilFrancois
 /src/clear_pipeline/defs/analysis/registry.py            @pranman @Prajjawalk @CyrilFrancois
 /src/clear_pipeline/defs/analysis/judge.py               @pranman @Prajjawalk @CyrilFrancois
 /src/clear_pipeline/defs/knowledgebase/datapoints_extract.py  @pranman @Prajjawalk @CyrilFrancois
-/src/clear_pipeline/defs/displacement_flows/*/extracted_flow_store.py  @Azouu @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/defs/displacement_flows/*/extracted_flow_store.py  @pranman @Azouu @Prajjawalk @CyrilFrancois
 
 # Pipeline core, part 2: signal and event processing
 /src/clear_pipeline/providers/signal*.py                 @Azouu @Prajjawalk @CyrilFrancois
