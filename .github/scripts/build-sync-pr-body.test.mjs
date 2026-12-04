@@ -8,6 +8,7 @@ import {
   END,
   classifyPr,
   fetchPrs,
+  isNotFound,
   mergeDangerSection,
   pendingProdBoxes,
   prNumbersFromMessages,
@@ -275,6 +276,65 @@ test("fetchPrs asks for each PR found in the compare range", () => {
   );
   assert.equal(calls[0], "api repos/o/r/compare/prod...dev");
   assert.equal(prs.every((p) => p.kind === "none"), true);
+});
+
+// A subject can end in `(#1751)` because the author referenced an Exponential
+// TICKET where GitHub puts a PR number — the two are textually identical, and
+// this repo's convention produces them. One such commit used to abort the whole
+// body build, so the sync PR shipped with no manual-steps checklist at all.
+
+const notFound = () => {
+  const error = new Error("Command failed: gh api");
+  error.stdout = '{"message":"Not Found","status":"404"}';
+  error.stderr = "gh: Not Found (HTTP 404)\n";
+  throw error;
+};
+
+test("fetchPrs skips a number that is not a pull request in this repo", () => {
+  const run = (args) => {
+    if (args[1].startsWith("repos/o/r/compare")) {
+      return JSON.stringify({
+        total_commits: 2,
+        commits: [
+          { commit: { message: "fix(signals): a seeded district town confirms the district (#1751)" } },
+          { commit: { message: "feat: a real one (#149)" } },
+        ],
+      });
+    }
+    if (args[1].endsWith("/1751")) notFound();
+    return JSON.stringify({ number: 149, title: "pr 149", url: "u149", body: "## Manual deploy steps\nNone" });
+  };
+  // The ticket number is dropped; the real PR still ships in the checklist.
+  assert.deepEqual(fetchPrs("o/r", "prod", "dev", run).map((p) => p.number), [149]);
+});
+
+test("fetchPrs still fails loudly on any failure that is NOT a 404", () => {
+  // The guard must stay narrow: a body that silently drops a REAL PR is the
+  // failure this script exists to prevent.
+  const run = (args) => {
+    if (args[1].startsWith("repos/o/r/compare")) {
+      return JSON.stringify({ total_commits: 1, commits: [{ commit: { message: "feat: a (#149)" } }] });
+    }
+    throw Object.assign(new Error("Command failed: gh api"), {
+      stdout: "",
+      stderr: "gh: Bad gateway (HTTP 502)\n",
+    });
+  };
+  // The 502 is on stderr, not in the Error's message, so match the error itself.
+  assert.throws(
+    () => fetchPrs("o/r", "prod", "dev", run),
+    (error) => error.stderr.includes("502"),
+  );
+});
+
+test("isNotFound reads a 404 from either stream, and nothing else", () => {
+  assert.equal(isNotFound({ stderr: "gh: Not Found (HTTP 404)" }), true);
+  assert.equal(isNotFound({ stdout: '{"message":"Not Found","status":"404"}' }), true);
+  assert.equal(isNotFound({ stderr: "gh: Bad gateway (HTTP 502)" }), false);
+  assert.equal(isNotFound({ stderr: "connect ETIMEDOUT" }), false);
+  // Not fooled by a 404 appearing somewhere unrelated, e.g. a PR title.
+  assert.equal(isNotFound({ stdout: '{"title":"fix: handle 404s"}' }), false);
+  assert.equal(isNotFound(undefined), false);
 });
 
 test("fetchPrs fails loudly when the compare range is truncated", () => {
