@@ -67,7 +67,8 @@ def latest_revisions(stored: list[tuple[datetime, dict]]) -> set[tuple[str, str]
     """(idu_id, content_hash) of the revisions IDMC counts: each IDU's last stored revision, then per event_id
     its Recommended figures, or without one the latest created_at of each (coordinates, types) pair."""
     # IDMC edits an IDU in place and keeps its created_at, so only the storing order tells revisions apart.
-    newest = {r["idu_id"]: r for _, r in sorted(stored, key=lambda s: s[0])}
+    # Two revisions stored at the same time are told apart by content_hash: arbitrary, but the same every run.
+    newest = {r["idu_id"]: r for _, r in sorted(stored, key=lambda s: (s[0], s[1]["content_hash"]))}
     events: dict[int, list[dict]] = defaultdict(list)
     for r in newest.values():
         if r["raw"]["event_id"] is not None:

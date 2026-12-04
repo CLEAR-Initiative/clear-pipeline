@@ -128,6 +128,15 @@ def test_without_a_recommended_figure_the_latest_idu_of_each_place_pair_is_lates
     assert silver.latest_revisions(stored) == {("2", "h2"), ("3", "h3")}
 
 
+def test_revisions_stored_at_the_same_time_resolve_alike_in_any_listing_order():
+    a, b = _record(content_hash="h1"), _record(content_hash="h2")
+
+    latest = silver.latest_revisions([(STORED, a), (STORED, b)])
+
+    assert len(latest) == 1
+    assert silver.latest_revisions([(STORED, b), (STORED, a)]) == latest
+
+
 def test_an_idu_without_an_event_is_never_latest():
     assert silver.latest_revisions(_stored(_record(event_id=None))) == set()
 
