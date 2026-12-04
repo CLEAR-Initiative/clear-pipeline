@@ -23,6 +23,7 @@ from clear_pipeline.defs.gx_pipeline.sources import (
     DataminrGXSource,
     GXSource,
     IDMCGXSource,
+    Quarantined,
 )
 from clear_pipeline.providers import idmc
 from clear_pipeline.providers.classify import SignalClassification
@@ -84,6 +85,16 @@ def test_idmc_source_group_hooks_delegate_to_provider():
         assert source.resolve_group([{"externalId": "1"}]) == {"1": "keep"}
     mock_member.assert_called_once_with("1", {"event_id": "ev-1"})
     mock_resolve.assert_called_once_with([{"externalId": "1"}])
+
+
+def test_idmc_bronze_keeps_an_idu_without_an_event_id_and_silver_quarantines_it():
+    source = IDMCGXSource()
+    record = {"idu_id": "1", "event_id": None}
+
+    assert source.quarantine_reason(record) is None
+    with pytest.raises(Quarantined, match="no event_id"):
+        source.parse(json.dumps(record).encode())
+    assert source.parse(json.dumps({**record, "event_id": 81000}).encode())["event_id"] == 81000
 
 
 def _run_classify(source):

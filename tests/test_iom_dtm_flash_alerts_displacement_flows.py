@@ -9,22 +9,21 @@ import dagster as dg
 import pytest
 from botocore.exceptions import ClientError
 
-from clear_pipeline.defs.displacement_flows import (
-    displacement_flow_locations_push, displacement_flows_gold, displacement_flows_push, displacement_flows_silver,
-)
-from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver import (
+from clear_pipeline.defs.displacement_flows import flows_locations_push, flows_push, gold
+from clear_pipeline.defs.displacement_flows import silver as flows_silver
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts import (
     _extract,
     extracted_flow_store,
     silver,
 )
-from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver._extract import FlashAlert, ExtractedFlowError, check_extracted_flows
-from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts_displacement_flows_silver.extracted_flow_store import (
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts._extract import FlashAlert, ExtractedFlowError, check_extracted_flows
+from clear_pipeline.defs.displacement_flows.iom_dtm_flash_alerts.extracted_flow_store import (
     ExtractedFlow,
     ExtractedFlowList,
     SavedExtractedFlowList,
 )
 from clear_pipeline.defs.gx_pipeline.signal_ids import signal_id
-from clear_pipeline.defs.displacement_flows.schemas import SCHEMA
+from clear_pipeline.defs.displacement_flows.schemas import EXTRACTION_FIELDS, GOLD_SCHEMA, SCHEMA, SELECTION_FIELDS
 from clear_pipeline.defs.iceberg_catalog import catalog, ensure_table, overwrite
 from clear_pipeline.signals.config import settings
 
@@ -338,30 +337,48 @@ def test_displacement_flows_silver_holds_the_rows_of_every_source_table(tmp_path
         patch.object(settings, "iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
         patch.object(settings, "iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
     ):
-        assert dg.materialize([displacement_flows_silver.displacement_flows_silver]).success
+        idmc_rows = [{**iom_rows[0], "flow_id": "idmc:900001", "source_provider": "idmc"}]
+        overwrite(ensure_table("silver", "idmc_displacement_flows", SCHEMA), idmc_rows)
+        assert dg.materialize([flows_silver.displacement_flows_silver]).success
         rows = catalog().load_table("silver.displacement_flows").scan().to_arrow().to_pylist()
-    assert rows == iom_rows
+    assert sorted(rows, key=str) == sorted(iom_rows + idmc_rows, key=str)
 
 
-def test_gold_keeps_the_newest_flash_alert_of_each_series(tmp_path):
+def test_silver_marks_the_newest_flash_alert_of_each_series_latest():
     def row(flow_id, series, day, uses_latest_extractor=True):
         return {"flow_id": flow_id, "signal_series": series, "recording_date": date(2026, *day),
-                "uses_latest_extractor": uses_latest_extractor, "source_provider": "iom_dtm_flash_alerts"}
+                "uses_latest_extractor": uses_latest_extractor}
+
+    rows = silver.mark_latest([
+        row("nd-older", "North Darfur", (3, 1)),
+        row("nd-newest-1", "North Darfur", (4, 30)),
+        row("nd-newest-2", "North Darfur", (4, 30)),
+        row("nd-old-version", "North Darfur", (5, 1), uses_latest_extractor=False),
+        row("kordofan", "Kordofan Region", (6, 30)),
+        row("overview", None, (7, 1)),
+    ])
+
+    assert sorted(r["flow_id"] for r in rows if r["is_latest"]) == ["kordofan", "nd-newest-1", "nd-newest-2"]
+
+
+def test_gold_keeps_the_latest_rows_of_every_source(tmp_path):
+    def row(flow_id, source, series, is_latest):
+        return {"flow_id": flow_id, "source_provider": source, "signal_series": series, "is_latest": is_latest}
     with (
         patch.object(settings, "iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
         patch.object(settings, "iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
     ):
         overwrite(ensure_table("silver", "displacement_flows", SCHEMA), [
-            row("nd-older", "North Darfur", (3, 1)),
-            row("nd-newest-1", "North Darfur", (4, 30)),
-            row("nd-newest-2", "North Darfur", (4, 30)),
-            row("nd-old-version", "North Darfur", (5, 1), uses_latest_extractor=False),
-            row("kordofan", "Kordofan Region", (6, 30)),
-            row("overview", None, (7, 1)),
+            row("nd", "iom_dtm_flash_alerts", "North Darfur", True),
+            row("nd-older", "iom_dtm_flash_alerts", "North Darfur", False),
+            row("recommended", "idmc", "41598", True),
+            row("triangulation", "idmc", "41598", False),
+            row("unset", "idmc", "41598", None),
         ])
-        result = dg.materialize([displacement_flows_gold.displacement_flows_gold])
+        result = dg.materialize([gold.displacement_flows_gold])
         rows = catalog().load_table("gold.displacement_flows").scan().to_arrow().to_pylist()
-    assert sorted(r["flow_id"] for r in rows) == ["kordofan", "nd-newest-1", "nd-newest-2"]
+    assert sorted(r["flow_id"] for r in rows) == ["nd", "recommended"]
+    assert not SELECTION_FIELDS & rows[0].keys()
     assert result.asset_materializations_for_node("displacement_flows_gold")[0].metadata["series"].value == 2
 
 
@@ -374,19 +391,19 @@ def test_push_splits_gold_into_flows_and_their_places(tmp_path):
         patch.object(settings, "iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
         patch.object(settings, "iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
     ):
-        overwrite(ensure_table("gold", "displacement_flows", SCHEMA), [
+        overwrite(ensure_table("gold", "displacement_flows", GOLD_SCHEMA), [
             row("a", ["El Fasher", "El Fasher", None], ["Tawila", "El Fasher"]),
             row("b", [], []),
         ])
         dg.materialize([
-            displacement_flow_locations_push.displacement_flow_locations_push,
-            displacement_flows_push.displacement_flows_push,
+            flows_locations_push.displacement_flow_locations_push,
+            flows_push.displacement_flows_push,
         ])
         flows_table = catalog().load_table("push.displacement_flows")
         flows = flows_table.scan().to_arrow().to_pylist()
         places = catalog().load_table("push.displacement_flow_locations").scan().to_arrow().to_pylist()
     assert sorted(r["flow_id"] for r in flows) == ["a", "b"]
-    assert not {"origin_locations", "destination_locations", "uses_latest_extractor"} & set(
+    assert not {"origin_locations", "destination_locations", *SELECTION_FIELDS, *EXTRACTION_FIELDS} & set(
         flows_table.schema().column_names)
     assert sorted((r["flow_id"], r["role"], r["location_name_raw"]) for r in places) == [
         ("a", "destination", "El Fasher"), ("a", "destination", "Tawila"), ("a", "origin", "El Fasher"),
@@ -523,7 +540,8 @@ def test_silver_rows_carry_the_flash_alert_country_and_their_places_only_names(t
 
     places = [p for r in rows for p in r["origin_locations"] + r["destination_locations"]]
     assert {r["country_raw"] for r in rows} == {"Sudan"}
-    assert places and {tuple(p) for p in places} == {("location_name_raw",)}
+    assert places and all(p["location_name_raw"] for p in places)
+    assert {(p["country_iso3"], p["location_accuracy"], p["lat"], p["lon"]) for p in places} == {(None, None, None, None)}
 
 
 def test_silver_rows_carry_the_signal_series_of_their_flash_alert_title(tmp_path):
