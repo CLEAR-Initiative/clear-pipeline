@@ -1,0 +1,114 @@
+name: Bot / Request code owner reviews
+
+# Asks the code owners to review a PR into dev that touches a path in .github/CODEOWNERS.
+# This repo is private on GitHub's free plan, where GitHub ignores CODEOWNERS: it requests
+# no reviews. The merge gate in bot-greptile-automerge.yml needs an owner's approval on the
+# head commit; this workflow asks for it. It requests no one the gate would not wait for.
+#
+# - On open, reopen, ready for review and each push: requests the owners of every owned
+#   path in the PR whose rule has no owner's approval on the head commit. Each run works
+#   from the whole PR, so a run that a newer push replaces loses nothing. After a push an
+#   owner who approved an older commit is asked again: the gate needs the head approved.
+# - Never requests the author (GitHub rejects it) or an owner already requested.
+# - A path whose only owner is the author gets a PR comment instead. So does a request
+#   GitHub refuses. Neither fails the run: the merge gate still blocks the merge. A run
+#   with nothing to report deletes that comment.
+#
+# The owners are matched by .github/scripts/codeowners.mjs, the same module the merge gate
+# uses. pull_request_target runs this file and the scripts from the base branch, never
+# from the PR, so a PR cannot change whom it asks. It never checks out or runs PR code.
+
+on:
+  pull_request_target:
+    branches: [dev]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: request-code-owner-reviews-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  request:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const fs = require('fs');
+            const dir = `${process.env.GITHUB_WORKSPACE}/.github`;
+            const { parseCodeowners } = await import(`${dir}/scripts/codeowners.mjs`);
+            const { planReviewRequests, commentBody, MARKER } = await import(`${dir}/scripts/request-code-owner-reviews.mjs`);
+            const { owner, repo } = context.repo;
+            const number = context.payload.pull_request.number;
+
+            if (!fs.existsSync(`${dir}/CODEOWNERS`)) return core.info('No .github/CODEOWNERS on the base branch.');
+            const rules = parseCodeowners(fs.readFileSync(`${dir}/CODEOWNERS`, 'utf8'));
+
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: number });
+            if (pr.state !== 'open' || pr.draft) return core.info(`#${number} is ${pr.draft ? 'a draft' : pr.state}.`);
+            const author = pr.user.login.toLowerCase();
+            const sha = pr.head.sha;
+
+            const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number: number, per_page: 100 });
+            const paths = files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean));
+            if (files.length < pr.changed_files) {
+              core.warning(`GitHub listed ${files.length} of ${pr.changed_files} changed files; owners of the rest are not requested.`);
+            }
+
+            const reviews = await github.paginate(github.rest.pulls.listReviews, { owner, repo, pull_number: number, per_page: 100 });
+            const latest = new Map();
+            for (const r of reviews) if (r.user && r.state !== 'COMMENTED') latest.set(r.user.login.toLowerCase(), r);
+            const approvers = new Set([...latest].filter(([, r]) => r.state === 'APPROVED' && r.commit_id === sha).map(([l]) => l));
+            const requested = new Set([
+              ...(pr.requested_reviewers ?? []).map(u => u.login.toLowerCase()),
+              ...(pr.requested_teams ?? []).map(t => `${owner}/${t.slug}`.toLowerCase()),
+            ]);
+
+            const plan = planReviewRequests({ rules, paths, author, requested, approvers });
+
+            // One call per reviewer, so one refused request does not drop the others.
+            const failed = [];
+            for (const login of plan.users) {
+              try {
+                await github.rest.pulls.requestReviewers({ owner, repo, pull_number: number, reviewers: [login] });
+                core.info(`Requested @${login}.`);
+              } catch (e) {
+                failed.push(`@${login} (HTTP ${e.status}: ${e.message})`);
+              }
+            }
+            for (const team of plan.teams) {
+              const [org, slug] = team.split('/');
+              try {
+                if (org !== owner.toLowerCase()) throw Object.assign(new Error(`team is not in ${owner}`), { status: 'n/a' });
+                await github.rest.pulls.requestReviewers({ owner, repo, pull_number: number, team_reviewers: [slug] });
+                core.info(`Requested team @${team}.`);
+              } catch (e) {
+                failed.push(`team @${team} (HTTP ${e.status}: ${e.message})`);
+              }
+            }
+            for (const f of failed) core.warning(`Could not request ${f}`);
+            if (!plan.users.length && !plan.teams.length) core.info('No review to request.');
+
+            const body = commentBody({ author: pr.user.login, authorOnly: plan.authorOnly, failed });
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+            const mine = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.includes(MARKER));
+            if (!body) {
+              if (mine) await github.rest.issues.deleteComment({ owner, repo, comment_id: mine.id });
+              return;
+            }
+            if (mine?.body === body) return;
+            if (mine) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+            else await github.rest.issues.createComment({ owner, repo, issue_number: number, body });

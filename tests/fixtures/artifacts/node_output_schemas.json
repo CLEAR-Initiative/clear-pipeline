@@ -1,0 +1,191 @@
+{
+  "nodes": {
+    "pillars_1d/casualties": {
+      "archetype": "Figures",
+      "pinned": false
+    },
+    "pillars_1d/casualties/dead": {
+      "archetype": "Described",
+      "pinned": false
+    },
+    "pillars_1d/casualties/dead/bereaved_household_impacts": {
+      "archetype": "Described",
+      "pinned": false
+    },
+    "pillars_1d/casualties/dead/fatality_reporting_dynamics": {
+      "archetype": "Figures",
+      "pinned": false
+    },
+    "pillars_1d/casualties/dead/multi_source_count_discrepancies": {
+      "archetype": "Figures",
+      "pinned": false
+    },
+    "pillars_1d/casualties/dead/remains_recovery_and_identification": {
+      "archetype": "Distribution",
+      "pinned": false
+    },
+    "pillars_1d/casualties/dead/unconfirmed_fatality_estimates": {
+      "archetype": "Described",
+      "pinned": false
+    },
+    "pillars_1d/casualties/dead/verified_fatality_tallies": {
+      "archetype": "Described",
+      "pinned": false
+    },
+    "pillars_1d/context": {
+      "archetype": "Section",
+      "v5_path": "context_risks",
+      "pinned": true
+    },
+    "pillars_1d/context/demographic": {
+      "archetype": "Described",
+      "v5_path": "context_risks.demographics",
+      "pinned": true
+    },
+    "pillars_1d/context/economics": {
+      "archetype": "Described",
+      "v5_path": "context_risks.economy",
+      "pinned": true
+    },
+    "pillars_1d/context/environment": {
+      "archetype": "Described",
+      "v5_path": "context_risks.environment",
+      "pinned": true
+    },
+    "pillars_1d/context/humanitarian_coordination": {
+      "archetype": "Described",
+      "v5_path": "context_risks.humanitarian_coordination",
+      "pinned": true
+    },
+    "pillars_1d/context/infrastructure_technology": {
+      "archetype": "Described",
+      "v5_path": "context_risks.infrastructure",
+      "pinned": true
+    },
+    "pillars_1d/context/legal_policy": {
+      "archetype": "Described",
+      "v5_path": "context_risks.legal_policy",
+      "pinned": true
+    },
+    "pillars_1d/context/politics": {
+      "archetype": "Described",
+      "v5_path": "context_risks.political",
+      "pinned": true
+    },
+    "pillars_1d/context/security": {
+      "archetype": "Described",
+      "v5_path": "context_risks.security",
+      "pinned": true
+    },
+    "pillars_1d/context/socio_cultural": {
+      "archetype": "Described",
+      "v5_path": "context_risks.socio_culture",
+      "pinned": true
+    },
+    "pillars_1d/displacement": {
+      "archetype": "Section",
+      "v5_path": "displacement",
+      "pinned": true
+    },
+    "pillars_1d/displacement/intentions": {
+      "archetype": "Distribution",
+      "pinned": false
+    },
+    "pillars_1d/displacement/push_factors": {
+      "archetype": "Drivers",
+      "pinned": false
+    },
+    "pillars_1d/humanitarian_access": {
+      "archetype": "StatusGaps",
+      "v5_path": "humanitarian_access",
+      "pinned": true
+    },
+    "pillars_1d/information_and_communication": {
+      "archetype": "StatusGaps",
+      "pinned": false
+    },
+    "pillars_1d/operational_capacity": {
+      "archetype": "StatusGaps",
+      "pinned": false
+    },
+    "pillars_1d/shock_event": {
+      "archetype": "Drivers",
+      "v5_path": "hazards_and_vulnerabilities",
+      "pinned": true
+    },
+    "pillars_2d/capacities_response": {
+      "archetype": "Figures",
+      "pinned": false
+    },
+    "pillars_2d/humanitarian_conditions": {
+      "archetype": "Figures",
+      "pinned": false
+    },
+    "pillars_2d/impact": {
+      "archetype": "Figures",
+      "pinned": false
+    },
+    "pillars_2d/impact/drivers": {
+      "archetype": "Drivers",
+      "pinned": false
+    },
+    "pillars_2d/priority_interventions": {
+      "archetype": "Distribution",
+      "pinned": false
+    },
+    "pillars_2d/priority_needs": {
+      "archetype": "Distribution",
+      "pinned": false
+    },
+    "sectors/agriculture": {
+      "archetype": "SeverityNeeds",
+      "v5_path": "sectors.agriculture",
+      "pinned": true
+    },
+    "sectors/education": {
+      "archetype": "SeverityNeeds",
+      "v5_path": "sectors.education",
+      "pinned": true
+    },
+    "sectors/food_security": {
+      "archetype": "SeverityNeeds",
+      "v5_path": "sectors.food_security",
+      "pinned": true
+    },
+    "sectors/health": {
+      "archetype": "SeverityNeeds",
+      "v5_path": "sectors.health",
+      "pinned": true
+    },
+    "sectors/livelihoods": {
+      "archetype": "SeverityNeeds",
+      "v5_path": "sectors.livelihoods",
+      "pinned": true
+    },
+    "sectors/logistics": {
+      "archetype": "SeverityNeeds",
+      "v5_path": "sectors.logistics",
+      "pinned": true
+    },
+    "sectors/nutrition": {
+      "archetype": "SeverityNeeds",
+      "v5_path": "sectors.nutrition",
+      "pinned": true
+    },
+    "sectors/protection": {
+      "archetype": "SeverityNeeds",
+      "v5_path": "sectors.protection",
+      "pinned": true
+    },
+    "sectors/shelter": {
+      "archetype": "SeverityNeeds",
+      "v5_path": "sectors.shelter",
+      "pinned": true
+    },
+    "sectors/wash": {
+      "archetype": "SeverityNeeds",
+      "v5_path": "sectors.wash",
+      "pinned": true
+    }
+  }
+}

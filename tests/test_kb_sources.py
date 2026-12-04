@@ -3,6 +3,8 @@
 Contract-only — no network / S3 / Dagster. Covers the KbRawDocument invariants
 and the connector registry that the (future) fan-in drain enumerates."""
 
+import dataclasses
+
 import pytest
 
 from clear_pipeline.providers.kb_sources import base
@@ -53,7 +55,7 @@ class TestKbRawDocument:
 
     def test_is_frozen(self):
         d = _doc()
-        with pytest.raises(Exception):
+        with pytest.raises(dataclasses.FrozenInstanceError):
             d.source = "other"  # type: ignore[misc]
 
 

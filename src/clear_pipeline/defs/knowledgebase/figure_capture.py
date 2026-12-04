@@ -15,8 +15,12 @@ It runs **only** when ``KB_CAPTURE_FIGURES`` is set — the same gate, the same
 ``report_figures`` write, and (crucially) the **same source-qualified
 ``report_id``** the context branch keys its KB chunks on
 (``router_context._report_id`` → ``reliefweb:rw-1``, *not* the legacy weekly
-path's bare numeric id). Keying figures and chunks identically is what lets
-``report_figures_pending_kb_merge`` join a report's figures back to its text.
+path's bare numeric id). Identical keying lets the context path merge a report's
+figures into the KB **inline** right after capture (``router_context`` →
+``merge_report_figures_to_kb``) and keeps them joinable to its text. The
+``report_figures_pending_kb_merge`` queue + ``reliefweb_weekly_figure_kb_sync``
+asset remain only as backfill / recovery for a report whose inline merge raised
+(C-1661 retired the weekly sync as the live path).
 
 Everything a real run needs — the S3 fetch, the vision call, the enrichment LLM,
 the source/location resolvers, the clear-api upsert — is bundled in
@@ -141,9 +145,11 @@ def capture_report_figures(
     images: list["ImageRef"],
     deps: FigureDeps,
     log: "Logger",
-) -> int:
-    """Transcribe + enrich + upsert one report's figure crops; return the number of
-    figures written (0 when none).
+) -> "tuple[int, list[dict]]":
+    """Transcribe + enrich + upsert one report's figure crops; return
+    ``(written, rows)`` — the count and the ``ReportFigureInput`` rows that landed
+    (``(0, [])`` when none). The caller merges ``rows`` into the KB inline via
+    ``merge_report_figures_to_kb`` (``_normalize_figure_input``).
 
     ``images`` are this report's crops across all its segments (deduped here by
     content hash). Each is fetched from S3, transcribed (best-effort: a vision or
@@ -186,7 +192,7 @@ def capture_report_figures(
 
     if not rows:
         log.info("[figures] report %s captured no figures — skipping upsert (not wiping)", report_id)
-        return 0
+        return 0, []
 
     try:
         result = deps.upsert(
@@ -198,10 +204,10 @@ def capture_report_figures(
         )
     except Exception as exc:  # noqa: BLE001 — one bad report, not the batch
         log.warning("[figures] upsert_report_figures failed for %s — skipping: %s", report_id, exc)
-        return 0
+        return 0, []
     written = int(result.get("count", len(rows)))
     log.info("[figures] captured %d figure(s) for report %s", written, report_id)
-    return written
+    return written, rows
 
 
 def _enrich_one(
