@@ -44,7 +44,7 @@ def test_existing_table_writes_no_new_metadata_file(tmp_path):
     assert len(list((tmp_path / "wh").rglob("*.metadata.json"))) == 1
 
 
-def test_table_another_run_creates_meanwhile_is_loaded():
+def test_table_created_by_a_concurrent_run_is_loaded():
     iceberg_catalog.ensure_table("silver", "t", _V1)
     cat = iceberg_catalog.catalog()
     existing = cat.load_table("silver.t")
