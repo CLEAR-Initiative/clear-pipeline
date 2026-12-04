@@ -15,12 +15,7 @@ from pyiceberg.schema import Schema
 from pyiceberg.types import BooleanType, DoubleType, LongType, NestedField, StringType
 
 from clear_pipeline.defs.gx_pipeline.signal_ids import signal_id
-from clear_pipeline.defs.iceberg_catalog import (
-    catalog,
-    ensure_namespace,
-    ensure_table,
-    snapshot_predates_schema,
-)
+from clear_pipeline.defs.iceberg_catalog import ensure_table, snapshot_predates_schema
 
 NAMESPACE = "gold"
 
@@ -57,7 +52,7 @@ _SCHEMA = Schema(
 )
 
 # One table for every source: a Signal id is unique across sources.
-_ALIASES = f"{NAMESPACE}.signal_id_aliases"
+_ALIASES = "signal_id_aliases"
 _ALIAS_SCHEMA = Schema(
     NestedField(1, "signalId", StringType(), required=True),
     NestedField(2, "externalId", StringType(), required=False),
@@ -214,11 +209,7 @@ def existing_push_state(table, external_ids: list[str]) -> dict[str, dict]:
 
 def get_aliases_table():
     """`gold.signal_id_aliases`, created on first use."""
-    cat = catalog()
-    ensure_namespace(cat, NAMESPACE)
-    if not cat.table_exists(_ALIASES):
-        return cat.create_table(_ALIASES, schema=_ALIAS_SCHEMA)
-    return cat.load_table(_ALIASES)
+    return ensure_table(NAMESPACE, _ALIASES, _ALIAS_SCHEMA)
 
 
 def upsert_aliases(rows: list[dict]) -> int:
