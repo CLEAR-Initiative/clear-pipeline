@@ -328,11 +328,19 @@ export function pendingProdBoxes(body) {
 // blip would otherwise abort the whole body. Retry, then fail: a body that
 // silently omits a PR is the exact failure this script exists to prevent, so
 // there is no partial-success path.
+/** Did `gh` fail because the resource does not exist? A 404 is a fact about the
+ * request, not a blip, so it is neither retried nor treated as an outage. */
+export function isNotFound(error) {
+  const text = `${error?.stdout ?? ""}${error?.stderr ?? ""}${error?.message ?? ""}`;
+  return /\bHTTP 404\b/.test(text) || /"status"\s*:\s*"404"/.test(text);
+}
+
 function gh(args, attempts = 3) {
   for (let attempt = 1; ; attempt++) {
     try {
       return execFileSync("gh", args, { encoding: "utf8", maxBuffer: 32 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
+      if (isNotFound(error)) throw error;
       if (attempt >= attempts) throw error;
       console.error(`gh ${args[1]} failed (attempt ${attempt}/${attempts}), retrying: ${error.message.split("\n")[0]}`);
       execFileSync("sleep", [String(attempt * 2)]);
@@ -354,11 +362,32 @@ export function fetchPrs(repo, base, head, run = gh) {
     );
   }
   const numbers = prNumbersFromMessages(compare.commits.map((c) => c.commit.message));
-  return numbers.map((number) =>
-    classifyPr(
-      JSON.parse(run(["api", `repos/${repo}/pulls/${number}`, "--jq", "{number,title,url:.html_url,body,user}"])),
-    ),
-  );
+  const prs = [];
+  for (const number of numbers) {
+    let raw;
+    try {
+      raw = run(["api", `repos/${repo}/pulls/${number}`, "--jq", "{number,title,url:.html_url,body,user}"]);
+    } catch (error) {
+      // A 404 proves the number never was a pull request in this repository,
+      // so skipping it omits nothing. `SQUASH_SUBJECT` matches GitHub's own
+      // squash suffix `(#149)`, and a hand-written ticket reference is
+      // textually identical — this repo's convention actively produces them
+      // (`fix(signals): … (#1751)`, clear #1751). Before this, one such commit
+      // killed the whole body and the sync PR shipped with no checklist.
+      //
+      // Deliberately narrow: every other failure still throws, because a body
+      // that silently drops a REAL PR is the failure this script exists to
+      // prevent (see `gh` above).
+      if (!isNotFound(error)) throw error;
+      console.error(
+        `#${number} is not a pull request in ${repo} — skipping it. ` +
+          `A commit subject ends in "(#${number})"; that is a ticket number, not a PR.`,
+      );
+      continue;
+    }
+    prs.push(classifyPr(JSON.parse(raw)));
+  }
+  return prs;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
