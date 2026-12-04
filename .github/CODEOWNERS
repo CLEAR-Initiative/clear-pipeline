@@ -10,7 +10,7 @@
 /src/clear_pipeline/providers/llm.py                     @pranman @Prajjawalk @CyrilFrancois
 /src/clear_pipeline/providers/prompts/                   @pranman @Prajjawalk @CyrilFrancois
 /src/clear_pipeline/defs/*/prompts.py                    @pranman @Prajjawalk @CyrilFrancois
-/src/clear_pipeline/defs/*/schemas.py                    @Azouu @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/defs/*/schemas.py                    @pranman @Azouu @Prajjawalk @CyrilFrancois
 /src/clear_pipeline/defs/analysis/output_schemas.py      @pranman @Prajjawalk @CyrilFrancois
 /src/clear_pipeline/defs/analysis/schema_registry.py     @pranman @Prajjawalk @CyrilFrancois
 # The partner-derived artifacts moved to the private S3 store (ADR-0017, clear #1806), so
