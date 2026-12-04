@@ -172,3 +172,40 @@ def test_unknown_model_warns_once(caplog):
     with caplog.at_level(logging.WARNING, logger=budget_mod.logger.name):
         usd_for("mystery/model", {"input_tokens": 1, "output_tokens": 1})
     assert any("no price for model" in r.message for r in caplog.records)
+
+
+# ── tiered model pricing (review on PR #285) ────────────────────────────────
+# Claude Haiku 5.5 bills $0.10/$0.50 per 1M up to 100K input tokens and
+# $0.50/$2.50 beyond. The table used to carry only the low rate, so a long
+# call was recorded at a fifth of its cost and the run's cap let five times
+# the intended spend through.
+
+
+def test_haiku_5_5_under_the_threshold_uses_the_low_rate():
+    from clear_pipeline.defs.analysis.budget import usd_for
+
+    cost = usd_for("claude-haiku-5-5", {"input_tokens": 100_000, "output_tokens": 1_000})
+    assert cost == (100_000 * 0.10 + 1_000 * 0.50) / 1_000_000
+
+
+def test_haiku_5_5_above_the_threshold_bills_the_whole_call_higher():
+    from clear_pipeline.defs.analysis.budget import usd_for
+
+    cost = usd_for("claude-haiku-5-5", {"input_tokens": 100_001, "output_tokens": 1_000})
+    # The higher rate applies to every token, not just the excess.
+    assert cost == (100_001 * 0.50 + 1_000 * 2.50) / 1_000_000
+
+
+def test_the_threshold_is_exclusive_so_exactly_100k_is_still_cheap():
+    from clear_pipeline.defs.analysis.budget import usd_for
+
+    at = usd_for("claude-haiku-5-5", {"input_tokens": 100_000, "output_tokens": 0})
+    over = usd_for("claude-haiku-5-5", {"input_tokens": 100_001, "output_tokens": 0})
+    assert over > at * 4.9, "crossing 100K must jump to the 5x rate"
+
+
+def test_a_flat_priced_model_is_unaffected_by_the_tier_lookup():
+    from clear_pipeline.defs.analysis.budget import usd_for
+
+    big = {"input_tokens": 500_000, "output_tokens": 1_000}
+    assert usd_for("claude-haiku-4-5", big) == (500_000 * 1.00 + 1_000 * 5.00) / 1_000_000
