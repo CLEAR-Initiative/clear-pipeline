@@ -140,7 +140,7 @@ def _record_geocode_misses(signal_id: str, misses: list[GeocodeMiss]) -> bool:
                 reason=miss.reason,
             )
             resolved = resolved or (row or {}).get("status") == "RESOLVED"
-        except Exception as exc:  # noqa: BLE001 — a side note; the drain carries on
+        except Exception as exc:
             logger.warning(
                 "[classify_group] signal %s: could not record unresolved place name %r: %s",
                 signal_id, miss.name, exc,
@@ -164,12 +164,12 @@ def _place_in_flow(view: SignalView, created: dict) -> dict:
              for site in placement.other_sites if site.location_id]
     try:
         set_signal_other_sites(signal_id=created["id"], sites=sites)
-    except Exception as exc:  # noqa: BLE001 — a side note; the drain carries on
+    except Exception as exc:
         logger.warning("[classify_group] signal %s: could not store its other sites: %s", created["id"], exc)
     if _record_geocode_misses(created["id"], list(placement.misses)):
         try:
             general_location = get_signal_location(created["id"]) or general_location
-        except Exception as exc:  # noqa: BLE001 — keep the saved location; grouping still works
+        except Exception as exc:
             logger.warning("[classify_group] signal %s: could not re-read its location: %s", created["id"], exc)
     if placement.challenge is not None:
         try:
@@ -178,7 +178,7 @@ def _place_in_flow(view: SignalView, created: dict) -> dict:
                 proposed_lng=placement.challenge.lng, proposed_name=placement.challenge.name,
                 note=f"The text names {placement.challenge.name}, in another state than the source's point.",
             )
-        except Exception as exc:  # noqa: BLE001 — a side note; the drain carries on
+        except Exception as exc:
             logger.warning("[classify_group] signal %s: could not file a Location challenge: %s", created["id"], exc)
     return {**created, "generalLocation": general_location}
 
@@ -197,7 +197,7 @@ def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
             set_signal_other_sites(signal_id=created["id"], sites=[
                 {"locationId": site.location_id, "name": site.name}
                 for site in placement.other_sites if site.location_id])
-        except Exception as exc:  # noqa: BLE001 — a side note; the drain carries on
+        except Exception as exc:
             logger.warning("[classify_group] signal %s: could not store its other sites: %s", created["id"], exc)
     if updated.get("locationCorrectedAt"):
         logger.info("[classify_group] signal %s: location kept (a person decided it)", created["id"])
@@ -205,7 +205,7 @@ def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
     if _record_geocode_misses(created["id"], placement.misses):
         try:
             general_location = get_signal_location(created["id"]) or general_location
-        except Exception as exc:  # noqa: BLE001 — keep the saved location; grouping still works
+        except Exception as exc:
             logger.warning(
                 "[classify_group] signal %s: could not re-read its location after a late alias: %s",
                 created["id"], exc,
@@ -221,7 +221,7 @@ def _enqueue_translations(entity_type: str, entity_id: str) -> None:
     for locale in configured_target_locales():
         try:
             enqueue_translation(entity_type, entity_id, locale)
-        except Exception:  # noqa: BLE001 — enqueue must never fail grouping, but log the loss
+        except Exception:
             logger.warning(
                 "[classify_group] enqueue_translation failed for %s %s (%s) — translation skipped",
                 entity_type, entity_id, locale, exc_info=True,
@@ -261,7 +261,7 @@ def _apply_llm_severity_at_drain(view: SignalView, created: dict) -> dict:
     for _attempt in range(_DRAIN_SEVERITY_WRITE_ATTEMPTS):
         try:
             updated = update_signal_severity(created["id"], extracted.severity)
-        except Exception as err:  # noqa: BLE001 — grouping can still proceed
+        except Exception as err:
             last_err = err
             continue
         if updated.get("severityCorrectedAt"):
@@ -374,7 +374,7 @@ def _sync_event_cards(context, touched_events: set[str]) -> None:
             result = sync_event_cards(chunk)
             synced += result.get("synced", 0)
             skipped += result.get("skipped", 0)
-        except Exception:  # noqa: BLE001 — a chunk failure must not fail the drain or later chunks
+        except Exception:
             context.log.exception(
                 "[classify_group] event-card sync failed for a chunk of %d — those cards stale until next touch",
                 len(chunk),
@@ -428,7 +428,7 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
                     locating_unavailable = exc
                     deferred.add(created["id"])
                     continue
-                except Exception:  # noqa: BLE001 — isolate one signal's failure
+                except Exception:
                     sid = created["id"]
                     attempts = _redis.incr(f"signal:attempts:{sid}")
                     _redis.expire(f"signal:attempts:{sid}", 86400)
@@ -632,7 +632,7 @@ def alert(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
             for event in events:
                 try:
                     escalate_to_alert(event)
-                except Exception:  # noqa: BLE001 — isolate one event's failure
+                except Exception:
                     context.log.exception("[alert] event %s failed", event.get("id"))
                     failed += 1
                     continue
@@ -758,7 +758,7 @@ def _drain_translations(context) -> dg.MaterializeResult:
                 outcome = translate_and_upsert(
                     entity_type, entity_id, canonical, requested_locales=locales,
                 )
-            except Exception:  # noqa: BLE001 — isolate one entity's failure
+            except Exception:
                 context.log.exception("[translate] %s %s failed", entity_type, entity_id)
                 failed += 1
                 continue
@@ -786,7 +786,7 @@ def _clear_translation_rows(entity_type: str, entity_id: str, locales: set[str])
     for locale in locales:
         try:
             mark_translated(entity_type, entity_id, locale)
-        except Exception:  # noqa: BLE001 — queue cleanup must not fail the drain
+        except Exception:
             pass
 
 

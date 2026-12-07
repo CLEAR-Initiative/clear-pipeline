@@ -68,7 +68,7 @@ def build_source_assets(connector: SignalSource) -> list:
                     update_signal_content(update_input)
                 connector.post_create(record)
                 created += 1
-            except Exception as exc:  # noqa: BLE001 — isolate one record's failure
+            except Exception as exc:
                 http_status = None
                 response = getattr(exc, "response", None)
                 if isinstance(response, dict):

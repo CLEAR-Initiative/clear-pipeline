@@ -460,7 +460,7 @@ def _names_a_state(name: str, country: str, country_code: str) -> bool:
         return False
     try:
         hit = clear_api.resolve_gazetteer_location(name, country_code=country_code.upper()) or {}
-    except Exception as exc:  # noqa: BLE001 — an unanswered lookup keeps the state
+    except Exception as exc:
         logger.info("[place] state-name check for %r failed: %s", name, exc)
         return True
     return bool(hit.get("exact")) and location._names_country_or_state(hit.get("name") or "", country)
@@ -547,7 +547,7 @@ def _district_not_point(placed: Placement, country_code: str) -> Placement:
             placed.resolved_name or landmark.name, country_code=country_code.upper(),
             within_location_id=landmark.area_id,
         )
-    except Exception as exc:  # noqa: BLE001 — the point stands when the check cannot run
+    except Exception as exc:
         logger.info("[place] district-record check for %r failed: %s", landmark.name, exc)
         return placed
     same_point = hit and abs(float(hit["latitude"]) - landmark.lat) < 1e-6 and (
@@ -622,7 +622,7 @@ def _locality_not_its_town(placed: Placement, country_code: str, text: str) -> P
                 return placed
             lat, lng, hit_name = float(hit["latitude"]), float(hit["longitude"]), hit.get("name")
         district_id = _district_named_by(name, hit_name, lat, lng)
-    except Exception as exc:  # noqa: BLE001 — the point stands when the check cannot run
+    except Exception as exc:
         logger.info("[place] locality check for %r failed: %s", name, exc)
         return placed
     if district_id is None:
