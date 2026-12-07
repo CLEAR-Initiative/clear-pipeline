@@ -31,8 +31,6 @@ from dotenv import load_dotenv
 from clear_pipeline.defs.run_limits import max_runtime_tags
 from clear_pipeline.providers import acaps, clear_api, hapi, iom_dtm, usgs
 
-# Load .env at import so env read at import time (the job's concurrency config
-# below) and at asset-run time both see it. Matches every other defs/ module.
 load_dotenv(dotenv_path=Path(__file__).resolve().parents[4] / ".env")
 
 
@@ -47,11 +45,6 @@ def _int_env(name: str, default: int) -> int:
         return value if value > 0 else default
     except ValueError:
         return default
-
-
-# ────────────────────────────────────────────────────────────────────
-# pcode → location-id resolution (shared index)
-# ────────────────────────────────────────────────────────────────────
 
 
 def _normalise_name(name: str | None) -> str:
@@ -92,7 +85,7 @@ def location_pcode_index(context: AssetExecutionContext) -> dict[str, Any]:
     HAPI/DTM "SDN" drift.
     """
     pcode_to_id: dict[int, dict[str, str]] = {}
-    name_to_id: dict[int, dict[str, dict[str, str]]] = {}  # level -> iso2 -> name -> id
+    name_to_id: dict[int, dict[str, dict[str, str]]] = {}
     iso2_to_id: dict[str, str] = {}
     counts: dict[str, int] = {}
     collisions = 0
@@ -101,7 +94,7 @@ def location_pcode_index(context: AssetExecutionContext) -> dict[str, Any]:
         rows = clear_api.get_locations_by_level(level)
         counts[f"level_{level}"] = len(rows)
         p_map: dict[str, str] = {}
-        n_map: dict[str, dict[str, str]] = {}  # iso2 -> {normalised_name: id}
+        n_map: dict[str, dict[str, str]] = {}
         for loc in rows:
             pcode = loc.get("pCode")
             iso2 = pcode[:2].upper() if pcode else None
@@ -126,8 +119,6 @@ def location_pcode_index(context: AssetExecutionContext) -> dict[str, Any]:
     meta = {f"locations_{k}": dg.MetadataValue.int(v) for k, v in counts.items()}
     meta["name_collisions"] = dg.MetadataValue.int(collisions)
     context.add_output_metadata(meta)
-    # JSON-string the int-keyed dicts so the default (pickle) IO manager and any
-    # JSON metadata stay happy; consumers go through _resolve() below.
     return {
         "pcode_to_id": {str(k): v for k, v in pcode_to_id.items()},
         "name_to_id": {str(k): v for k, v in name_to_id.items()},
@@ -176,11 +167,6 @@ def _to_batch(
             continue
         batch.append({"locationId": loc_id, "type": type_, "data": blob})
     return batch, unmatched
-
-
-# ────────────────────────────────────────────────────────────────────
-# HAPI endpoint assets (generic) + OCHA 3W (bespoke)
-# ────────────────────────────────────────────────────────────────────
 
 
 def _run_hapi_endpoint(
@@ -250,7 +236,6 @@ def _make_hapi_asset(spec: hapi.EndpointSpec):
     return _asset
 
 
-# One module-level asset per generic endpoint (names come from each spec.type_).
 hapi_refugees = _make_hapi_asset(hapi.HAPI_ENDPOINTS[0])
 hapi_returnees = _make_hapi_asset(hapi.HAPI_ENDPOINTS[1])
 hapi_humanitarian_needs = _make_hapi_asset(hapi.HAPI_ENDPOINTS[2])
@@ -302,10 +287,6 @@ def hapi_operational_presence(
     return {"type": hapi.OCHA_3W_TYPE, "total_upserted": total_upserted, "countries": per_country}
 
 
-# ────────────────────────────────────────────────────────────────────
-# IOM DTM displacement asset (monthly)
-# ────────────────────────────────────────────────────────────────────
-
 _DTM_TYPE = "iom_dtm_displacement"
 _DTM_LEVEL_FETCH: dict[int, Callable[..., list[dict]]] = {
     0: iom_dtm.fetch_admin0_displacement,
@@ -341,8 +322,6 @@ def iom_dtm_displacement(
         )
 
     assessment = _parse_assessment(os.environ.get("IOM_DTM_ASSESSMENT_TYPE", "BA,FM"))
-    # Per-ISO3 DTM Operation overrides, e.g. {"SDN": "Armed Clashes in Sudan (Overview)"}.
-    # Unlisted countries fetch across all operations (operation=None).
     try:
         operations: dict[str, str] = json.loads(os.environ.get("IOM_DTM_OPERATIONS", "{}"))
     except json.JSONDecodeError:
@@ -413,10 +392,6 @@ def iom_dtm_displacement(
     })
     return {"type": _DTM_TYPE, "total_upserted": total_upserted, "countries": per_country}
 
-
-# ────────────────────────────────────────────────────────────────────
-# ACAPS seasonal events calendar asset (monthly)
-# ────────────────────────────────────────────────────────────────────
 
 _ACAPS_TYPE = "acaps_seasonal_calendar"
 
@@ -509,10 +484,6 @@ def acaps_seasonal_calendar(
     return {"type": _ACAPS_TYPE, "total_upserted": total_upserted, "countries": per_country}
 
 
-# ────────────────────────────────────────────────────────────────────
-# USGS seismic — one admin0 blob per country, ~10-min cron (Expo #465 backend)
-# ────────────────────────────────────────────────────────────────────
-
 _USGS_TYPE = "usgs_earthquakes"
 # Prod default M5.5+ (spec). Override per-env with USGS_MIN_MAGNITUDE.
 _USGS_MIN_MAG = float(os.environ.get("USGS_MIN_MAGNITUDE") or usgs.DEFAULT_MIN_MAGNITUDE)
@@ -571,18 +542,6 @@ def usgs_earthquakes(
     return {"type": _USGS_TYPE, "total_upserted": len(written), "countries": per_country}
 
 
-# ────────────────────────────────────────────────────────────────────
-# Jobs + schedules
-# ────────────────────────────────────────────────────────────────────
-
-# The daily job's 8 assets all hit the SAME HAPI rate limit. Under the global
-# in_process executor (the OOM fix — see definitions.py) a run's steps execute
-# SEQUENTIALLY, one asset at a time, so they can no longer burst the API in
-# parallel — the old multiprocess `max_concurrent` cap is now both unnecessary
-# and invalid config (in_process has no `multiprocess` key). The HTTP clients
-# still retry 429s with backoff, and the dependency on location_pcode_index
-# serialises the first hop.
-
 location_metadata_daily_job = dg.define_asset_job(
     name="location_metadata_daily",
     selection=[location_pcode_index, *_HAPI_ASSETS, hapi_operational_presence],
@@ -595,10 +554,6 @@ location_metadata_monthly_job = dg.define_asset_job(
     tags=max_runtime_tags(7200),
 )
 
-# HAPI updates land throughout the day; 04:00 UTC catches the prior day's
-# refresh across UNHCR/OCHA/IPC/WFP/OPHI feeds. IOM DTM rounds are monthly-ish,
-# so the DTM job runs on the 1st. Crons live on the schedules (not the assets)
-# so an ad-hoc run can target either job by name.
 location_metadata_daily_schedule = dg.ScheduleDefinition(
     name="location_metadata_daily_schedule",
     job=location_metadata_daily_job,
@@ -613,10 +568,6 @@ location_metadata_monthly_schedule = dg.ScheduleDefinition(
     execution_timezone="UTC",
 )
 
-# USGS seismic runs far more often (catalog updates are minutes-scale). ~10 min
-# is the spec's sweet spot (5–15 ok): faster is overkill, slower risks missing a
-# significant quake between analyst shifts. Small volume + unchanged-blob skip on
-# the clear-api side keep each run cheap.
 location_metadata_usgs_job = dg.define_asset_job(
     name="location_metadata_usgs",
     selection=[location_pcode_index, usgs_earthquakes],
