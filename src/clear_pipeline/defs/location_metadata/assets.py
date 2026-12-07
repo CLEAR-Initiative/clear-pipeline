@@ -511,7 +511,7 @@ def usgs_earthquakes(
             blob = usgs.build_seismic_collection(
                 bbox=padded, min_magnitude=_USGS_MIN_MAG, window_days=_USGS_WINDOW_DAYS,
             )
-        except Exception as exc:  # noqa: BLE001 — one country's fetch, not the run
+        except Exception as exc:
             context.log.warning("[USGS] %s fetch failed: %s", iso3, exc)
             per_country[iso3] = {"error": str(exc)}
             continue
