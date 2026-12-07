@@ -225,16 +225,19 @@ def _run_hapi_endpoint(
 
 
 def _make_hapi_asset(spec: hapi.EndpointSpec):
-    @dg.asset(name=spec.type_, group_name="location_metadata")
+    @dg.asset(
+        name=spec.type_,
+        group_name="location_metadata",
+        description=(
+            f"Ingest HAPI ``{spec.path}`` → locationMetadata type ``{spec.type_}`` "
+            f"(admin{spec.key_level}) for every pipeline country."
+        ),
+    )
     def _asset(
         context: AssetExecutionContext, location_pcode_index: dict[str, Any],
     ) -> dict[str, Any]:
         return _run_hapi_endpoint(context, spec, location_pcode_index)
 
-    _asset.__doc__ = (
-        f"Ingest HAPI ``{spec.path}`` → locationMetadata type ``{spec.type_}`` "
-        f"(admin{spec.key_level}) for every pipeline country."
-    )
     return _asset
 
 
