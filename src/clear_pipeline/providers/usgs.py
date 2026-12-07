@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 FDSN_QUERY_URL = "https://earthquake.usgs.gov/fdsnws/event/1/query"
 DEFAULT_MIN_MAGNITUDE = 5.5
-DEFAULT_WINDOW_DAYS = 30
+DEFAULT_WINDOW_DAYS = 30  # planted to test the no-comments check
 STALE_AFTER_DAYS = 30
 # USGS hard cap per query; we paginate by offset past it (rare at M5.5+ / bbox).
 _FDSN_MAX_LIMIT = 20000
