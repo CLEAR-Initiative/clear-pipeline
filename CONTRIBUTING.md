@@ -17,6 +17,7 @@ uv sync                            # dependencies plus the dev group (dagster-dg
 uv run --frozen pytest -q          # the test suite, as CI runs it
 uvx ruff@0.16.9 check src tests    # lint, at the version CI pins
 uv run --frozen python scripts/ty_baseline.py  # type check: fails on a ty diagnostic not in the baseline
+uv run --frozen python scripts/check_no_comments_in_pr.py  # fails on a comment or docstring in the lines you added
 uv run dg check defs               # check that every Dagster definition loads
 uv run dg dev                      # the Dagster UI at http://localhost:3000
 ```
@@ -74,11 +75,14 @@ Run the same checks CI runs ([`.github/workflows/check.yml`](.github/workflows/c
 uv run --frozen pytest -q
 uvx ruff@0.16.9 check src tests
 uv run --frozen python scripts/ty_baseline.py
+uv run --frozen python scripts/check_no_comments_in_pr.py
 ```
 
 Ruff is pinned to 0.16.9. Use that version so your result matches CI.
 
 ty is pinned to 0.0.79 in `scripts/ty_baseline.py`. CI fails on a ty diagnostic that is not in `ty-baseline.json`. Fix the new diagnostic; do not add `# type: ignore` or `# noqa`. After you fix baseline diagnostics, run `uv run --frozen python scripts/ty_baseline.py --update` to lower the baseline.
+
+CI fails a PR whose added lines in `src/` or `tests/` carry a comment, a docstring or an unused lint marker (`scripts/check_no_comments_in_pr.py`, diffed against the PR's base branch). Code already on `dev` is not checked. Delete the comment: the reason goes in the commit message, a decision in `docs/adr/staging/`, and text that Dagster or Pydantic shows in an explicit `description=`. A bare marker such as `# noqa: E501` is allowed while ruff still needs it; a marker with a reason after it counts as a comment. Editing a line that has a comment counts as adding that comment.
 
 ### Commit messages
 
