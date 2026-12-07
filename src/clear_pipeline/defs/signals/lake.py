@@ -1,10 +1,8 @@
-"""S3 data-lake helpers. The Lake stores blobs, JSON objects and Iceberg tables."""
-
 import json
 
 from botocore.exceptions import ClientError
 
-from clear_pipeline.providers.s3 import s3_client  # re-exported for the assets
+from clear_pipeline.providers.s3 import s3_client
 
 __all__ = ["s3_client", "raw_key", "sidecar_key", "write_raw", "write_json", "read_json", "list_keys"]
 
@@ -13,12 +11,8 @@ def raw_key(
     source: str, published_at: str, external_id: str, *, layer: str = "raw", revision: str | None = None,
     ext: str = "json",
 ) -> str:
-    """``<layer>/<source>/<YYYY-MM-DD of published_at>/<external_id>.<ext>``, slashes in ids
-    escaped; with ``revision``, ``…/<external_id>/<revision>.<ext>``."""
     day = (published_at or "")[:10] or "unknown"
     safe = external_id.replace("/", "_")
-    # One immutable key per revision: a row's rawS3Key keeps naming the payload
-    # clear-api holds while a newer revision is on its way there.
     if revision:
         return f"{layer}/{source}/{day}/{safe}/{revision.replace('/', '_')}.{ext}"
     return f"{layer}/{source}/{day}/{safe}.{ext}"
@@ -40,7 +34,6 @@ def write_json(s3, bucket: str, key: str, payload: object) -> None:
 
 
 def read_json(s3, bucket: str, key: str) -> dict | None:
-    """Read one JSON object back, or None if the key doesn't exist."""
     try:
         body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
     except ClientError as e:
