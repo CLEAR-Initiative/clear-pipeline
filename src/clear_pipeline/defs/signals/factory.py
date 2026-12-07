@@ -1,23 +1,3 @@
-"""Per-source INGEST factory — turn a polled ``SignalSource`` connector into its
-ingest asset + poll sensor.
-
-The pipeline is stage-based: ingest is per-source (each source has its own API and
-poll cadence), but classify → group → alert → translate are shared, source-agnostic
-stage assets (see ``stages.py``). So this factory only builds the ingest half; a
-non-polled (manual) source builds nothing here — its signals are created directly
-in clear-api and picked up by the shared classify_group stage.
-
-**Add a data source = add a connector to ``connectors.CONNECTORS``.**
-
-Ingest absorbs the Celery ``poll_<source>`` + ``ingest_signal`` steps: poll → write
-raw blob to the lake → ``createSignal(status=NEW, rawS3Key=…)``. The poll cadence is
-a sensor (``poll_sensor.py``), default from the source's ``poll_interval_minutes``
-and editable live from the Dagster UI. Ships STOPPED for the big-bang cutover.
-
-No ``from __future__ import annotations`` — Dagster inspects the ``context``
-annotation on the ingest asset.
-"""
-
 from datetime import UTC, datetime
 
 import dagster as dg
@@ -31,9 +11,6 @@ from clear_pipeline.signals.config import settings
 
 
 def build_source_assets(connector: SignalSource) -> list:
-    """Return a polled source's ingest defs — ``[raw_<src> asset, poll_sensor]``.
-    A non-polled (manual) source returns ``[]`` (no ingest; the shared stages pick
-    up its clear-api signals)."""
     if not connector.polled:
         return []
 

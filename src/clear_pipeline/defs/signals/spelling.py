@@ -1,21 +1,3 @@
-"""Whether a Latin place name and a post's Arabic spelling are the same name.
-
-The model writes the post's Arabic names in Latin letters, and the gazetteer
-looks the Latin name up. A wrong transliteration can hit a real place with
-another name: the post's كيكل (Keikal, a commander) came back as "Keilak", an
-exact GeoNames town in West Kordofan, whose Arabic name is كيلك (dev, 28 Nov 2026). The
-words differ in the order of their consonants, which no spelling variant
-changes.
-
-``spellings_agree`` compares the consonants of both spellings, in order, in
-classes that hold the usual Latin spellings of each Arabic letter (ق is q, k
-or g in Sudan). Vowels, the article and doubled letters are ignored; one
-consonant may differ in a name of four or more. On GeoNames' own Sudan pairs
-(188 populated places, Arabic and Latin names of one record) it disagrees on
-11, nearly all translations ("Khartoum North" / بحري) or GeoNames errors
-(Kosti / ربك). A disagreement keeps the area, never a wrong pin.
-"""
-
 from __future__ import annotations
 
 import re
@@ -78,8 +60,6 @@ def _distance(a: str, b: str) -> int:
 
 
 def spellings_agree(latin: str, arabic: str) -> bool:
-    """Whether ``latin`` can be a spelling of ``arabic``. True when either
-    side gives no consonants to compare."""
     a, lat = arabic_skeleton(arabic), latin_skeleton(latin)
     if not a or not lat or a == lat:
         return True

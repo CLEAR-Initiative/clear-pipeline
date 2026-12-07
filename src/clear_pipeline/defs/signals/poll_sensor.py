@@ -1,29 +1,3 @@
-"""Interval poll sensor with a dashboard-editable, cursor-stored cadence.
-
-Replaces a cron ``ScheduleDefinition`` for source polling. The interval
-**defaults from env** (code) but is **overridable live from the Dagster UI** via
-the sensor's *Edit cursor* button — no redeploy:
-
-    open the sensor → Edit cursor → {"interval_minutes": 5}
-
-Clearing the cursor reverts to the code default. The sensor is evaluated by the
-daemon every ``_TICK_SECONDS`` (the resolution of the interval check, NOT the
-poll cadence) and launches the ingest job once the configured interval has
-elapsed since the last launch — both values live in the cursor JSON
-(``{"interval_minutes": N, "last_run": <epoch>}``).
-
-A due poll launches nothing while a run of the same job is still waiting to
-start. A run carries no work of its own — it means "run this job now" — so the
-waiting run already covers whatever is pending. Without this check the sensors
-kept adding one run a minute to a queue that was not moving: prod reached
-19,500 queued runs in November 2026, and the run coordinator, which sorts the
-whole queue on every pass, slowed to one launch every ~78 seconds.
-
-No ``from __future__ import annotations`` here — Dagster inspects the sensor's
-``context`` annotation, and stringifying it trips validation (same reason the
-asset modules omit it).
-"""
-
 import json
 import time
 from collections.abc import Callable
@@ -47,20 +21,6 @@ def build_poll_sensor(
     default_status: dg.DefaultSensorStatus = dg.DefaultSensorStatus.STOPPED,
     skip_when: Callable[[], str | None] | None = None,
 ):
-    """A sensor that launches ``job`` every ``interval_minutes`` (default from
-    env, overridable via the sensor cursor in the Dagster UI). Ships STOPPED by
-    default so the big-bang cutover enables it alongside the eager drain; pass
-    ``default_status=RUNNING`` for a sensor a user-facing feature depends on.
-    The default only applies until someone toggles it in the UI.
-
-    ``skip_when``, checked every tick, returns a reason to launch nothing (the
-    job would have no work at all) or ``None`` to poll as usual. A skipped
-    tick leaves the cursor alone, so polling resumes on the next tick after
-    the reason clears.
-
-    A due poll is also skipped while a run of ``job`` is waiting to start (see
-    the module docstring). So each job has at most one run in the queue."""
-
     @dg.sensor(
         name=name,
         job=job,

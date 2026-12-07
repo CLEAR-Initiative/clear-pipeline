@@ -1,24 +1,3 @@
-"""The location of a signal: one function for every source (D-0282, D-0276).
-
-``place_signal`` is the only function that selects where a signal goes. The
-input selects the path, not the source:
-
-- **With source coordinates** (Dataminr, ACLED, GDACS, ...): the model lists
-  the places the text names (``named_places``); the area is the one that holds
-  the coordinates (D-0290). Each name is looked up, and the coordinates are
-  evidence for which match to keep (see ``_place_at_source``).
-- **Without source coordinates** (sudan-war-x, darfur24, a country-only alert):
-  the location prompt chooses the area, as the locator of today does
-  (``locate_in_country``).
-
-Every lookup runs as a plan first. Points are created only at the end, for
-the places that were kept, unless the caller asked for a plan
-(``plan=True``), in which case nothing is written at all.
-
-Terms (clear-pipeline ``CONTEXT.md``): Placement, Named places, Candidate,
-Primary location, Other sites, District record.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -56,8 +35,6 @@ MAX_NAMED_PLACES = 1 + location.MAX_OTHER_PLACE_NAMES
 
 @dataclass(frozen=True)
 class SourceArea:
-    """The admin areas that hold the source's coordinates."""
-
     district_id: str | None
     state_id: str | None
     country_id: str | None
@@ -65,9 +42,6 @@ class SourceArea:
 
 @dataclass
 class Candidate:
-    """One possible location for a signal: a point (or a place alias) found
-    for a name the text gives, with the evidence for it."""
-
     name: str
     lat: float
     lng: float
@@ -83,8 +57,6 @@ class Candidate:
 
 @dataclass
 class _Lookups:
-    """What the lookups of one signal found, before the selection."""
-
     candidates: list[Candidate] = field(default_factory=list)
     misses: list[GeocodeMiss] = field(default_factory=list)
     names: list[str] = field(default_factory=list)
@@ -101,20 +73,6 @@ def place_signal(
     source_name: str | None = None,
     plan: bool = False,
 ) -> Placement:
-    """Where to place a signal, as a :class:`Placement`.
-
-    ``source_point`` is ``(lat, lng)`` from the source, and
-    ``source_location_id`` the CLEAR location the signal already has for it
-    (the level-4 point ``createSignal`` made). A Placement that keeps the
-    source's coordinates (``PlacedBy.SOURCE_KEPT``) returns that id.
-
-    ``source_name`` is the source's own label for its point (Dataminr's
-    "South Kordofan, Sudan"): a label that names a whole area makes the point
-    an area point, like a listed one.
-
-    ``plan=True`` writes nothing: a point that would be created comes back as
-    a ``planned_landmark``.
-    """
     if source_point is not None and country_code and (
         area_of_point(*source_point) or is_area_name(source_name, country_code)
     ):
@@ -150,9 +108,6 @@ def _place_at_area_point(
     source_location_id: str | None,
     plan: bool,
 ) -> Placement:
-    """A source point that stands for a whole area (#1710) is no point: the
-    text decides, as for a text-only signal. When the text gives no place, the
-    signal goes to the state that holds the point, not to the point."""
     lat, lng = source_point
     logger.info("[place] source point %s,%s is %s, not a place: reading the text",
                 lat, lng, area_of_point(lat, lng) or "a whole area by its name")
@@ -178,7 +133,6 @@ def _place_at_area_point(
 
 
 def _state_at(lat: float, lng: float) -> str | None:
-    """The CLEAR state (level 1) that holds a point, or None."""
     placed = clear_api.location_placement(lat, lng) or {}
     if placed.get("level") == 1:
         return placed.get("id")
@@ -186,9 +140,6 @@ def _state_at(lat: float, lng: float) -> str | None:
 
 
 def source_point(created: dict) -> tuple[float, float, str] | None:
-    """``(lat, lng, location id)`` of a drained signal's source coordinates:
-    its level-4 general location (the point ``createSignal`` made from the
-    source's coordinates). None for a signal without one."""
     loc = created.get("generalLocation") or {}
     geometry = loc.get("geometry") or {}
     if loc.get("level") != 4 or geometry.get("type") != "Point":
@@ -201,9 +152,6 @@ def source_point(created: dict) -> tuple[float, float, str] | None:
 
 
 def flow_source_point(created: dict) -> tuple[float, float, str] | None:
-    """The source point of a signal that the one flow places with it (its
-    country is in the setting, and no person decided its location), else
-    None."""
     point = source_point(created)
     if point is None or created.get("locationCorrectedAt"):
         return None
@@ -214,10 +162,6 @@ def flow_source_point(created: dict) -> tuple[float, float, str] | None:
 def place_drained_signal(
     created: dict, title: str | None, text: str | None, *, source_name: str | None = None, plan: bool = False,
 ) -> Placement | None:
-    """The Placement of a drained signal with source coordinates in a country
-    of ``placement_flow_country_codes``, or None when the one flow does not
-    apply to it: the setting does not name its country, it has no source
-    point, or a person decided its location (clear-api ADR-0024)."""
     if created.get("locationCorrectedAt"):
         return None
     point = source_point(created)
@@ -253,19 +197,12 @@ def place_drained_signal(
 def locate_from_text(
     title: str | None, text: str | None, country: str, *, country_code: str | None = None, plan: bool = False,
 ) -> Placement:
-    """The location of a signal that arrives with no coordinates, for a
-    locating connector (sudan-war-x, darfur24, INSO, IOM DTM): ``place_signal``
-    for a country of ``placement_flow_country_codes``, else the locator of
-    today. One entry point, so a connector holds no rule."""
     if country_code and country_code.lower() in placement_flow_countries():
         return place_signal(title, text, country, country_code=country_code.lower(), plan=plan)
     return location.locate_in_country(title, text, country, country_code=country_code, plan=plan)
 
 
 def country_only(created: dict) -> tuple[str, str] | None:
-    """``(country name, ISO2)`` of a drained signal placed at a country of the
-    setting only (a country-only alert from a source with coordinates), which
-    takes the text-only path. None otherwise."""
     loc = created.get("generalLocation") or {}
     if created.get("locationCorrectedAt") or loc.get("level") != 0 or not loc.get("id"):
         return None
@@ -280,7 +217,6 @@ def country_only(created: dict) -> tuple[str, str] | None:
 
 
 def _country_name(loc: dict) -> str | None:
-    """The name of the country (level 0) that holds a location."""
     names = {x["id"]: x.get("name") for x in location._get_locations() if x.get("level") == 0}
     for loc_id in [loc.get("id"), *(loc.get("ancestorIds") or [])]:
         if loc_id in names:
@@ -357,7 +293,6 @@ def _place_at_source(
 
 
 def _source_area(lat: float, lng: float) -> SourceArea:
-    """The district and state that hold the source's coordinates."""
     placed = clear_api.location_placement(lat, lng) or {}
     chain = [placed.get("id"), *(placed.get("ancestorIds") or [])] if placed.get("id") else []
     levels = _levels()
@@ -374,9 +309,6 @@ def _levels() -> dict[str, int]:
 
 
 def _exact_match(name: str, arabic: str | None, country_code: str, within_location_id: str):
-    """The gazetteer's exact match inside one location: the post's Arabic
-    spelling first (GeoNames' Arabic names, an Arabic place alias), then the
-    English spelling."""
     hit = None
     if arabic:
         hit = geoparser.exact_gazetteer_match(
@@ -385,7 +317,6 @@ def _exact_match(name: str, arabic: str | None, country_code: str, within_locati
 
 
 def _exact_in_state(name: str, arabic: str | None, area: SourceArea, country_code: str) -> Candidate | None:
-    """The gazetteer's exact match for the name inside the source's state."""
     if not area.state_id:
         return None
     hit = _exact_match(name, arabic, country_code, area.state_id)
@@ -403,10 +334,6 @@ def _exact_in_state(name: str, arabic: str | None, area: SourceArea, country_cod
 
 
 def _in_district(name: str, arabic: str | None, area: SourceArea, country_code: str, trace) -> Candidate | None:
-    """Any match for the name inside the source's district: a fuzzy gazetteer
-    match, a place alias, or LocationIQ for a facility. A fuzzy match counts
-    only here (D-0285): its score does not tell a wrong place from another
-    spelling, the district of the source's coordinates does."""
     shape = location._area_shape(area.district_id) if area.district_id else None
     if shape is None:
         return None
@@ -430,8 +357,6 @@ _DISTRICT_RECORD_CODES = frozenset({"ADM2", "ADM2H", "ADM3", "ADM3H"})
 
 
 def is_district_record(hit: dict | None) -> bool:
-    """A GeoNames record for an admin area below the state (class A, ADM2 or
-    ADM3). Its point is the centre of that area. A place alias is not one."""
     if not isinstance(hit, dict) or hit.get("source") == "ALIAS":
         return False
     return (hit.get("featureClass") or "").upper() == "A" and (
@@ -440,9 +365,6 @@ def is_district_record(hit: dict | None) -> bool:
 
 
 def _mark_district_record(candidate: Candidate, hit: dict | None) -> Candidate:
-    """Mark a district record. It stays one when clear-api has no district at
-    its point: missing coverage must not turn the centre of a district into a
-    town."""
     if isinstance(hit, dict):
         candidate.hit_name = hit.get("name")
     if is_district_record(hit):
@@ -454,8 +376,6 @@ def _mark_district_record(candidate: Candidate, hit: dict | None) -> Candidate:
 
 
 def _miss(name: str, arabic: str | None, area: SourceArea, country_code: str, trace) -> GeocodeMiss | None:
-    """The unresolved place name for Inbox -> Places, as the locator records
-    one (``_coord_miss_reason``): none for an outage or an area's own name."""
     reason = location._coord_miss_reason(name, arabic, country_code, trace)
     if reason is None:
         return None
@@ -463,9 +383,6 @@ def _miss(name: str, arabic: str | None, area: SourceArea, country_code: str, tr
 
 
 def _exact_elsewhere(name: str, arabic: str | None, area: SourceArea, country_code: str) -> Candidate | None:
-    """The gazetteer's exact match for the name anywhere in the country, with
-    the state that holds it. Asked when the source's state has no match: a hit
-    here is in another state."""
     if not area.country_id:
         return None
     hit = _exact_match(name, arabic, country_code, area.country_id)
@@ -480,8 +397,6 @@ def _exact_elsewhere(name: str, arabic: str | None, area: SourceArea, country_co
 def _place_from_text(
     title: str | None, description: str | None, country: str, *, country_code: str | None,
 ) -> Placement:
-    """The text-only path: the locator of today (``locate_in_country``), run
-    as a plan, then the rules it does not apply."""
     placed = location.locate_in_country(title, description, country, country_code=country_code, plan=True)
     if not country_code:
         return placed
@@ -521,18 +436,6 @@ def _place_from_text(
 
 
 def _first_site_over_a_state(placed: Placement, country: str, country_code: str) -> Placement:
-    """A text-only signal left at its state takes the first other site as its
-    location: a place the text names, found inside that state. This is the
-    locator's own rule ("the first name that geocodes inside the state places
-    the signal"); the named-places call of the sites step can find a place
-    that the locator's call missed (Kutum, Al Salam camp, Al Amarat square on
-    dev, 29 Nov 2026). A district is never a site (#1718, D-0288), so the
-    location is a town, a camp or a landmark the text gives.
-
-    Not for a displacement report: the locator pins it to the origin, and a
-    site in the same state can be where people fled to. Not for a site that
-    is a state's own name ("حدود القضارف", the borders of Gedaref state): the
-    state's capital shares it, and its point would be false precision."""
     if placed.placed_by is not PlacedBy.AREA_CHOSEN or not placed.other_sites:
         return placed
     if placed.location_type == "displacement" or _levels().get(placed.location_id or "") != 1:
@@ -551,9 +454,6 @@ def _first_site_over_a_state(placed: Placement, country: str, country_code: str)
 
 
 def _names_a_state(name: str, country: str, country_code: str) -> bool:
-    """Whether a name is the country's or a state's own name: in Latin script
-    by its spelling, in Arabic by the Latin name of the gazetteer's exact
-    match for it. True when the lookup fails: the state is the safe side."""
     if location._names_country_or_state(name, country):
         return True
     if geoparser.latin_name_key(name):
@@ -570,10 +470,6 @@ def _with_other_sites_from_text(
     placed: Placement, title: str | None, description: str | None, country: str, country_code: str, text: str,
     *, not_a_site: str | tuple[float, float] | None = None,
 ) -> Placement:
-    """The named-places prompt runs for each text-only signal (D-0290): each
-    other place the text gives, inside the state of the location, is an other
-    site; one no lookup places is a miss. Nothing is looked up when the
-    location is the country: there is no area to check a name against."""
     state_id = _state_of(placed.area_id or placed.location_id)
     shape = location._area_shape(state_id) if state_id else None
     if shape is None:
@@ -634,8 +530,6 @@ def _with_other_sites_from_text(
 
 
 def _state_of(location_id: str | None) -> str | None:
-    """The state (level 1) that is or holds a location, from the locations
-    clear-api serves. None for the country, or an unknown id."""
     parents = {loc["id"]: (loc.get("parent") or {}).get("id") for loc in location._get_locations() if loc.get("id")}
     levels = _levels()
     seen = 0
@@ -647,9 +541,6 @@ def _state_of(location_id: str | None) -> str | None:
 
 
 def _district_not_point(placed: Placement, country_code: str) -> Placement:
-    """A point the locator planned from a district record becomes that
-    district, with no point (D-0288): the record's point is the centre of the
-    district, not the town the text names."""
     landmark = placed.planned_landmark
     try:
         hit = clear_api.resolve_gazetteer_location(
@@ -676,10 +567,6 @@ DISTRICT_TOWN_NEAR_KM = 10.0
 
 
 def _district_named_by(name: str, hit_name: str | None, lat: float, lng: float) -> str | None:
-    """The id of the district that holds a point, when the place there carries
-    that district's name (Al Kurmuk town in Al Kurmuk district): the post's
-    spelling or the gazetteer's own, compared as ``latin_name_key`` does.
-    None for any other place."""
     district = clear_api.location_placement(lat, lng) or {}
     if district.get("level") != 2:
         return None
@@ -706,11 +593,6 @@ _TOWN_BEFORE = re.compile(
 
 
 def marked_as_district(name: str, arabic: str | None, text: str) -> bool:
-    """Whether the text writes the name with a word that says it means the
-    district ("Geisan Locality", "locality of Geisan", "محلية الخوي"), and
-    nowhere with a word that says it means the town ("Geisan town", "بلدة
-    أبو زبد"): a post that writes both is about the town too. False for a
-    bare name."""
     district = town = False
     for start, end in _mention_spans(name, text):
         after, before = text[end:end + 20], text[max(0, start - 40):start]
@@ -725,10 +607,6 @@ def marked_as_district(name: str, arabic: str | None, text: str) -> bool:
 
 
 def _locality_not_its_town(placed: Placement, country_code: str, text: str) -> Placement:
-    """A point on a district's town becomes the district, with no point, when
-    the text marks the name as a locality: "arrests in Beliel locality" is
-    about the district, and a pin on the town would be false precision
-    (#1718). The point stands when the check cannot run."""
     name = placed.resolved_name or ""
     arabic = name if re.search(r"[\u0621-\u064A]", name) else location.arabic_spelling(text, name)
     if not marked_as_district(name, arabic, text):
@@ -755,7 +633,6 @@ def _locality_not_its_town(placed: Placement, country_code: str, text: str) -> P
 
 
 def _as_location(candidate: Candidate) -> dict:
-    """The Placement fields for a candidate kept as the primary location."""
     if candidate.location_id:
         return {"location_id": candidate.location_id, "placed_by": PlacedBy.ALIAS, "planned_landmark": None}
     planned = PlannedLandmark(
@@ -770,7 +647,6 @@ def _as_location(candidate: Candidate) -> dict:
 
 
 def _other_sites(primary: Candidate, others: list[Candidate]) -> tuple[OtherSite, ...]:
-    """The other places as other sites: one for one place, never the primary."""
     sites: list[OtherSite] = []
     seen = {_place_key(primary)}
     for c in others:
@@ -790,9 +666,6 @@ def _place_key(c: Candidate) -> tuple:
 
 
 def _promote(landmark: PlannedLandmark) -> str | None:
-    """Create (or reuse) the level-4 point for a planned landmark, or None when
-    clear-api gives none or is down. No source point is sent: the rules of
-    place_signal decided already."""
     try:
         promo = location.find_or_create_landmark_l4(
             name=landmark.name, lat=landmark.lat, lng=landmark.lng, kind=landmark.kind,
@@ -807,11 +680,6 @@ def _promote(landmark: PlannedLandmark) -> str | None:
 
 
 def _materialise(placement: Placement, *, fallback: tuple[str | None, PlacedBy]) -> Placement:
-    """Create the points a planned Placement keeps: the primary location, then
-    each other site. When the primary point cannot be created, the signal
-    takes ``fallback`` (the source's location, or the area for a text-only
-    signal), never a planned placeholder; a site that cannot be created is
-    dropped."""
     if placement.planned_landmark is not None:
         created = _promote(placement.planned_landmark)
         if created:
@@ -836,12 +704,6 @@ _ARTICLES = frozenset({"al", "el", "ad", "ed", "an", "as", "at", "ar", "az", "as
 
 
 def text_spelling(name: str, text: str) -> tuple[bool, str | None]:
-    """Whether the text gives the name (D-0282: a named place counts only when
-    the text names it), and the post's own Arabic spelling of it. Latin: each
-    word of the name is in the text, up to spelling ("Dumayyah" / "Dumaya")
-    and a leading article. Arabic text: the post's Arabic spelling of the name
-    exists (``arabic_spelling``), and is kept for the lookups: an Arabic place
-    alias or GeoNames' Arabic name matches it exactly."""
     if not name or not text:
         return False, None
     arabic = location.arabic_spelling(text, name)
@@ -854,14 +716,10 @@ def text_spelling(name: str, text: str) -> tuple[bool, str | None]:
 
 
 def name_in_text(name: str, text: str) -> bool:
-    """Whether the text gives the name (see ``text_spelling``)."""
     return text_spelling(name, text)[0]
 
 
 def _names_the_text_gives(names: list[str], text: str) -> list[tuple[str, str | None]]:
-    """The names the text gives, each with the post's Arabic spelling. A name
-    the text gives only as a landmark ("southwest of El Obeid") is left out:
-    nothing happened there (#1711)."""
     kept = []
     for name in names:
         given, arabic = text_spelling(name, text)
@@ -886,10 +744,6 @@ _LANDMARK_BEFORE = re.compile(
 
 
 def only_a_landmark(name: str, arabic: str | None, text: str) -> bool:
-    """Whether every place the text writes the name, it writes it as a
-    landmark ("40 km from Nyala", "غرب مدينة الأبيض"). Mentions are found
-    with the spelling rules of ``text_spelling`` ("Nyalla" is "Nyala"). False
-    when the text also names it as a site, or no mention is found."""
     starts = _mentions(name, text)
     if arabic:
         starts += [m.start() for m in re.finditer(re.escape(arabic), text)]
@@ -899,14 +753,10 @@ def only_a_landmark(name: str, arabic: str | None, text: str) -> bool:
 
 
 def _mentions(name: str, text: str) -> list[int]:
-    """Where the text writes a Latin name: the start of each run of words
-    that matches the name word for word up to spelling, with an optional
-    leading article."""
     return [start for start, _ in _mention_spans(name, text)]
 
 
 def _mention_spans(name: str, text: str) -> list[tuple[int, int]]:
-    """``_mentions`` with the end of each mention too."""
     keys = [geoparser.latin_name_key(w) for w in _LATIN_WORD.findall(name.casefold()) if w not in _ARTICLES]
     if not keys:
         return []
@@ -923,7 +773,6 @@ _FACILITY_WORDS = frozenset({
 
 
 def _is_bare_facility(name: str) -> bool:
-    """Whether a name is only facility words ("airport", "the main market")."""
     words = _LATIN_WORD.findall(name.casefold())
     return bool(words) and all(w in _FACILITY_WORDS for w in words)
 
@@ -931,12 +780,6 @@ def _is_bare_facility(name: str) -> bool:
 def _qualify_facilities(
     spelled: list[tuple[str, str | None]], *, town: str | None = None, text: str = "",
 ) -> list[tuple[str, str | None]]:
-    """Give a bare facility word the town the same post ties it to: "airport"
-    in a post about Nyala becomes "Nyala Airport". The town is the one the
-    text links to the word ("the airport in Beliel", "Beliel airport"), else
-    the only town the post names (``town``, the primary of a text-only
-    signal, counts as one). With several towns and no link, the word stays
-    as it is (a miss), never the wrong town's facility."""
     towns = [n for n, _ in spelled if not any(w in _FACILITY_WORDS for w in _LATIN_WORD.findall(n.casefold()))]
     if town and town not in towns:
         towns.insert(0, town)
@@ -952,8 +795,6 @@ def _qualify_facilities(
 
 
 def _linked_town(facility: str, towns: list[str], text: str) -> str | None:
-    """The town the text writes right next to a facility word: "<town>
-    airport", "airport in/of/at <town>"."""
     low = text.casefold()
     for name in towns:
         town = re.escape(name.casefold())
@@ -967,7 +808,6 @@ def _whole_text(title: str | None, description: str | None) -> str:
 
 
 def _km(a: tuple[float, float], b: tuple[float, float]) -> float:
-    """Great-circle distance between two (lat, lng) points."""
     (lat1, lng1), (lat2, lng2) = a, b
     p = math.pi / 180
     h = (math.sin((lat2 - lat1) * p / 2) ** 2

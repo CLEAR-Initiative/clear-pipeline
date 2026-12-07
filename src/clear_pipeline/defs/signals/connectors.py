@@ -1,50 +1,3 @@
-"""Source connectors — one per data source, the ONLY per-source code.
-
-**Add a data source = add a connector here** and register it in ``CONNECTORS``.
-The factory (``factory.py``) turns each connector into its Dagster defs; nothing
-else is source-specific.
-
-The pipeline is **stage-based**, not source-vertical: per-source **ingest** feeds
-one shared set of drain stages (classify → group → alert → translate, see
-``stages.py``) that process signals from every source. A connector declares two
-capability flags:
-
-  ┌────────────┬─────────┬─────────┬───────────────────────────────────────────┐
-  │ source     │ polled  │ drained │ role                                        │
-  ├────────────┼─────────┼─────────┼───────────────────────────────────────────┤
-  │ dataminr   │  True   │  True   │ ingest asset + poll sensor; feeds stages    │
-  │ acled      │  True   │  True   │ ingest asset + poll sensor; feeds stages    │
-  │ gdacs      │  True   │  True   │ ingest asset + poll sensor; feeds stages    │
-  │ darfur24   │  True   │  True   │ ingest asset + poll sensor; feeds stages    │
-  │ idmc       │  False  │  True   │ downloaded by gx; drain reads its S3 file   │
-  │ sudan_wit.†│  False  │  True   │ downloaded by gx; drain reads its S3 file   │
-  │ inso       │  False  │  True   │ downloaded by gx; drain reads its S3 file   │
-  │ iom_dtm_f.‡│  False  │  True   │ downloaded by gx; drain reads its S3 file   │
-  │ trusted *  │  False  │  True   │ no ingest — analyst-created; feeds stages   │
-  │ sudan-war-x│  False  │  True   │ no ingest — pushed to API; feeds stages     │
-  └────────────┴─────────┴─────────┴───────────────────────────────────────────┘
-  * one ``ManualConnector`` per analyst-created source — ``field_officer`` /
-    ``partner`` / ``government`` (``MANUAL_TRUSTED_SOURCE_NAMES``), the only
-    sources clear-api's ``createManualSignal`` accepts. A fourth, ``manual``
-    (``MANUAL_SOURCE_NAME``), was registered here until clear #1567 and was
-    dead: no row, no signal, and rejected by that mutation.
-  † ``sudan_witness`` (``SudanWitnessConnector``).
-  ‡ ``iom_dtm_flash_alerts`` (``IOMDTMFlashAlertsConnector``).
-
-- **polled** — polled by this pipeline: an ingest asset + poll sensor write lake
-  blobs and ``createSignal(status=NEW, rawS3Key=…)``. ``False`` = created in
-  clear-api elsewhere: analysts (the trusted names above), an external poller (``sudan-war-x``,
-  ``POST /api/x/ingest``) or gx (``idmc``, ``sudan_witness``,
-  ``iom_dtm_flash_alerts``, ``inso``). The drain projects from the blob
-  (``parse`` → ``project``) when the row has a ``rawS3Key``, else ``record=None``.
-- **drained** — its NEW signals are processed by the classify/group stage
-  (see ``DRAINED_SOURCES``). Every source is drained.
-
-Connectors reuse the consolidated ``clear_pipeline.providers`` modules
-(dataminr, acled, gdacs, darfur24, signal, …) so every source shares one
-implementation.
-"""
-
 from __future__ import annotations
 
 import json
@@ -83,16 +36,6 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class SignalView:
-    """Canonical, source-agnostic projection of one signal.
-
-    The generic drain (classify → group → escalate) reads ONLY this view plus
-    the clear-api ``created`` signal row — never a source-specific model. Each
-    connector's ``project(record, created)`` is the single place that knows how
-    to pull these fields out of its own payload (Dataminr ``headline`` /
-    ``estimatedEventLocation``, ACLED ``location`` / ``lat``, or — for manual —
-    the clear-api row itself, with ``record=None``).
-    """
-
     external_id: str
     title: str
     timestamp: str
@@ -108,16 +51,6 @@ class SignalView:
 
 @dataclass(frozen=True)
 class PollResult:
-    """What one poll read, for a source that polls several upstreams per window.
-
-    Carried back WITH the records rather than stored anywhere, because
-    ``gdacs_ingest`` runs may overlap: the poll sensor deliberately lets a new run
-    start alongside a STARTED one (see ``poll_sensor._WAITING_STATUSES``). Shared
-    completion state would let an older run's result answer a newer run's
-    question, and the newer run would advance its watermark past a window nobody
-    read — the bug this whole mechanism exists to prevent (clear #1683).
-    """
-
     records: list[Any]
     complete: bool = True
     detail: str = ""
@@ -125,111 +58,63 @@ class PollResult:
 
 
 def as_poll_result(raw: "list[Any] | PollResult") -> PollResult:
-    """Normalise a connector's ``poll`` return. A plain list read its whole
-    window: a single-request poll either returns records or raises."""
     return raw if isinstance(raw, PollResult) else PollResult(records=raw)
 
 
 @runtime_checkable
 class SignalSource(Protocol):
-    """Base contract every connector satisfies (drain side)."""
-
     source: str
     polled: bool
     drained: bool
     poll_interval_minutes: int
 
     def project(self, record: Any, created: dict) -> SignalView:
-        """Project a record (+ its clear-api row) into the canonical
-        :class:`SignalView` the generic drain consumes. ``record`` is the parsed
-        lake blob for a polled source, or ``None`` for a non-polled source (project
-        from ``created`` alone). The ONLY per-source field-extraction code."""
         ...
 
 
 @runtime_checkable
 class LocatingSource(SignalSource, Protocol):
-    """A connector whose signals can arrive with no location (a push feed whose
-    sender sends none). The drain calls ``locate`` before grouping a signal that
-    has no origin/general/destination location, so it pins to a district and
-    groups instead of landing as a lone, location-less event."""
-
     def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
-        """Resolve the signal to a :class:`Placement` (location, how it was
-        placed, geocode misses). ``plan=True`` resolves without writing — a
-        point it would create comes back as ``Placement.planned_landmark``."""
         ...
 
 
 @runtime_checkable
 class PollSource(SignalSource, Protocol):
-    """A connector that polls an external API and lands raw blobs in the lake."""
-
     def poll(self, since: datetime | None) -> "list[Any] | PollResult":
-        """Fetch source records published since ``since`` (None = initial lookback).
-
-        A plain list means the whole window was read. A source that fans one poll
-        out into several upstream requests (GDACS: one per country) returns a
-        :class:`PollResult` instead, so a half-successful poll can say so."""
         ...
 
     def external_id(self, record: Any) -> str:
-        """Stable upstream id — the raw-blob filename + dedup key."""
         ...
 
     def published_at(self, record: Any) -> str:
-        """ISO-8601 publication timestamp — drives the lake's date partition."""
         ...
 
     def raw_bytes(self, record: Any) -> bytes:
-        """The record serialised for the bronze lake blob."""
         ...
 
     def api_source_id(self) -> str:
-        """Resolve this source's clear-api ``DataSource`` id (cached upstream)."""
         ...
 
     def to_signal_input(self, record: Any, api_source_id: str) -> dict:
-        """Normalise the record into a clear-api ``createSignal`` input dict.
-        ``rawS3Key`` is added by the ingest asset after the blob lands."""
         ...
 
     def last_synced(self) -> datetime | None:
-        """Read the poll watermark (None = resume / initial lookback)."""
         ...
 
     def set_watermark(self, ts: datetime) -> None:
-        """Advance the poll watermark. Called by the ingest asset AFTER a clean
-        batch (all records persisted) — never inside ``poll`` — so a partial
-        failure can't strand un-created records behind an advanced watermark."""
         ...
 
     def post_create(self, record: Any) -> None:
-        """Per-record hook after ``createSignal`` succeeds — marks the record seen
-        in the source's dedup set so a failed persistence leaves it re-pollable.
-        A source with no seen-set returns None. Marking a record seen anywhere
-        EARLIER than here voids the watermark's retry guarantee: the re-poll
-        skips the record and the next clean poll advances past it (clear #1821)."""
         ...
 
     def to_content_update_input(self, input_data: dict, created: dict) -> dict | None:
-        """Adapt an already-built ``to_signal_input`` payload into an
-        ``updateSignalContent`` input dict for a per-record content revision, or
-        ``None`` if this source never revises records in place. Takes
-        ``input_data`` as-is (not rebuilt from ``record``) so create and update
-        always agree and no enrichment (geoparser/L4 promotion) runs twice.
-        ``created`` is ``createSignal``'s result, providing the target id.
-        No-op for every source except IDMC."""
         ...
 
     def parse(self, raw: bytes) -> Any:
-        """Inverse of ``raw_bytes``: rebuild the record from a lake blob."""
         ...
 
 
 def _first_location_name(created: dict) -> str | None:
-    """Best resolved location name off a clear-api signal row (origin > general
-    > destination) — the same priority the grouping layer uses."""
     for key in ("originLocation", "generalLocation", "destinationLocation"):
         loc = created.get(key)
         if loc and loc.get("name"):
@@ -298,8 +183,6 @@ class DataminrConnector:
 
 
 def _dataminr_raw_context(signal: dataminr.DataminrSignal) -> str:
-    """Extra free-text context for the v1 (Claude) classifier. Verbatim from the
-    the classifier"""
     parts: list[str] = []
     if signal.publicPost and signal.publicPost.text:
         parts.append(f"Post text: {signal.publicPost.text}")
@@ -447,12 +330,6 @@ class Darfur24Connector:
         return darfur24.build_darfur24_signal_input(record, api_source_id, None)
 
     def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
-        """Every article on this feed is about Sudan, but carries no
-        coordinates: resolve the most specific state or district Claude can
-        match in the text, geocode the place it names to a point inside that
-        area, else Sudan itself. Until 31 Oct 2026 every darfur24 signal was
-        pinned to the country at creation, so none could join an event
-        (grouping keys on district)."""
         return locate_from_text(
             view.title,
             view.full_text or view.description,
@@ -489,10 +366,6 @@ class Darfur24Connector:
 
 
 class IDMCConnector:
-    """Downloaded only by ``gx_pipeline``, which writes the lake blob and creates
-    the signal. No ingest asset here: the drain projects the blob gx wrote, so
-    ``parse``/``project`` must match the record format gx writes."""
-
     source = settings.idmc_source_name
     polled = False
     drained = True
@@ -517,12 +390,6 @@ class IDMCConnector:
 
 
 class SudanWitnessConnector:
-    """Downloaded only by ``gx_pipeline`` (``SudanWitnessGXSource``), like IDMC.
-
-    Drained like any source: the district + type heuristic runs as-is, though
-    rows arrive weeks after their event date (cross-matching with current events
-    accepted). ``project`` reads the gx blob."""
-
     source = settings.sudan_witness_source_name
     polled = False
     drained = True
@@ -548,12 +415,6 @@ class SudanWitnessConnector:
 
 
 class InsoConnector:
-    """Downloaded only by ``gx_pipeline`` (``InsoGXSource``). One email holds
-    several incidents, each its own signal, all pointing at the same raw
-    ``.eml``: ``project`` takes the incident's fields from the clear-api row
-    gx created, and only the report from the blob. gx sends only the country,
-    so the drain locates each incident from its title and description."""
-
     _countries: list[dict] | None = None
 
     source = settings.inso_source_name
@@ -577,10 +438,6 @@ class InsoConnector:
         )
 
     def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
-        """Most specific state/district in the report's country, geocoded to a
-        point when the country has an ISO2, else the country itself. Reads the
-        incident's own title and description (written by extraction), not the
-        report: one email spans several places."""
         if not view.location_name:
             return Placement(None, PlacedBy.NONE)
         if self._countries is None:
@@ -598,9 +455,6 @@ class InsoConnector:
 
 
 class IOMDTMFlashAlertsConnector:
-    """Downloaded only by gx (``IOMDTMFlashAlertsGXSource``), which sends only the country,
-    so the drain locates the bulletin from its title and summary."""
-
     source = settings.iom_dtm_flash_alerts_source_name
     polled = False
     drained = True
@@ -625,8 +479,6 @@ class IOMDTMFlashAlertsConnector:
         )
 
     def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
-        """Most specific state/district in the bulletin's country, geocoded to a point if it has an ISO2,
-        else the country itself. Pinned to the displacement's origin: the summary also lists where people went."""
         if not view.location_name:
             return Placement(None, PlacedBy.NONE)
         return locate_from_text(
@@ -639,15 +491,6 @@ class IOMDTMFlashAlertsConnector:
 
 
 class ManualConnector:
-    """No external API: analysts create signals directly in clear-api
-    (``createManualSignal``). There is no ingest asset and no lake blob — the
-    drain reads NEW manual signals and ``project`` builds the view from the
-    signal row itself.
-
-    One instance per analyst-created source name (see ``_manual_source_names``):
-    clear-api files them under ``field_officer`` / ``partner`` / ``government``,
-    and each needs its own registry entry so the drain dispatches it here."""
-
     polled = False
     drained = True
     poll_interval_minutes = settings.manual_poll_interval_minutes
@@ -666,28 +509,12 @@ class ManualConnector:
 
 
 class SudanWarXConnector:
-    """No external API on our side: an external poller POSTs X posts to
-    clear-api's ``POST /api/x/ingest``, which writes ``source=sudan-war-x``
-    signals directly (``externalId`` ``x:{post id}``, ``title`` = truncated post
-    text, ``description`` = full post text, ``publishedAt``; ``url``, author and
-    metrics stay on the row / in ``rawData``). Exactly like ``manual``: no ingest asset,
-    no lake blob — the drain reads NEW rows and ``project`` builds the view from
-    the signal row itself.
-
-    One connector per push feed (clear-api ADR 0005 keys DataSource rows per
-    feed, not per platform); a second X watchlist needs its own registry entry.
-    """
-
     source = settings.sudan_war_x_source_name
     polled = False
     drained = True
     poll_interval_minutes = settings.manual_poll_interval_minutes
 
     def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
-        """Every post on this feed is about Sudan, but the poller sends no
-        location: resolve the most specific Sudanese state/district Claude can
-        match in the (mostly Arabic) text, geocode the place it names down to
-        a point inside that area, else Sudan itself."""
         return locate_from_text(
             view.title,
             view.description,
@@ -707,11 +534,6 @@ class SudanWarXConnector:
 
 
 def _manual_source_names() -> list[str]:
-    """clear-api's trusted sources (``MANUAL_TRUSTED_SOURCE_NAMES``), in order,
-    trimmed, without blanks or duplicates — the setting is hand-edited per
-    environment, so a stray comma or a repeated name must not register a
-    connector for ``""`` or claim a source twice (``_index_by_source`` raises on
-    a duplicate)."""
     names = settings.manual_trusted_source_names.split(",")
     return list(dict.fromkeys(n.strip() for n in names if n.strip()))
 
@@ -731,10 +553,6 @@ CONNECTORS: list[SignalSource] = [
 
 
 def _index_by_source(connectors: list[SignalSource]) -> dict[str, SignalSource]:
-    """Map source name → connector, refusing a name two connectors claim. A
-    manual name configured to match a polled source (e.g. ``dataminr``) would
-    otherwise silently replace that source's connector and skip its blob
-    projection."""
     by_source: dict[str, SignalSource] = {}
     for c in connectors:
         if c.source in by_source:

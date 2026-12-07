@@ -1,27 +1,3 @@
-"""Shared, source-agnostic drain stages — the horizontal pipeline.
-
-Per-source ingest (factory.py) all feeds ONE set of stage assets that process
-signals from every source through a chain of durable clear-api queues:
-
-    [signals NEW] ─► classify_group ─► [events pending alert] ─► alert
-                          │
-                          ├─► enqueue_translation(event) ──┐
-                          └─► enqueue_translation(location)─┴─► [translationQueue] ─► translate
-
-Each stage is one Dagster asset that drains its queue and is eager on the
-previous stage; classify_group is eager on every ``raw_<source>`` ingest (and a
-sensor also ticks it so analyst-created ``manual`` signals — which materialise no
-ingest asset — get processed). Per-signal projection is dispatched by source via
-``CONNECTORS_BY_SOURCE``, so one stage handles every source uniformly.
-
-There is a single grouping algorithm (local classifier → district+type grouping →
-LLM rewrite). Alerts are decided at the EVENT level: the alert stage escalates
-events surfaced by ``eventsPendingAlert`` (severity-gated), with no LLM assess gate.
-
-No ``from __future__ import annotations`` — Dagster inspects the ``context``
-annotation on assets.
-"""
-
 import contextvars
 import logging
 
@@ -111,14 +87,6 @@ _INGEST_DEPS = [f"raw_{c.source}" for c in CONNECTORS if c.polled]
 
 
 def project_signal(created: dict):
-    """Rehydrate + project a NEW signal via its source connector.
-    Reads the lake blob whenever the row has a ``rawS3Key``; otherwise a
-    non-polled source projects from the row (``record=None``).
-    Returns ``(connector, SignalView)`` on success, or a *permanent-skip reason*
-    string that the caller marks out of the queue (never leaves it NEW forever):
-      - ``"unknown_source"`` — source not in the drained registry
-      - ``"no_blob"``        — polled signal with no rawS3Key (legacy Celery row)
-    """
     source_name = (created.get("source") or {}).get("name")
     connector = CONNECTORS_BY_SOURCE.get(source_name or "")
     if connector is None or source_name not in DRAINED_SOURCES:
@@ -136,8 +104,6 @@ def project_signal(created: dict):
 
 
 def _event_location_id(created: dict) -> str | None:
-    """The signal's resolved location id (origin > general > destination) — the
-    location the event is pinned to, for location translation enqueue."""
     for key in ("originLocation", "generalLocation", "destinationLocation"):
         loc = created.get(key)
         if loc and loc.get("id"):
@@ -146,10 +112,6 @@ def _event_location_id(created: dict) -> str | None:
 
 
 def _needs_locating(created: dict) -> bool:
-    """True iff the drain would call the LLM to place this signal and must hold
-    it while the LLM is down (``_locate_if_unplaced``). A signal of the one
-    flow with source coordinates drains at them, and a country-only alert at
-    its country, instead (D-0263)."""
     connector = CONNECTORS_BY_SOURCE.get((created.get("source") or {}).get("name") or "")
     return isinstance(connector, LocatingSource) and not _event_location_id(created)
 
@@ -160,20 +122,12 @@ _SOURCES_NEVER_LOCATING: tuple[str, ...] = tuple(sorted(
 
 
 def _pending(source: str | None) -> list[dict]:
-    """NEW signals, oldest-first: from every source, or from ``source`` only."""
     if source is None:
         return pending_signals(first=_BATCH_SIZE)
     return pending_signals(first=_BATCH_SIZE, source=source)
 
 
 def _record_geocode_misses(signal_id: str, misses: list[GeocodeMiss]) -> bool:
-    """Send each place name the locator could not geocode to clear-api's
-    unresolved place-name queue, where a person can resolve it. Best-effort: a
-    clear-api error or timeout is logged and never fails the signal's drain.
-    clear-api counts a signal once per row, so a re-drained signal is safe.
-
-    Returns True when a name was resolved already: clear-api applies its
-    alias as it records the miss, so the signal may have moved."""
     resolved = False
     for miss in misses:
         try:
@@ -195,11 +149,6 @@ def _record_geocode_misses(signal_id: str, misses: list[GeocodeMiss]) -> bool:
 
 
 def _place_in_flow(view: SignalView, created: dict) -> dict:
-    """The one geocoding flow (V6) for a signal with source coordinates in a
-    country of ``placement_flow_country_codes``: ``place_signal`` selects the
-    location, and the drain writes it before grouping. Returns the row with
-    ``generalLocation`` as clear-api saved it. Every other signal passes
-    through untouched (the setting empty: the drain as before)."""
     placement = place_drained_signal(created, view.title, view.full_text or view.description,
                                      source_name=view.location_name)
     if placement is None:
@@ -235,14 +184,6 @@ def _place_in_flow(view: SignalView, created: dict) -> dict:
 
 
 def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
-    """For a connector that can locate its own signals (``LocatingSource`` —
-    push feeds that arrive with no location), resolve and persist a location
-    before grouping, and return the row with ``generalLocation`` filled in so
-    ``group_signal`` keys the event on the right district. Rows that already
-    have a location, and every other source, pass through untouched.
-
-    A clear-api failure while persisting propagates: the drain's per-signal
-    retry leaves the signal NEW rather than grouping it location-less."""
     if _event_location_id(created) or not isinstance(connector, LocatingSource):
         return created
     placement = connector.locate(view)
@@ -277,9 +218,6 @@ def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
 
 
 def _enqueue_translations(entity_type: str, entity_id: str) -> None:
-    """Enqueue an entity for (re)translation at every configured target locale.
-    Idempotent per (entity, locale); the translate stage's staleness check skips
-    unchanged fields, so enqueuing on every group is safe. Never fails the drain."""
     for locale in configured_target_locales():
         try:
             enqueue_translation(entity_type, entity_id, locale)
@@ -304,13 +242,6 @@ def _drain_time_severity_sources() -> frozenset[str]:
 
 
 def _apply_llm_severity_at_drain(view: SignalView, created: dict) -> dict:
-    """For drain-only sources, set the signal severity via the unified LLM
-    extractor (same one the ingest builders use). Returns ``created`` updated
-    in-memory (and persisted via updateSignalSeverity) so grouping sees it.
-
-    Only severity is persisted here — the full structured field set comes from
-    the ingest builders for pipeline sources; drain-only sources getting the
-    full set is a follow-up (needs a dedicated update mutation)."""
     source_name = (created.get("source") or {}).get("name") or ""
     if source_name == settings.gdacs_source_name:
         return created
@@ -357,14 +288,6 @@ _batch_relevances: contextvars.ContextVar[dict[str, float] | None] = contextvars
 
 
 def _group(view: SignalView, created: dict) -> dict | None:
-    """Classify + group one signal into an event (create or add-to-existing).
-    Returns the event dict, or None when below the relevance threshold.
-
-    Classification goes through `classify_signal` (Jev only — raises JevError on a
-    Jev/OpenRouter failure, which the caller turns into a requeue); the event
-    reuses this result downstream (see providers/event.py). The relevance is
-    recorded for the drain's batch before the threshold, so a signal below it
-    keeps its score too (#1612); the drain stores it with the signal's mark."""
     created = _apply_llm_severity_at_drain(view, created)
     classification = classify_signal(view.title, view.description, created.get("severity"))
     relevances = _batch_relevances.get()
@@ -425,16 +348,6 @@ _DRAIN_LOCK_TTL_SECONDS = 3600
 
 
 def _drain_signals(context) -> dg.MaterializeResult:
-    """Drain NEW signals from ALL sources under a single-flight lock.
-
-    classify_group is triggered by BOTH eager automation (4 ingest assets) and the
-    interval sensor, so runs would otherwise overlap whenever a drain takes longer
-    than the sensor interval. Overlapping drains, combined with batch-level status
-    marking, let a second run re-group a signal off a stale ``pending_signals``
-    snapshot (double-counted casualties). A global drain lock makes runs serial;
-    a skipped run is harmless — the holder drains the whole queue, and the next
-    trigger re-runs. The per-signal lock + group_signal's "already linked"
-    short-circuit remain the backstop for the rare TTL-expiry case."""
     with redis_lock("classify_group:drain", ttl_seconds=_DRAIN_LOCK_TTL_SECONDS, wait_seconds=0) as acquired:
         if not acquired:
             context.log.info("[classify_group] another drain holds the lock — skipping this run")
@@ -451,11 +364,6 @@ _SYNC_CHUNK_SIZE = 100
 
 
 def _sync_event_cards(context, touched_events: set[str]) -> None:
-    """Best-effort refresh of the incident-tier KB cards for every event this
-    drain created or revised (ADR-0006). One embed per changed event, chunked so
-    a large backfill makes partial progress. Never fails the drain — grouping
-    already succeeded; a KB-card blip just means the incident tier is briefly
-    stale, corrected on the next touch."""
     if not touched_events:
         return
     ids = list(touched_events)
@@ -478,10 +386,6 @@ def _sync_event_cards(context, touched_events: set[str]) -> None:
 
 
 def _item(created: dict, relevance: float | None = None) -> dict:
-    """Compare-and-set mark key: the row is marked only if its revision is still
-    the one fetched (0 for every source that is never revised). ``relevance``
-    rides along when this run classified the signal (#1612); without it
-    clear-api keeps the stored value (null when never classified)."""
     item = {"id": created["id"], "revision": created.get("revision") or 0}
     if relevance is not None:
         item["relevance"] = relevance
@@ -489,8 +393,6 @@ def _item(created: dict, relevance: float | None = None) -> dict:
 
 
 def _mark(items: list[dict], status: str) -> int:
-    """Mark rows; returns how many were skipped because they changed meanwhile
-    (picked up by the next run)."""
     if not items:
         return 0
     return len(items) - mark_signals_processed(items, status)
@@ -605,8 +507,6 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
 
 
 def _member_text(member: dict) -> tuple[str | None, str | None]:
-    """The (title, description) first grouping classified for an event member:
-    its projected lake blob when there is one, else the DB fields."""
     fallback = (member.get("title"), member.get("description"))
     if not member.get("rawS3Key"):
         return fallback
@@ -623,10 +523,6 @@ def _member_text(member: dict) -> tuple[str | None, str | None]:
 
 
 def _drain_recomputes(context, touched_events: set[str], llm_budget: int) -> dict:
-    """Second lane: signals changed after grouping. Each affected event is
-    recomputed once per batch; a row is marked only when all its events succeed,
-    and attempted at most once per run. Runs after, and bounded apart from, the
-    NEW lane so stuck recomputes never block first grouping."""
     counts = {"recompute_rows": 0, "recomputed_events": 0, "recompute_failed": 0,
               "recompute_deferred": 0, "recompute_stale": 0, "recompute_head_blocked": 0,
               "conflicts": 0}
@@ -750,13 +646,6 @@ def alert(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
 
 
 def _is_missing_flush_mutation(exc: Exception) -> bool:
-    """True only for the one error that means "clear-api predates the queue".
-
-    ``_execute`` raises ``ClearApiError`` for a schema mismatch *and* for
-    ordinary client errors (401/403/429), so the message has to be read. It
-    names the field it could not query, which is what distinguishes
-    "flushAlertEmails does not exist" from "clear-api refused this request".
-    """
     text = str(exc)
     return "schema mismatch" in text and "flushAlertEmails" in text
 
@@ -767,19 +656,6 @@ def _is_missing_flush_mutation(exc: Exception) -> bool:
     description="Send the alert emails clear-api queued, batched per recipient (digest above the threshold).",
 )
 def alert_email_flush(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
-    """Drive clear-api's alert-email flush.
-
-    NOT eager on ``alert``. The whole point of the flush is to wait: it needs to
-    see a recipient's load for the window before deciding whether their alerts
-    go out one-by-one or as a single digest. Firing it the instant ``alert``
-    materialises would hand every alert its own email again — exactly the
-    behaviour clear #1731 removed, where one 3.7-second materialisation put 48
-    messages in each matching subscriber's inbox.
-
-    So it runs on an interval (``alert_email_flush_sensor``) and makes no
-    decisions of its own: the threshold, the window and the caps all live in
-    clear-api, which is the side that can count what a recipient is owed.
-    """
     try:
         counts = flush_alert_emails()
     except ClearApiError as exc:
