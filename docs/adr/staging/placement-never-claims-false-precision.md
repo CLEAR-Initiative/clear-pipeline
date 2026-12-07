@@ -17,15 +17,22 @@ and does not pin a point. Five cases follow this rule.
   states).
 - **A district record is the district (D-0288).** A GeoNames class A record
   has the centre of a district as its point. A point planned from one becomes
-  that district, with no point.
+  the district that holds it, with no point, or the state when no district
+  holds it. The point stands when the check cannot run.
 - **A locality-marked name is the district (#1718).** A town that carries its
-  district's name, in the source's district but not at its coordinates, is no
-  finer than the source when the text marks the name as a locality
-  ("arrests in Beliel locality") or also names a place no lookup found. The
-  point stands when the check cannot run.
-- **A place counts only when the text names it (D-0282).** Each word of a
-  Latin name must be in the text, up to spelling and a leading article. For
-  Arabic text, the post's Arabic spelling must exist.
+  district's name is no finer than the source when the text marks the name as
+  a locality ("arrests in Beliel locality"). The two paths differ:
+  - With source coordinates, the town is also dropped when the text names a
+    place no lookup found. In both cases only a town in the source's district
+    and more than `DISTRICT_TOWN_NEAR_KM` (10 km) from the source point is
+    dropped. A town's point is its centre: 10 km covers a city (the Nyala test
+    signal's source is 6 km from Nyala's point), and the #1718 cases were 18
+    to 80 km away.
+  - Without source coordinates, the locality marking alone decides, with no
+    distance test. The point stands when the check cannot run.
+- **A place counts only when the text names it (D-0282).** Either each word
+  of the Latin name is in the text, up to spelling and a leading article, or
+  the post gives an Arabic spelling of the name.
 - **A landmark is no site (#1711).** A name the text gives only as a landmark
   ("southwest of El Obeid") is left out, since nothing happened there.
 
@@ -43,9 +50,10 @@ flow or a new area point shows up in many signals. Nothing in the code does
 that. Who owns it?
 
 Source: origin/dev `defs/signals/area_points.py:1-22`, `placement.py:85-86`,
-`:165-167`, `:359-363`, `:713-715`, `:803-806`, `:917-922`, `:940-942` and
-`spelling.py:1-17`. Applied at HEAD in
+`:165-167`, `:359-363`, `:713-715`, `:742-745`, `:803-806`, `:917-922`,
+`:940-942` and `spelling.py:1-17`. Applied at HEAD in
 `src/clear_pipeline/defs/signals/placement.py:76-80` and `:101`
-(area point), `:356-371` and `:543-566` (district record), `:595-632`
-(locality), `:706-731` (text names the place), `:746` (landmark),
+(area point), `:356-371` and `:543-565` (district record), `:266-274`,
+`:566` and `:595-632` (locality), `:706-731` (text names the place), `:746`
+(landmark),
 `:415-418` (spelling), and `spelling.py:62`, `area_points.py:40-52`.
