@@ -34,12 +34,6 @@ def _normalise_name(name: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", " ", s).strip()
 
 
-# clear-api stores admin0 pCodes as ISO2; HAPI/DTM scope by ISO3. Prefix
-# truncation (pcode[:2]) is NOT a safe ISO3→ISO2 conversion — IRQ→IR is Iran,
-# CHN→CH is Switzerland — so use an explicit map for the countries in scope and
-# treat anything else as unmatched rather than guessing onto another country.
-# Long-term this belongs in clear-api alongside PipelineCountry.iso3 so it can't
-# drift from the locations tree.
 _ISO3_TO_ISO2 = {"SDN": "SD", "AFG": "AF", "VEN": "VE"}
 
 
@@ -149,10 +143,6 @@ def _run_hapi_endpoint(
     per_country: dict[str, Any] = {}
     total_upserted = 0
     skipped_no_iso3 = 0
-    # Standard endpoints publish at admin 0/1/2 in one response; ingest each
-    # finest level to its own locations so the national figure (e.g. country PIN)
-    # isn't discarded. Custom-keyed endpoints (refugees/returnees on
-    # origin_location_code) are single-level.
     levels = [spec.key_level] if spec.pcode_field else [0, 1, 2]
     for country in countries:
         iso3 = country.get("iso3")
@@ -472,7 +462,6 @@ def acaps_seasonal_calendar(
 
 
 _USGS_TYPE = "usgs_earthquakes"
-# Prod default M5.5+ (spec). Override per-env with USGS_MIN_MAGNITUDE.
 _USGS_MIN_MAG = float(os.environ.get("USGS_MIN_MAGNITUDE") or usgs.DEFAULT_MIN_MAGNITUDE)
 _USGS_WINDOW_DAYS = _int_env("USGS_WINDOW_DAYS", usgs.DEFAULT_WINDOW_DAYS)
 
