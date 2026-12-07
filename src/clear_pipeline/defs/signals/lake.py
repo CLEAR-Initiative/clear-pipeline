@@ -4,7 +4,7 @@ import json
 
 from botocore.exceptions import ClientError
 
-from clear_pipeline.providers.s3 import s3_client  # re-exported for the assets
+from clear_pipeline.providers.s3 import s3_client
 
 __all__ = ["s3_client", "raw_key", "sidecar_key", "write_raw", "write_json", "read_json", "list_keys"]
 
@@ -17,8 +17,6 @@ def raw_key(
     escaped; with ``revision``, ``…/<external_id>/<revision>.<ext>``."""
     day = (published_at or "")[:10] or "unknown"
     safe = external_id.replace("/", "_")
-    # One immutable key per revision: a row's rawS3Key keeps naming the payload
-    # clear-api holds while a newer revision is on its way there.
     if revision:
         return f"{layer}/{source}/{day}/{safe}/{revision.replace('/', '_')}.{ext}"
     return f"{layer}/{source}/{day}/{safe}.{ext}"

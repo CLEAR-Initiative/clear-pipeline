@@ -30,18 +30,12 @@ from collections.abc import Callable
 
 import dagster as dg
 
-# A run in one of these states has been asked for and has not begun. One of
-# them is enough: another would only wait behind it. A STARTED run does NOT
-# block a new one — it may be busy for minutes (a large translation), and a
-# fresh run alongside it is what serves a request that arrives meanwhile.
 _WAITING_STATUSES = [
     dg.DagsterRunStatus.QUEUED,
     dg.DagsterRunStatus.NOT_STARTED,
     dg.DagsterRunStatus.STARTING,
 ]
 
-# How often the daemon evaluates the sensor. This bounds how promptly a due poll
-# fires and how quickly a cursor edit takes effect — it is NOT the poll interval.
 _TICK_SECONDS = 30
 
 
@@ -86,17 +80,11 @@ def build_poll_sensor(
         now = time.time()
         wait = interval_minutes * 60 - (now - last_run)
         if wait > 0:
-            # Not due yet — record nothing (keep last_run) and report why. Must
-            # be YIELDed, not returned: this fn is a generator, so a bare return
-            # value is swallowed as StopIteration instead of surfacing the skip.
             yield dg.SkipReason(
                 f"{int(wait)}s until next poll (interval={interval_minutes}m)"
             )
             return
 
-        # Due — but never queue a second run behind one that has not started.
-        # The cursor is left alone, so the next tick after that run starts
-        # launches at once.
         waiting = context.instance.get_run_records(
             filters=dg.RunsFilter(job_name=job.name, statuses=_WAITING_STATUSES),
             limit=1,
@@ -109,11 +97,9 @@ def build_poll_sensor(
             )
             return
 
-        # Due: advance last_run (preserving the configured interval) and launch.
         context.update_cursor(
             json.dumps({"interval_minutes": interval_minutes, "last_run": now})
         )
-        # run_key dedupes if two ticks land in the same second.
         yield dg.RunRequest(run_key=str(int(now)))
 
     return _poll_sensor

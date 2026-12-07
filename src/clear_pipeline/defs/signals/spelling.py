@@ -29,7 +29,6 @@ _ARABIC = {
 }
 _ARABIC_ARTICLE = re.compile(r"^(?:ال|أل)")
 
-#: Latin spellings, longest first; h is dropped (its Arabic letters are too).
 _LATIN = (
     ("sh", "S"), ("kh", "K"), ("gh", "K"), ("th", "T"), ("dh", "D"), ("ch", "S"), ("ph", "F"),
     ("b", "B"), ("p", "B"), ("t", "T"), ("j", "K"), ("g", "K"), ("d", "D"), ("r", "R"), ("z", "Z"),
@@ -88,7 +87,5 @@ def spellings_agree(latin: str, arabic: str) -> bool:
         return True
     if min(len(a), len(lat)) >= 4 and _distance(a, lat) <= 1:
         return True
-    # "Dumayyah camp" / معسكر الضمية: a name with a translated word agrees
-    # when one of its own words does.
     words = [latin_skeleton(w) for w in latin.split()]
     return len(words) > 1 and any(len(w) >= 2 and w in a for w in words)

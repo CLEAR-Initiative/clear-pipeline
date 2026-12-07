@@ -23,7 +23,6 @@ country joins the flow, or when a new area point shows up in many signals.
 
 from __future__ import annotations
 
-#: (lat, lng) -> the area the point stands for. Signals 20 Oct-22 Nov 2026.
 AREA_POINTS: dict[tuple[float, float], str] = {
     (14.4275, 33.2588): "Al Jazirah state (22 signals)",
     (11.586, 34.1532): "Blue Nile state (20)",
@@ -38,16 +37,9 @@ AREA_POINTS: dict[tuple[float, float], str] = {
     (12.7505, 35.5305): "Blue Nile River (4)",
 }
 
-#: How close a source point must be to a listed point to count as it, in
-#: degrees (about 11 m). Dataminr repeats its points to four decimals.
 _TOLERANCE = 1e-4
 
 
-#: Country (ISO2) -> names that stand for a whole area: a state whose name
-#: is no town's, a region, or a river area. A state that shares its name with
-#: its capital (Khartoum, Kassala, Gedaref, Sennar) or a town (Abyei) is left
-#: out: Dataminr uses those names for the town. Spellings: Dataminr's
-#: ``estimatedEventLocation.name`` (20 Oct-29 Nov 2026) and CLEAR's states.
 AREA_NAMES: dict[str, frozenset[str]] = {
     "sd": frozenset({
         "Kordofan", "Darfur", "Bahr Al Arab",

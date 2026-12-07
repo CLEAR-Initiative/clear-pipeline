@@ -102,21 +102,13 @@ logger = logging.getLogger(__name__)
 _SIGNAL_LOCK_TTL_SECONDS = 360
 _MAX_BATCHES = 50
 _BATCH_SIZE = 200
-# Bound per-signal retries so a transient failure (S3 blip, clear-api 5xx) is
-# retried instead of dropped, but a persistently-bad signal still leaves the queue.
 _MAX_SIGNAL_ATTEMPTS = 5
-# Fresh re-reads of an event whose members moved during its recompute.
 _STALE_RETRIES = 2
-_ALERT_MIN_SEVERITY = 4  # events at/above this with no alert surface in eventsPendingAlert
+_ALERT_MIN_SEVERITY = 4
 
 _EAGER = dg.AutomationCondition.eager()
-# classify_group re-runs whenever ANY polled source ingests.
 _INGEST_DEPS = [f"raw_{c.source}" for c in CONNECTORS if c.polled]
 
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Stage 1 — classify + group (source-agnostic)
-# ══════════════════════════════════════════════════════════════════════════════
 
 def project_signal(created: dict):
     """Rehydrate + project a NEW signal via its source connector.
@@ -139,7 +131,7 @@ def project_signal(created: dict):
     elif connector.polled:
         return "no_blob"
     else:
-        record = None  # manual / push feed — project from the row
+        record = None
     return connector, connector.project(record, created)
 
 
@@ -162,7 +154,6 @@ def _needs_locating(created: dict) -> bool:
     return isinstance(connector, LocatingSource) and not _event_location_id(created)
 
 
-# Drained sources whose signals never need the locator, so they drain while it's down.
 _SOURCES_NEVER_LOCATING: tuple[str, ...] = tuple(sorted(
     name for name in DRAINED_SOURCES if not isinstance(CONNECTORS_BY_SOURCE.get(name), LocatingSource)
 ))
@@ -216,30 +207,21 @@ def _place_in_flow(view: SignalView, created: dict) -> dict:
     current = (created.get("generalLocation") or {}).get("id")
     general_location = created.get("generalLocation")
     if placement.location_id and placement.placed_by is not PlacedBy.SOURCE_KEPT and placement.location_id != current:
-        # The primary location first: grouping keys on it. A failure here
-        # propagates, and the signal stays NEW for the next drain.
         updated = update_signal_location(created["id"], placement.location_id)
         general_location = updated.get("generalLocation") or general_location
         logger.info("[classify_group] signal %s: placed → %s (%s)", created["id"],
                     (general_location or {}).get("name") or placement.location_id, placement.placed_by.value)
-    # Then the other sites: the set replaces what an earlier run stored.
-    # Best-effort: the primary location is what grouping needs.
     sites = [{"locationId": site.location_id, "name": site.name}
              for site in placement.other_sites if site.location_id]
     try:
         set_signal_other_sites(signal_id=created["id"], sites=sites)
     except Exception as exc:  # noqa: BLE001 — a side note; the drain carries on
         logger.warning("[classify_group] signal %s: could not store its other sites: %s", created["id"], exc)
-    # Then each name no lookup placed, for Inbox -> Places, from every source.
-    # Best-effort. clear-api applies an alias a person already made as it
-    # records the name, so the signal may have moved: read where it is.
     if _record_geocode_misses(created["id"], list(placement.misses)):
         try:
             general_location = get_signal_location(created["id"]) or general_location
         except Exception as exc:  # noqa: BLE001 — keep the saved location; grouping still works
             logger.warning("[classify_group] signal %s: could not re-read its location: %s", created["id"], exc)
-    # Last: the text names a place in another state, so the signal stayed at
-    # its source point and a person decides (D-0283). Best-effort.
     if placement.challenge is not None:
         try:
             file_signal_location_challenge_from_pipeline(
@@ -263,8 +245,6 @@ def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
     retry leaves the signal NEW rather than grouping it location-less."""
     if _event_location_id(created) or not isinstance(connector, LocatingSource):
         return created
-    # The locator carries its geocode misses on the Placement — no ambient
-    # collector to open (C-1636).
     placement = connector.locate(view)
     if not placement.location_id:
         _record_geocode_misses(created["id"], placement.misses)
@@ -272,7 +252,6 @@ def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
         return created
     updated = update_signal_location(created["id"], placement.location_id)
     if placement.other_sites:
-        # The one flow (place_signal) found other places in the text.
         try:
             set_signal_other_sites(signal_id=created["id"], sites=[
                 {"locationId": site.location_id, "name": site.name}
@@ -280,17 +259,9 @@ def _locate_if_unplaced(connector, view: SignalView, created: dict) -> dict:
         except Exception as exc:  # noqa: BLE001 — a side note; the drain carries on
             logger.warning("[classify_group] signal %s: could not store its other sites: %s", created["id"], exc)
     if updated.get("locationCorrectedAt"):
-        # A person decided this Signal's location (clear-api ADR-0024): clear-api
-        # kept it, and the drain groups on the kept location below.
         logger.info("[classify_group] signal %s: location kept (a person decided it)", created["id"])
-    # After the location is saved: when the name was resolved in the meantime,
-    # clear-api moves the signal from its saved location to the alias location
-    # as it records the miss. A failed save leaves the signal NEW, and the
-    # next drain locates it and records the miss again.
     general_location = updated.get("generalLocation")
     if _record_geocode_misses(created["id"], placement.misses):
-        # The signal may now be at the alias location: group on where it is,
-        # not on the location saved a moment ago.
         try:
             general_location = get_signal_location(created["id"]) or general_location
         except Exception as exc:  # noqa: BLE001 — keep the saved location; grouping still works
@@ -319,14 +290,9 @@ def _enqueue_translations(entity_type: str, entity_id: str) -> None:
             )
 
 
-# Retries for the drain-time severity write (see _apply_llm_severity_at_drain).
 _DRAIN_SEVERITY_WRITE_ATTEMPTS = 3
 
 
-# Sources with no ingest builder in this pipeline (manual / trusted / sudan-war-x)
-# are created directly in clear-api, so their severity is set here at drain time
-# using the SAME unified extractor the builders use. GDACS keeps its alert-level
-# map and is never overwritten.
 def _drain_time_severity_sources() -> frozenset[str]:
     names = [settings.sudan_war_x_source_name]
     names.extend(
@@ -360,10 +326,6 @@ def _apply_llm_severity_at_drain(view: SignalView, created: dict) -> dict:
     if extracted is None or extracted.severity is None:
         return created
 
-    # Persist the severity, retrying a few times: the event-severity aggregation
-    # re-fetches members from clear-api and reads their STORED scores, so an
-    # unsaved score would be lost there even though it stays in-memory for the
-    # relevance classifier below. Retry rides out a transient clear-api blip.
     last_err: Exception | None = None
     for _attempt in range(_DRAIN_SEVERITY_WRITE_ATTEMPTS):
         try:
@@ -372,8 +334,6 @@ def _apply_llm_severity_at_drain(view: SignalView, created: dict) -> dict:
             last_err = err
             continue
         if updated.get("severityCorrectedAt"):
-            # A person decided this severity (clear-api ADR-0024): clear-api kept
-            # it and the call succeeded. Group with the kept value; no retry.
             logger.info(
                 "[classify_group] signal %s: severity %s kept (a person decided it); model said %s",
                 created.get("id"), updated.get("severity"), extracted.severity,
@@ -391,9 +351,6 @@ def _apply_llm_severity_at_drain(view: SignalView, created: dict) -> dict:
     return {**created, "severity": extracted.severity}
 
 
-# Jev relevance of each signal the current drain batch classified (#1612):
-# `_group` records it before the threshold, the drain loop reads it into the
-# signal's mark item. None outside a drain (a direct `_group` call records nothing).
 _batch_relevances: contextvars.ContextVar[dict[str, float] | None] = contextvars.ContextVar(
     "classify_group_batch_relevances", default=None,
 )
@@ -422,8 +379,6 @@ def _group(view: SignalView, created: dict) -> dict | None:
     return group_signal(
         signal_id=created["id"],
         signal_title=view.title,
-        # The real prose description — NOT the title. `view.description` is what the
-        # relevance classifier above saw, so grouping stays consistent with it.
         signal_description=view.description,
         signal_timestamp=view.timestamp,
         classification=classification,
@@ -432,38 +387,26 @@ def _group(view: SignalView, created: dict) -> dict | None:
     )
 
 
-# Per-signal drain outcomes. A signal must NOT sit at NEW forever, or — since
-# pendingSignals is oldest-first with no offset — a batch of permanently-stuck
-# rows at the queue head stalls everything behind it (acute at cutover, when every
-# legacy Celery row lacks rawS3Key). So only genuinely-transient outcomes leave a
-# signal NEW; permanent ones are marked terminal and leave the queue.
-_PROCESSED = "processed"        # classified + grouped → mark PROCESSED
-_REQUEUE = "requeue"           # transient (lock contention) → leave NEW, retry next run
-_DROP_DONE = "drop_done"       # legacy no-blob row (already processed by Celery) → mark PROCESSED
-_DROP_FAILED = "drop_failed"   # unknown/undrained source → mark FAILED (anomaly)
+_PROCESSED = "processed"
+_REQUEUE = "requeue"
+_DROP_DONE = "drop_done"
+_DROP_FAILED = "drop_failed"
 
 
 def _process_one_signal(created: dict, touched_events: set[str]) -> str:
     projected = project_signal(created)
     if isinstance(projected, str):
-        # Permanent skip — mark it out of the queue so it can't poison the head.
         return _DROP_DONE if projected == "no_blob" else _DROP_FAILED
     connector, view = projected
     lock_key = f"signal:{connector.source}:{view.external_id}"
     with redis_lock(lock_key, ttl_seconds=_SIGNAL_LOCK_TTL_SECONDS, wait_seconds=0) as acquired:
         if not acquired:
-            return _REQUEUE  # a peer holds it (or is processing it) — leave NEW
+            return _REQUEUE
         created = _place_in_flow(view, created)
         created = _locate_if_unplaced(connector, view, created)
         try:
             event = _group(view, created)
         except JevError as exc:
-            # No local fallback anymore: a Jev/OpenRouter failure is an
-            # infrastructure outage, not a bad signal. Leave it NEW (requeue) so
-            # the next drain retries once Jev recovers — never drop or
-            # misclassify it, and don't charge it against the poison-pill attempts
-            # counter (which would mark a perfectly good signal FAILED during an
-            # outage).
             logger.warning(
                 "[classify_group] signal %s: Jev classify failed (%s) — leaving NEW for retry",
                 created["id"], exc,
@@ -471,9 +414,6 @@ def _process_one_signal(created: dict, touched_events: set[str]) -> str:
             return _REQUEUE
         if event:
             _enqueue_translations("event", event["id"])
-            # Record the event as touched so the incident-tier KB card is
-            # refreshed once per changed event at the end of the drain
-            # (ADR-0006), not once per grouped signal.
             touched_events.add(event["id"])
             loc_id = _event_location_id(created)
             if loc_id:
@@ -481,7 +421,7 @@ def _process_one_signal(created: dict, touched_events: set[str]) -> str:
         return _PROCESSED
 
 
-_DRAIN_LOCK_TTL_SECONDS = 3600  # generous; a normal drain finishes in seconds
+_DRAIN_LOCK_TTL_SECONDS = 3600
 
 
 def _drain_signals(context) -> dg.MaterializeResult:
@@ -499,9 +439,7 @@ def _drain_signals(context) -> dg.MaterializeResult:
         if not acquired:
             context.log.info("[classify_group] another drain holds the lock — skipping this run")
             return dg.MaterializeResult(metadata={"skipped_concurrent": True})
-        # clear-api logs where this run placed each signal (clear-api ADR-0020).
         with pipeline_run(RUN_KIND_LIVE, run_id=dagster_run_id(context)):
-            # Each batch of the locked drain sets its own dict; reset after.
             relevances_token = _batch_relevances.set(None)
             try:
                 return _drain_signals_locked(context)
@@ -509,10 +447,6 @@ def _drain_signals(context) -> dg.MaterializeResult:
                 _batch_relevances.reset(relevances_token)
 
 
-# Chunk the sync so a cutover/backfill (touched_events in the hundreds–thousands)
-# doesn't send one giant GraphQL call that blows the 60s _execute timeout and
-# loses EVERY card all-or-nothing (reviewer E5). ~100 events/embeds per call
-# stays well under the timeout and gives partial progress across chunks.
 _SYNC_CHUNK_SIZE = 100
 
 
@@ -564,16 +498,12 @@ def _mark(items: list[dict], status: str) -> int:
 
 def _drain_signals_locked(context) -> dg.MaterializeResult:
     processed = dropped = requeued = failed = conflicts = 0
-    deferred: set[str] = set()  # left NEW for want of a locator; seen again in each later batch
-    # No usable LLM or gazetteer: locating would fail the same way for every signal.
+    deferred: set[str] = set()
     locating_unavailable: LLMUnavailableError | LocationsUnavailableError | None = None
     touched_events: set[str] = set()
-    # Reset so the emitted fallback rate reflects THIS drain, not the worker's
-    # whole lifetime (a serial drain owns the single-flight lock, so no other
-    # drain is mutating these counters concurrently).
     reset_classifier_stats()
     reset_refused_writes()
-    queues: list[str | None] = [None]  # None: every source, oldest-first
+    queues: list[str | None] = [None]
     capped = False
     while queues and not capped:
         source = queues.pop(0)
@@ -583,26 +513,20 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
                 break
             done_ids: list[dict] = []
             failed_ids: list[dict] = []
-            # Jev relevance per signal classified in this batch (#1612).
             relevances: dict[str, float] = {}
             _batch_relevances.set(relevances)
             for created in batch:
                 if locating_unavailable and _needs_locating(created):
-                    deferred.add(created["id"])  # would fail the same way: leave NEW, no attempt charged
+                    deferred.add(created["id"])
                     continue
                 try:
                     outcome = _process_one_signal(created, touched_events)
                 except (LLMUnavailableError, LocationsUnavailableError) as exc:
-                    # Can't locate: leave this one NEW without charging an attempt, defer the
-                    # other signals that need locating, drain the rest, and fail the run at the end.
                     context.log.error("[classify_group] signal %s: can't locate (%s) — deferring", created["id"], exc)
                     locating_unavailable = exc
                     deferred.add(created["id"])
                     continue
                 except Exception:  # noqa: BLE001 — isolate one signal's failure
-                    # Transient (S3/clear-api blip) vs persistent: retry up to
-                    # _MAX_SIGNAL_ATTEMPTS (leave NEW), then mark FAILED so a genuinely
-                    # bad signal still leaves the queue instead of poisoning the head.
                     sid = created["id"]
                     attempts = _redis.incr(f"signal:attempts:{sid}")
                     _redis.expire(f"signal:attempts:{sid}", 86400)
@@ -623,17 +547,15 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
                     done_ids.append(_item(created, relevances.get(created["id"])))
                     processed += 1
                 elif outcome == _DROP_DONE:
-                    done_ids.append(_item(created))  # mark PROCESSED — leaves the queue
+                    done_ids.append(_item(created))
                     dropped += 1
                 elif outcome == _DROP_FAILED:
-                    failed_ids.append(_item(created))  # mark FAILED — leaves the queue
+                    failed_ids.append(_item(created))
                     failed += 1
-                else:  # _REQUEUE — transient, stays NEW for the next run
+                else:
                     requeued += 1
             conflicts += _mark(done_ids, "PROCESSED")
             conflicts += _mark(failed_ids, "FAILED")
-            # Cost guardrail: cap LLM spend per run (each processed signal makes a
-            # rewrite call). The remainder stays NEW and drains on the next run.
             if processed >= settings.signal_max_signals_per_run:
                 context.log.warning(
                     "[classify_group] hit per-run cap of %d processed signals — "
@@ -641,15 +563,10 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
                 )
                 capped = True
                 break
-            # Stop only when the batch advanced NOTHING — i.e. every row was a
-            # transient requeue (lock contention). Permanent drops go into done/failed,
-            # so a cutover backlog of legacy no-blob rows drains instead of deadlocking.
             if not done_ids and not failed_ids:
                 break
 
         if source is None and locating_unavailable is not None:
-            # Deferred rows now hold the head of the oldest-first queue, which has no cursor
-            # past them: reach the sources that never locate through their own queries.
             queues = list(_SOURCES_NEVER_LOCATING)
 
     try:
@@ -657,15 +574,9 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
             context, touched_events, llm_budget=settings.signal_max_signals_per_run - processed,
         )
     finally:
-        # Refresh the KB cards of every touched event (ADR-0006), even if the recompute
-        # lane failed: the NEW lane's signals are already PROCESSED, so no later run would.
         _sync_event_cards(context, touched_events)
     conflicts += recompute.pop("conflicts")
 
-    # Surface how often Jev served vs. failed (and got requeued). A sustained
-    # Jev/OpenRouter outage shows up as a rising requeue count AND a high failure
-    # rate here — emit the rate and log an error when it crosses the alert
-    # threshold (makes a sustained outage page-able off logs).
     stats = classifier_stats_snapshot()
     jev_ok = stats.get("jev", 0)
     jev_failed = stats.get("jev_failed", 0)
@@ -679,8 +590,6 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
             settings.signal_jev_failure_alert_rate * 100,
         )
 
-    # Writes clear-api refused because a person decided the field (clear-api
-    # ADR-0024): what a replay tried to change, and what its model calls cost.
     refused = refused_writes_snapshot()
     metadata = {
         "processed": processed, "dropped": dropped, "requeued": requeued, "failed": failed,
@@ -691,7 +600,6 @@ def _drain_signals_locked(context) -> dg.MaterializeResult:
     }
     context.log.info("[classify_group] %s", " ".join(f"{k}={v}" for k, v in metadata.items()))
     if locating_unavailable is not None:
-        # Everything else drained; fail so the outage is visible instead of a quiet backlog.
         raise locating_unavailable
     return dg.MaterializeResult(metadata=metadata)
 
@@ -708,7 +616,7 @@ def _member_text(member: dict) -> tuple[str | None, str | None]:
         if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
             return fallback
         raise
-    if isinstance(projected, str):  # unknown_source / no_blob
+    if isinstance(projected, str):
         return fallback
     _connector, view = projected
     return view.title, view.description
@@ -725,7 +633,6 @@ def _drain_recomputes(context, touched_events: set[str], llm_budget: int) -> dic
     attempted: set[str] = set()
 
     def spend() -> None:
-        # Charged as each rewrite starts: failed and stale-refused calls cost too.
         nonlocal llm_budget
         llm_budget -= 1
 
@@ -733,9 +640,6 @@ def _drain_recomputes(context, touched_events: set[str], llm_budget: int) -> dic
         fetched = pending_recomputes(first=_BATCH_SIZE)
         rows = [r for r in fetched if r["id"] not in attempted]
         if not rows:
-            # The query has no cursor: a head of rows left pending this run hides
-            # every row behind it until it clears. Bounded today (only IDMC
-            # revises signals, daily), so surface it rather than page past it.
             counts["recompute_head_blocked"] = len(fetched)
             break
         attempted.update(r["id"] for r in rows)
@@ -747,9 +651,6 @@ def _drain_recomputes(context, touched_events: set[str], llm_budget: int) -> dic
         stale: set[str] = set()
         for event_id in event_ids:
             try:
-                # A refused write means the members moved after the read; not every
-                # such change queues its own recompute, so re-read rather than skip.
-                # Each re-read may rewrite again, so every attempt needs budget.
                 recomputed = False
                 for attempt in range(_STALE_RETRIES + 1):
                     if llm_budget <= 0:
@@ -762,25 +663,20 @@ def _drain_recomputes(context, touched_events: set[str], llm_budget: int) -> dic
                         if attempt == _STALE_RETRIES:
                             raise
                 if not recomputed:
-                    deferred.add(event_id)  # may need a rewrite; next run
+                    deferred.add(event_id)
                     continue
                 touched_events.add(event_id)
-                # Every time, not only on a rewrite: the rewrite saved its members
-                # hash, so a retry after a lost enqueue reports no rewrite. Raises,
-                # so the row stays pending; unchanged fields translate as a NOOP.
                 for locale in configured_target_locales():
                     enqueue_translation("event", event_id, locale)
                 ok.add(event_id)
                 counts["recomputed_events"] += 1
             except ClearApiStaleMembers:
-                stale.add(event_id)  # still moving; next run, without spending an attempt
+                stale.add(event_id)
                 counts["recompute_stale"] += 1
             except EventRewriteFailed:
-                # Aggregates were written before the rewrite failed: refresh the
-                # card now, or a last failed attempt leaves superseded figures.
                 touched_events.add(event_id)
                 context.log.exception("[classify_group] rewrite of event %s failed", event_id)
-            except Exception:  # isolate one event's failure
+            except Exception:
                 context.log.exception("[classify_group] recompute of event %s failed", event_id)
 
         done: list[dict] = []
@@ -792,17 +688,14 @@ def _drain_recomputes(context, touched_events: set[str], llm_budget: int) -> dic
             elif row_events <= ok:
                 done.append(_item(row))
             elif row_events <= ok | stale:
-                pass  # left pending, no attempt spent
+                pass
             else:
-                # Own key per revision: NEW-lane failures and earlier revisions'
-                # failures must not spend this correction's retry budget.
                 key = f"signal:recompute_attempts:{row['id']}:{_item(row)['revision']}"
                 attempts = _redis.incr(key)
                 _redis.expire(key, 86400)
                 if attempts >= _MAX_SIGNAL_ATTEMPTS:
                     failed.append(_item(row))
                     counts["recompute_failed"] += 1
-        # A recompute re-processes signals that a run already finished: a replay.
         with pipeline_run(RUN_KIND_REPLAY):
             counts["conflicts"] += _mark(done, "PROCESSED") + _mark(failed, "FAILED")
         if deferred:
@@ -821,10 +714,6 @@ def classify_group(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
     return _drain_signals(context)
 
 
-# ══════════════════════════════════════════════════════════════════════════════
-# Stage 2 — alert (event-level, severity-gated by eventsPendingAlert)
-# ══════════════════════════════════════════════════════════════════════════════
-
 @dg.asset(
     name="alert",
     deps=["classify_group"],
@@ -833,14 +722,7 @@ def classify_group(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
     description="Drain events pending alert (severity>=4, no alert yet) → escalate to alerts.",
 )
 def alert(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
-    # Staleness is enforced at the QUERY: eventsPendingAlert only returns events
-    # whose latest signal is within alert_max_signal_age_hours, so the historical
-    # backlog and backdated backfill (old ACLED events replayed on ingest) never
-    # surface here — they're grouped into their event but not alerted. Every event
-    # this returns is recent + severe → publish an alert. No archived-suppression
-    # path (creating an alert row, even archived, still fanned out emails).
     alerted = failed = 0
-    # clear-api records that a Live run raised each alert (clear-api ADR-0021).
     with pipeline_run(RUN_KIND_LIVE, run_id=dagster_run_id(context)):
         for _ in range(_MAX_BATCHES):
             events = events_pending_alert(
@@ -853,24 +735,19 @@ def alert(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
             made_progress = False
             for event in events:
                 try:
-                    escalate_to_alert(event)  # published
+                    escalate_to_alert(event)
                 except Exception:  # noqa: BLE001 — isolate one event's failure
                     context.log.exception("[alert] event %s failed", event.get("id"))
                     failed += 1
                     continue
                 alerted += 1
-                made_progress = True  # this event now has an alert → leaves the queue
-            # Terminate when a batch produced no new alerts (every event errored).
+                made_progress = True
             if not made_progress:
                 break
 
     context.log.info("[alert] alerted=%d failed=%d", alerted, failed)
     return dg.MaterializeResult(metadata={"alerted": alerted, "failed": failed})
 
-
-# ══════════════════════════════════════════════════════════════════════════════
-# Stage 2b — alert email flush (the cadence behind clear-api's email batching)
-# ══════════════════════════════════════════════════════════════════════════════
 
 def _is_missing_flush_mutation(exc: Exception) -> bool:
     """True only for the one error that means "clear-api predates the queue".
@@ -906,12 +783,6 @@ def alert_email_flush(context: dg.AssetExecutionContext) -> dg.MaterializeResult
     try:
         counts = flush_alert_emails()
     except ClearApiError as exc:
-        # ONLY a missing mutation is a skip. `_execute` raises ClearApiError for
-        # a schema mismatch, but the same class covers 401/403/429 and other
-        # client errors — reporting those as "not deployed" would tell an
-        # operator the wrong thing and hide a flush that is being rejected by a
-        # clear-api that is perfectly well deployed. Anything else propagates
-        # and fails the run, which is what should page.
         if not _is_missing_flush_mutation(exc):
             raise
         context.log.warning(
@@ -940,11 +811,6 @@ def alert_email_flush(context: dg.AssetExecutionContext) -> dg.MaterializeResult
 alert_email_flush_job = dg.define_asset_job(
     name="alert_email_flush_job", selection=[alert_email_flush], tags=max_runtime_tags(900)
 )
-# Ships RUNNING, and this is not a preference: `createAlert` no longer sends
-# alert email itself, so with this sensor stopped subscribers receive NONE. The
-# cadence is editable live from the sensor's cursor in the Dagster UI, which is
-# the knob to reach for during an incident — it bounds how long an alert email
-# waits and how much of a burst one flush sees.
 alert_email_flush_sensor = build_poll_sensor(
     name="alert_email_flush_sensor",
     job=alert_email_flush_job,
@@ -953,18 +819,12 @@ alert_email_flush_sensor = build_poll_sensor(
 )
 
 
-# ══════════════════════════════════════════════════════════════════════════════
-# Stage 3 — translate
-# ══════════════════════════════════════════════════════════════════════════════
-
 _CANONICAL_FETCH = {
     "event": get_event_canonical,
     "crisis": get_crisis_canonical,
     "location": get_location_canonical,
     "situationAnalysis": get_situation_canonical,
     "analysis": get_analysis_canonical,
-    # On demand: translated only into the locales a reviewer queued (see
-    # translate_and_upsert's requested_locales), from the reporter's language.
     "groundMessage": get_ground_message_canonical,
 }
 
@@ -982,12 +842,9 @@ def translate(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
 
 def _drain_translations(context) -> dg.MaterializeResult:
     translated = cleared = requeued = failed = 0
-    seen: set[tuple[str, str]] = set()  # entities attempted this run — never re-invoke
+    seen: set[tuple[str, str]] = set()
 
     def next_page() -> list[dict]:
-        # On-demand requests jump the oldest-first queue: a reviewer is polling
-        # the inbox for each one, while bulk rows can back up behind heavy
-        # situation-analysis calls or a stuck head that ends the run early.
         urgent = [
             row for row in pending_translations(first=_BATCH_SIZE, entity_type="groundMessage")
             if (row["entityType"], row["entityId"]) not in seen
@@ -998,9 +855,6 @@ def _drain_translations(context) -> dg.MaterializeResult:
         queue = next_page()
         if not queue:
             break
-        # Collapse per-(entity, locale) rows to one translate call per entity —
-        # translate_and_upsert handles every configured locale (or, for on-demand
-        # types, exactly the queued ones) + clears the rows.
         entities: dict[tuple[str, str], set[str]] = {}
         for item in queue:
             entities.setdefault((item["entityType"], item["entityId"]), set()).add(item["locale"])
@@ -1008,13 +862,11 @@ def _drain_translations(context) -> dg.MaterializeResult:
         made_progress = False
         for (entity_type, entity_id), locales in entities.items():
             if (entity_type, entity_id) in seen:
-                continue  # already attempted this run — don't refetch / re-call the model
+                continue
             seen.add((entity_type, entity_id))
 
             fetch = _CANONICAL_FETCH.get(entity_type)
             if fetch is None:
-                # Unknown entityType shouldn't be enqueued — drop it so it can't
-                # poison the oldest-first queue head.
                 context.log.warning("[translate] unknown entityType %r — dropping", entity_type)
                 _clear_translation_rows(entity_type, entity_id, locales)
                 cleared += 1
@@ -1023,7 +875,6 @@ def _drain_translations(context) -> dg.MaterializeResult:
             try:
                 canonical = fetch(entity_id)
                 if canonical is None:
-                    # Entity deleted / not found — drop its queue rows.
                     _clear_translation_rows(entity_type, entity_id, locales)
                     cleared += 1
                     made_progress = True
@@ -1036,18 +887,13 @@ def _drain_translations(context) -> dg.MaterializeResult:
                 failed += 1
                 continue
             if outcome in (LOCKED, RETRY):
-                # LOCKED: a peer holds it. RETRY: some fields failed and attempts
-                # remain. Either way the rows stay queued — NOT progress.
                 requeued += 1
             else:
-                # TRANSLATED / NOOP / UNPARSEABLE all cleared the rows.
                 if outcome == TRANSLATED:
                     translated += 1
                 else:
                     cleared += 1
                 made_progress = True
-        # Stop only when a batch cleared nothing — every entity was locked or
-        # left for a retry (both transient), or already seen this run.
         if not made_progress:
             break
 
@@ -1068,16 +914,6 @@ def _clear_translation_rows(entity_type: str, entity_id: str, locales: set[str])
             pass
 
 
-# ── translate trigger ─────────────────────────────────────────────────────────
-# `translate` is eager on classify_group / alert, so on its own it only runs
-# when signal processing does. A reviewer's on-demand hotline translation
-# (clear-api `requestGroundMessageTranslation`) is queued by a web request, not
-# an upstream materialisation — nothing to be eager on, same reason the ground
-# drains have their own sensors. This sensor drains the queue every interval
-# regardless of signal traffic. Ships RUNNING: the inbox's "Translate" button
-# sits on "queued" until it runs. Concurrent runs (this + the eager trigger)
-# are safe — translate_and_upsert's per-entity Redis lock returns LOCKED and
-# leaves the rows for the next tick.
 translate_job = dg.define_asset_job(
     name="translate_job", selection=[translate], tags=max_runtime_tags(1800)
 )
@@ -1089,13 +925,6 @@ translate_drain_sensor = build_poll_sensor(
 )
 
 
-# ── manual-signal trigger ─────────────────────────────────────────────────────
-# Manual signals and push feeds (sudan-war-x) materialise no ingest asset, so
-# eager automation never fires for them. This sensor ticks classify_group on an
-# interval to drain them (and acts as a safety net for any source). Ships
-# RUNNING (settings.signals_drain_sensor_running): stopped, those signals sit NEW
-# until some polled source happens to ingest. Concurrent runs are safe: the
-# per-signal Redis lock + NEW→PROCESSED status markers make the drain idempotent.
 classify_group_job = dg.define_asset_job(
     name="classify_group_job", selection=[classify_group], tags=max_runtime_tags(10800)
 )

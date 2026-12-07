@@ -43,7 +43,6 @@ from clear_pipeline.providers.location import (
 
 logger = logging.getLogger(__name__)
 
-#: Failures that say nothing about the signal: the model or clear-api is down.
 _OUTAGES = (
     location.LLMUnavailableError,
     location.LocationsUnavailableError,
@@ -52,7 +51,6 @@ _OUTAGES = (
     httpx.HTTPError,
 )
 
-#: How many named places one signal looks up, as the locator of today does.
 MAX_NAMED_PLACES = 1 + location.MAX_OTHER_PLACE_NAMES
 
 
@@ -74,20 +72,12 @@ class Candidate:
     lat: float
     lng: float
     kind: str
-    #: A place alias: already a CLEAR location.
     location_id: str | None = None
-    #: The state that holds the place.
     state_id: str | None = None
-    #: The gazetteer had the name with the same spelling.
     exact: bool = False
-    #: Distance from the source's coordinates, in km.
     km: float | None = None
-    #: A district record (GeoNames class A): its point is the centre of a
-    #: district, not a place. The district, never a point (D-0288).
     district_record: bool = False
-    #: The CLEAR district of a district record, when clear-api has one there.
     district_id: str | None = None
-    #: The name the gazetteer has for the match ("Al Kurmuk" for the post's "Kurmuk").
     hit_name: str | None = None
 
 
@@ -143,8 +133,6 @@ def place_signal(
             source_point=source_point, source_location_id=source_location_id,
         )
     except _OUTAGES as exc:
-        # The model or clear-api is down: a signal with coordinates drains at
-        # them without delay (D-0263). A text-only signal is held instead.
         logger.warning("[place] reading the text failed (%s): keeping the source's coordinates", exc)
         return Placement(location_id=source_location_id, placed_by=PlacedBy.SOURCE_KEPT)
     if plan:
@@ -173,7 +161,6 @@ def _place_at_area_point(
         state_id = _state_at(lat, lng)
         placement = _place_from_text(title, description, country, country_code=country_code)
     except _OUTAGES as exc:
-        # As for any source point (D-0263): drain now, but at the area, not the pin.
         logger.warning("[place] reading the text failed (%s): keeping the area of the source point", exc)
         if state_id is None:
             try:
@@ -196,9 +183,6 @@ def _state_at(lat: float, lng: float) -> str | None:
     if placed.get("level") == 1:
         return placed.get("id")
     return _state_of(placed.get("id")) if placed.get("id") else None
-
-
-# ── The drain ────────────────────────────────────────────────────────────────
 
 
 def source_point(created: dict) -> tuple[float, float, str] | None:
@@ -246,12 +230,8 @@ def place_drained_signal(
             if alert is None:
                 return None
             country, code = alert
-            # No coordinates, only the country: the text-only path.
             return place_signal(title, text, country, country_code=code, plan=plan)
         except _OUTAGES as exc:
-            # Not held, unlike a push feed's post: it drains at its country,
-            # as before the flow, so it never blocks the queue that signals
-            # with coordinates drain through while the model is down.
             logger.warning("[place] country-only alert %s stays at its country (%s)", created.get("id"), exc)
             return Placement(location_id=current, placed_by=PlacedBy.COUNTRY, area_id=current)
     lat, lng, location_id = point
@@ -261,7 +241,6 @@ def place_drained_signal(
     try:
         country = _country_name(created.get("generalLocation") or {})
     except _OUTAGES as exc:
-        # clear-api cannot list the countries: drain at the source point (D-0263).
         logger.warning("[place] locations unavailable (%s): keeping the source's coordinates", exc)
         return Placement(location_id=location_id, placed_by=PlacedBy.SOURCE_KEPT)
     if not country:
@@ -309,9 +288,6 @@ def _country_name(loc: dict) -> str | None:
     return None
 
 
-# ── With source coordinates ──────────────────────────────────────────────────
-
-
 def _place_at_source(
     title: str | None,
     description: str | None,
@@ -352,15 +328,7 @@ def _place_at_source(
         area_id=area.district_id or area.state_id, names_in_text=tuple(names),
         misses=tuple(found.misses),
     )
-    # A district record is coarser than the source's coordinates: it never
-    # moves the signal, and in another state it is still worth a challenge
-    # (D-0264). A place is finer, and competes below.
     in_state = [c for c in found.candidates if c.state_id == area.state_id and not c.district_record]
-    # A town with its district's name, in the district of the source's
-    # coordinates but not at them, is that district named as context when the
-    # text also names a place no lookup found ("Battles in Bleng", Al Kurmuk),
-    # or marks the name as a locality. It is then no finer than the source's
-    # coordinates, as a district record is not (#1718).
     in_state = [
         c for c in in_state
         if not (
@@ -373,19 +341,10 @@ def _place_at_source(
     if not in_state:
         if not elsewhere:
             return kept
-        # A different state is a different district, and grouping keys on the
-        # district: the signal stays at the source's coordinates and a person
-        # decides whether the text place is right (D-0283).
         first = elsewhere[0]
         return replace(kept, selected_name=first.name,
                        challenge=ChallengeProposal(lat=first.lat, lng=first.lng, name=first.name))
-    # Several places: the one nearest to the source's coordinates is the
-    # primary location (D-0286); the others in the state are other sites. A
-    # place in another state stays out: it disagrees with the source, and
-    # only a person can settle that.
     primary = min(in_state, key=lambda c: c.km if c.km is not None else math.inf)
-    # A place written as a locality is its district: no pin on its town as an
-    # other site either (#1718).
     others = [
         c for c in in_state
         if c is not primary and not (
@@ -432,8 +391,6 @@ def _exact_in_state(name: str, arabic: str | None, area: SourceArea, country_cod
     hit = _exact_match(name, arabic, country_code, area.state_id)
     if hit is None:
         return None
-    # A country-wide place alias comes back whatever the area asked about:
-    # check its point. One in another state goes the challenge way instead.
     shape = location._area_shape(area.state_id)
     from shapely.geometry import Point
 
@@ -520,9 +477,6 @@ def _exact_elsewhere(name: str, arabic: str | None, area: SourceArea, country_co
     ), hit.raw)
 
 
-# ── Without source coordinates ───────────────────────────────────────────────
-
-
 def _place_from_text(
     title: str | None, description: str | None, country: str, *, country_code: str | None,
 ) -> Placement:
@@ -533,12 +487,10 @@ def _place_from_text(
         return placed
     text = _whole_text(title, description)
     if placed.placed_by in (PlacedBy.POINT, PlacedBy.ALIAS) and not name_in_text(placed.resolved_name or "", text):
-        # The text does not give the name the point is for: keep the area.
         logger.info("[place] %r is not in the text: keeping the area", placed.resolved_name)
         placed = replace(placed, location_id=placed.area_id, placed_by=PlacedBy.AREA_CHOSEN,
                          planned_landmark=None, resolved_name=None)
     if placed.placed_by is PlacedBy.POINT and is_area_name(placed.resolved_name, country_code):
-        # "#كردفان": a region is three states, not a place a point can stand for.
         logger.info("[place] %r is a whole area, not a place: keeping the area", placed.resolved_name)
         placed = replace(placed, location_id=placed.area_id, placed_by=PlacedBy.AREA_CHOSEN,
                          planned_landmark=None, resolved_name=None)
@@ -546,15 +498,12 @@ def _place_from_text(
     if placed.placed_by in (PlacedBy.POINT, PlacedBy.ALIAS):
         arabic = location.arabic_spelling(text, placed.resolved_name or "")
     if placed.placed_by is PlacedBy.POINT and arabic and not spellings_agree(placed.resolved_name or "", arabic):
-        # The post's كيكل (a commander) came back as "Keilak", a real town
-        # whose name it is not. A place alias is a person's answer: kept.
         logger.info("[place] %r is not a spelling of the post's %r: keeping the area", placed.resolved_name, arabic)
         placed = replace(placed, location_id=placed.area_id, placed_by=PlacedBy.AREA_CHOSEN,
                          planned_landmark=None, resolved_name=None)
     if placed.placed_by in (PlacedBy.POINT, PlacedBy.ALIAS) and only_a_landmark(
         placed.resolved_name or "", arabic, text,
     ):
-        # "A village 40 km from Nyala": the point would sit on the landmark (#1711).
         logger.info("[place] %r is only a landmark in the text: keeping the area", placed.resolved_name)
         placed = replace(placed, location_id=placed.area_id, placed_by=PlacedBy.AREA_CHOSEN,
                          planned_landmark=None, resolved_name=None)
@@ -565,7 +514,6 @@ def _place_from_text(
         before = placed
         placed = _locality_not_its_town(placed, country_code, text)
         if placed is not before:
-            # The town the district stands for is not an other site of it.
             town = before.location_id if before.planned_landmark is None else (
                 round(before.planned_landmark.lat, 5), round(before.planned_landmark.lng, 5))
     placed = _with_other_sites_from_text(placed, title, description, country, country_code, text, not_a_site=town)
@@ -589,8 +537,6 @@ def _first_site_over_a_state(placed: Placement, country: str, country_code: str)
         return placed
     if placed.location_type == "displacement" or _levels().get(placed.location_id or "") != 1:
         return placed
-    # A state's own name is skipped, not the end: a camp or a town after it
-    # is still the place the text gives (Greptile, PR #263).
     first = next((s for s in placed.other_sites if not _names_a_state(s.name, country, country_code)), None)
     if first is None:
         return placed
@@ -638,9 +584,6 @@ def _with_other_sites_from_text(
     spelled = _names_the_text_gives(
         [n for n in location.named_places(title, description, country) if n.casefold() not in taken], text,
     )[: location.MAX_OTHER_PLACE_NAMES]
-    # A facility word ("airport" / المطار) is a translation, not a spelling:
-    # the spelling check below skips it once it took its town ("Nyala
-    # Airport"). A word left bare stays checked: no town ties it to the post.
     bare = [name for name, _ in spelled]
     spelled = _qualify_facilities(spelled, town=placed.resolved_name, text=text)
     facilities = {i for i, (name, _) in enumerate(spelled) if _is_bare_facility(bare[i]) and name != bare[i]}
@@ -667,21 +610,15 @@ def _with_other_sites_from_text(
             is_area_name(name, country_code)
             or (arabic and i not in facilities and not spellings_agree(name, arabic))
         ):
-            # The same rules as for the location: a region, or a name the post
-            # does not spell, is no site. A place alias is a person's answer.
             continue
         if not hit.location_id and location._may_share_an_areas_name(hit) and geoparser.gazetteer_names_area(
             name, country_code, arabic_name=arabic,
         ):
-            # The locator's rule (`resolve_and_promote`): "Jabal Marrah" inside
-            # a state finds a peak or a village, but the name is the range's.
-            # Not a site, so never the location either.
             continue
         raw = hit.raw if isinstance(hit.raw, dict) else {}
         if is_district_record(raw):
             continue
         if marked_as_district(name, arabic, text) and _district_named_by(name, raw.get("name"), hit.lat, hit.lng):
-            # "... and Nyala locality": the district, so no pin on its town (#1718).
             continue
         key = hit.location_id or (round(hit.lat, 5), round(hit.lng, 5))
         if key in seen:
@@ -731,18 +668,10 @@ def _district_not_point(placed: Placement, country_code: str) -> Placement:
     if district.get("level") == 2:
         return replace(placed, location_id=district["id"], placed_by=PlacedBy.DISTRICT_KEPT,
                        area_id=district["id"], planned_landmark=None)
-    # No CLEAR district there: keep the area the locator chose, not a point at
-    # the centre of a district.
     return replace(placed, location_id=placed.area_id, placed_by=PlacedBy.AREA_CHOSEN,
                    planned_landmark=None, resolved_name=None)
 
 
-# ── A district's town ────────────────────────────────────────────────────────
-
-#: A district's town this near to the source's coordinates is the place the
-#: source means, whatever else the text names. A town's point is its centre:
-#: 10 km covers a city (the Nyala test signal's source is 6 km from Nyala's
-#: point), and the context cases measured for #1718 were 18 to 80 km away.
 DISTRICT_TOWN_NEAR_KM = 10.0
 
 
@@ -760,10 +689,7 @@ def _district_named_by(name: str, hit_name: str | None, lat: float, lng: float) 
     return None
 
 
-#: A word right after a Latin name that says it means the district.
 _DISTRICT_AFTER = re.compile(r"[\s,]*(?:locality|district|county)\b", re.IGNORECASE)
-#: Words just before a name that say it means the district: "locality of",
-#: "محلية", "محافظة" (with a joined preposition: "بمحلية", "ومحلية").
 _DISTRICT_BEFORE = re.compile(
     r"(?:\b(?:locality|district|county)\s+of\s+(?:the\s+)?|(?:محلية|محافظة)\s+)"
     r"(?:(?:al|el|ad|ed|an|en|ar|er|as|es|ash|esh|at|et)[- ])?$",
@@ -771,7 +697,6 @@ _DISTRICT_BEFORE = re.compile(
 )
 
 
-#: Words that say a name means the town: after a Latin name, before any name.
 _TOWN_AFTER = re.compile(r"[\s,]*(?:town|city|village)\b", re.IGNORECASE)
 _TOWN_BEFORE = re.compile(
     r"(?:\b(?:town|city|village)\s+of\s+(?:the\s+)?|(?:مدينة|بلدة|قرية)\s+)"
@@ -827,9 +752,6 @@ def _locality_not_its_town(placed: Placement, country_code: str, text: str) -> P
     logger.info("[place] %r is written as a locality: keeping the district, not its town", name)
     return replace(placed, location_id=district_id, placed_by=PlacedBy.DISTRICT_KEPT,
                    area_id=district_id, planned_landmark=None)
-
-
-# ── Shared ───────────────────────────────────────────────────────────────────
 
 
 def _as_location(candidate: Candidate) -> dict:
@@ -950,9 +872,6 @@ def _names_the_text_gives(names: list[str], text: str) -> list[tuple[str, str | 
     return kept
 
 
-#: Words just before a name that make it a landmark: the post uses the place
-#: to say where something else is. The model lists such places as sites even
-#: when told not to (place-names-v2 test, #1711), so code decides.
 _LANDMARK_BEFORE = re.compile(
     r"(?:\b(?:north|south|east|west)(?:-?(?:east|west))?(?:ern)?\s+of"
     r"|\bnear(?:by)?|\bclose(?:r)?\s+to|\btowards?"
@@ -996,8 +915,6 @@ def _mention_spans(name: str, text: str) -> list[tuple[int, int]]:
             if [w for _, _, w in words[k:k + len(keys)]] == keys]
 
 
-#: Words that name a kind of facility, not a place. "the airport" alone
-#: matches nothing in the gazetteer; "Nyala Airport" does.
 _FACILITY_WORDS = frozenset({
     "airport", "airstrip", "airbase", "base", "hospital", "clinic", "market", "camp", "bridge", "dam",
     "power", "station", "plant", "refinery", "university", "prison", "garrison", "headquarters",

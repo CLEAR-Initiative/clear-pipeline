@@ -13,8 +13,6 @@ change.
 from clear_pipeline.defs.signals.connectors import CONNECTORS
 from clear_pipeline.defs.signals.factory import build_source_assets
 
-# Flatten [polled connector → its ingest defs] into loose module globals for
-# auto-discovery. Manual (non-polled) sources contribute nothing here.
 _INGEST_DEFS = [d for connector in CONNECTORS for d in build_source_assets(connector)]
 
 for _i, _def in enumerate(_INGEST_DEFS):

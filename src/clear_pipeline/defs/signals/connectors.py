@@ -93,21 +93,16 @@ class SignalView:
     the clear-api row itself, with ``record=None``).
     """
 
-    external_id: str                      # dedup key + per-signal Redis lock
-    title: str                            # raw headline — classify/group title
-    timestamp: str                        # ISO-8601 publication time
-    description: str | None = None        # short summary
-    #: Uncut source text for location resolution, when the source shortens
-    #: ``description`` for display (darfur24 keeps 500 chars). None = use
-    #: ``description``. Classification and grouping keep reading ``description``.
+    external_id: str
+    title: str
+    timestamp: str
+    description: str | None = None
     full_text: str | None = None
     location_name: str | None = None
     url: str | None = None
     lat: float | None = None
     lng: float | None = None
     probability_radius_km: float | None = None
-    # Extra free-text the v1 (Claude) classifier gets as context. Empty for
-    # sources whose payload has no richer body than title/description.
     raw_context: str = "(no additional context)"
 
 
@@ -124,15 +119,8 @@ class PollResult:
     """
 
     records: list[Any]
-    #: False when some of the poll's upstream requests failed, so the records are
-    #: only part of the window and the watermark must not move past it.
     complete: bool = True
-    #: What went unread, for the held-watermark log line.
     detail: str = ""
-    #: The lower bound this poll actually used. Only needed when the source had no
-    #: watermark yet and the provider derived the bound from ``now``: an incomplete
-    #: first poll pins it, so the retry doesn't recompute a later one and slide
-    #: past the oldest slice of the backfill window.
     window_start: datetime | None = None
 
 
@@ -146,17 +134,9 @@ def as_poll_result(raw: "list[Any] | PollResult") -> PollResult:
 class SignalSource(Protocol):
     """Base contract every connector satisfies (drain side)."""
 
-    #: DataSource name in clear-api. Doubles as the S3 lake prefix
-    #: (``raw/<source>/…``) and the ``pendingSignals(source=…)`` drain filter.
     source: str
-    #: Polled by this pipeline (→ ingest asset + poll sensor). False = the signal
-    #: is created in clear-api by something else (analyst, push feed, gx).
     polled: bool
-    #: Its NEW signals are processed by the classify/group stage. All current sources drained.
     drained: bool
-    #: For a polled source: poll cadence (min). For a drain-only source: how often
-    #: the drain sensor checks clear-api for pending signals. Editable live via the
-    #: sensor cursor in the Dagster UI.
     poll_interval_minutes: int
 
     def project(self, record: Any, created: dict) -> SignalView:
@@ -257,11 +237,8 @@ def _first_location_name(created: dict) -> str | None:
     return None
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Dataminr — real-time alert feed (polled + drained)
-# ──────────────────────────────────────────────────────────────────────────────
 class DataminrConnector:
-    source = settings.dataminr_source_name  # consistent with the drain's dispatch key
+    source = settings.dataminr_source_name
     polled = True
     drained = True
     poll_interval_minutes = settings.dataminr_poll_interval_minutes
@@ -291,10 +268,10 @@ class DataminrConnector:
         dataminr.set_last_synced(ts)
 
     def post_create(self, record: Any) -> None:
-        dataminr.mark_seen(record.alertId)  # only after createSignal confirmed
+        dataminr.mark_seen(record.alertId)
 
     def to_content_update_input(self, input_data: dict, created: dict) -> dict | None:
-        return None  # Dataminr signals are never revised in place
+        return None
 
     def parse(self, raw: bytes) -> dataminr.DataminrSignal:
         return dataminr.DataminrSignal.model_validate_json(raw)
@@ -310,7 +287,6 @@ class DataminrConnector:
             external_id=record.alertId,
             title=record.headline,
             timestamp=record.alertTimestamp,
-            # The prose description (subHeadline text), not the headline.
             description=created.get("description") or created.get("title"),
             location_name=loc.name if loc else None,
             url=record.publicPost.href if record.publicPost else None,
@@ -336,9 +312,6 @@ def _dataminr_raw_context(signal: dataminr.DataminrSignal) -> str:
     return "\n".join(parts) if parts else "(no additional context)"
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# ACLED — armed-conflict events (polled + drained)
-# ──────────────────────────────────────────────────────────────────────────────
 class ACLEDConnector:
     source = settings.acled_source_name
     polled = True
@@ -370,10 +343,10 @@ class ACLEDConnector:
         acled.set_last_synced(ts)
 
     def post_create(self, record: Any) -> None:
-        acled.mark_seen(record["acled_id"])  # only after createSignal confirmed
+        acled.mark_seen(record["acled_id"])
 
     def to_content_update_input(self, input_data: dict, created: dict) -> dict | None:
-        return None  # ACLED signals are never revised in place
+        return None
 
     def parse(self, raw: bytes) -> dict:
         return json.loads(raw)
@@ -391,9 +364,6 @@ class ACLEDConnector:
         )
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# GDACS — global disaster alerts (polled + drained)
-# ──────────────────────────────────────────────────────────────────────────────
 class GDACSConnector:
     source = settings.gdacs_source_name
     polled = True
@@ -401,7 +371,6 @@ class GDACSConnector:
     poll_interval_minutes = settings.gdacs_poll_interval_minutes
 
     def poll(self, since: datetime | None) -> PollResult:
-        # One request per configured country, so a poll can half-succeed.
         events, unread, window_start = gdacs.fetch_gdacs_events(since=since)
         return PollResult(
             records=events,
@@ -432,10 +401,10 @@ class GDACSConnector:
         gdacs.set_last_synced(ts)
 
     def post_create(self, record: Any) -> None:
-        gdacs.mark_seen(record["gdacs_id"])  # only after createSignal confirmed
+        gdacs.mark_seen(record["gdacs_id"])
 
     def to_content_update_input(self, input_data: dict, created: dict) -> dict | None:
-        return None  # GDACS signals are never revised in place
+        return None
 
     def parse(self, raw: bytes) -> dict:
         return json.loads(raw)
@@ -453,17 +422,14 @@ class GDACSConnector:
         )
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# darfur24 — Sudanese news RSS (polled, NOT drained — Phase-0 tracer)
-# ──────────────────────────────────────────────────────────────────────────────
 class Darfur24Connector:
     source = settings.darfur24_source_name
     polled = True
-    drained = True  # news signals flow through the same classify → group → alert stages
+    drained = True
     poll_interval_minutes = settings.darfur24_poll_interval_minutes
 
     def poll(self, since: datetime | None) -> list[Any]:
-        return darfur24.fetch_darfur24_articles()  # RSS has no time window
+        return darfur24.fetch_darfur24_articles()
 
     def external_id(self, record: Any) -> str:
         return record["darfur24_id"]
@@ -478,9 +444,6 @@ class Darfur24Connector:
         return get_source_id_by_name(settings.darfur24_source_name)
 
     def to_signal_input(self, record: Any, api_source_id: str) -> dict:
-        # No location at creation: the drain's ``locate`` places the article
-        # from its text before grouping and falls back to the country itself,
-        # so a darfur24 signal never ends up location-less (expo-385).
         return darfur24.build_darfur24_signal_input(record, api_source_id, None)
 
     def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
@@ -490,12 +453,8 @@ class Darfur24Connector:
         area, else Sudan itself. Until 31 Oct 2026 every darfur24 signal was
         pinned to the country at creation, so none could join an event
         (grouping keys on district)."""
-        # Errors propagate: a locations outage defers the article (the drain), where
-        # a country pin, or none, would lose its district for good.
         return locate_from_text(
             view.title,
-            # The uncut article: a district named only after the first 500
-            # characters would otherwise be missed.
             view.full_text or view.description,
             settings.darfur24_default_country,
             country_code=settings.darfur24_country_code or None,
@@ -506,14 +465,13 @@ class Darfur24Connector:
         return darfur24.get_last_synced()
 
     def set_watermark(self, ts: datetime) -> None:
-        darfur24.set_last_synced(ts)  # informational only — RSS has no time window
+        darfur24.set_last_synced(ts)
 
     def post_create(self, record: Any) -> None:
-        # Mark seen ONLY after createSignal confirmed the signal (expo-383).
         darfur24.mark_seen(record["darfur24_id"])
 
     def to_content_update_input(self, input_data: dict, created: dict) -> dict | None:
-        return None  # darfur24 signals are never revised in place
+        return None
 
     def parse(self, raw: bytes) -> dict:
         return json.loads(raw)
@@ -530,9 +488,6 @@ class Darfur24Connector:
         )
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# IDMC IDU — internal displacement updates (downloaded by gx, drained from S3)
-# ──────────────────────────────────────────────────────────────────────────────
 class IDMCConnector:
     """Downloaded only by ``gx_pipeline``, which writes the lake blob and creates
     the signal. No ingest asset here: the drain projects the blob gx wrote, so
@@ -541,13 +496,13 @@ class IDMCConnector:
     source = settings.idmc_source_name
     polled = False
     drained = True
-    poll_interval_minutes = settings.manual_poll_interval_minutes  # shared drain sensor
+    poll_interval_minutes = settings.manual_poll_interval_minutes
 
     def parse(self, raw: bytes) -> dict:
         return json.loads(raw)
 
     def project(self, record: dict | None, created: dict) -> SignalView:
-        if record is None:  # gx always records rawS3Key; a row without one is an anomaly
+        if record is None:
             raise ValueError(f"idmc signal {created['id']} has no rawS3Key")
         return SignalView(
             external_id=record["idu_id"],
@@ -561,9 +516,6 @@ class IDMCConnector:
         )
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Sudan Witness — CIR's verified open-source evidence (downloaded by gx, drained)
-# ──────────────────────────────────────────────────────────────────────────────
 class SudanWitnessConnector:
     """Downloaded only by ``gx_pipeline`` (``SudanWitnessGXSource``), like IDMC.
 
@@ -574,13 +526,13 @@ class SudanWitnessConnector:
     source = settings.sudan_witness_source_name
     polled = False
     drained = True
-    poll_interval_minutes = settings.manual_poll_interval_minutes  # shared drain sensor
+    poll_interval_minutes = settings.manual_poll_interval_minutes
 
     def parse(self, raw: bytes) -> dict:
         return json.loads(raw)
 
     def project(self, record: dict | None, created: dict) -> SignalView:
-        if record is None:  # gx always records rawS3Key; a row without one is an anomaly
+        if record is None:
             raise ValueError(f"sudan_witness signal {created['id']} has no rawS3Key")
         attributes = record["raw"]["attributes"]
         return SignalView(
@@ -595,9 +547,6 @@ class SudanWitnessConnector:
         )
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# INSO — security newsletters (downloaded by gx, drained)
-# ──────────────────────────────────────────────────────────────────────────────
 class InsoConnector:
     """Downloaded only by ``gx_pipeline`` (``InsoGXSource``). One email holds
     several incidents, each its own signal, all pointing at the same raw
@@ -605,25 +554,24 @@ class InsoConnector:
     gx created, and only the report from the blob. gx sends only the country,
     so the drain locates each incident from its title and description."""
 
-    _countries: list[dict] | None = None  # L0 locations, fetched once per process
+    _countries: list[dict] | None = None
 
     source = settings.inso_source_name
     polled = False
     drained = True
-    poll_interval_minutes = settings.manual_poll_interval_minutes  # shared drain sensor
+    poll_interval_minutes = settings.manual_poll_interval_minutes
 
     def parse(self, raw: bytes) -> inso.InsoReport:
         return inso.parse(raw)
 
     def project(self, record: inso.InsoReport | None, created: dict) -> SignalView:
-        if record is None:  # gx always records rawS3Key; a row without one is an anomaly
+        if record is None:
             raise ValueError(f"inso signal {created['id']} has no rawS3Key")
         return SignalView(
             external_id=created.get("externalId") or created["id"],
             title=created.get("title") or "",
             timestamp=created.get("publishedAt") or record.published_at,
             description=created.get("description"),
-            # The header's country, as written: ``locate`` matches it to an L0.
             location_name=record.country_raw,
             url=created.get("url"),
         )
@@ -641,19 +589,14 @@ class InsoConnector:
             except (GraphQLErrors, ClearApiError, httpx.HTTPError) as exc:
                 raise LocationsUnavailableError(f"countries for inso: {exc}") from exc
         country = inso.match_country(view.location_name, self._countries)
-        if country is None:  # gx quarantines an unknown country, so only a renamed L0 lands here
+        if country is None:
             logger.warning("[inso] country %r matches no L0 location", view.location_name)
             return Placement(None, PlacedBy.NONE)
-        # Errors propagate: a locations outage defers the incident (the drain), where
-        # a country pin, or none, would lose its district for good.
         return locate_from_text(
             view.title, view.description, country.name, country_code=country.iso2, plan=plan,
         )
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# IOM DTM Flash Alerts — Sudan displacement bulletins (downloaded by gx, drained)
-# ──────────────────────────────────────────────────────────────────────────────
 class IOMDTMFlashAlertsConnector:
     """Downloaded only by gx (``IOMDTMFlashAlertsGXSource``), which sends only the country,
     so the drain locates the bulletin from its title and summary."""
@@ -661,15 +604,14 @@ class IOMDTMFlashAlertsConnector:
     source = settings.iom_dtm_flash_alerts_source_name
     polled = False
     drained = True
-    poll_interval_minutes = settings.manual_poll_interval_minutes  # shared drain sensor
+    poll_interval_minutes = settings.manual_poll_interval_minutes
 
     def parse(self, raw: bytes) -> dict:
         return json.loads(raw)
 
     def project(self, record: dict | None, created: dict) -> SignalView:
-        if record is None:  # gx always records rawS3Key; a row without one is an anomaly
+        if record is None:
             raise ValueError(f"{self.source} signal {created['id']} has no rawS3Key")
-        # `record` is the pristine S3 blob — re-derive decoded fields + external_id.
         parsed = iom_dtm_flash_alerts.parse_record(record) or record
         return SignalView(
             external_id=parsed.get("external_id") or created.get("externalId") or created["id"],
@@ -687,8 +629,6 @@ class IOMDTMFlashAlertsConnector:
         else the country itself. Pinned to the displacement's origin: the summary also lists where people went."""
         if not view.location_name:
             return Placement(None, PlacedBy.NONE)
-        # Errors propagate: a locations outage defers the bulletin (the drain), where
-        # a country pin, or none, would lose its district for good.
         return locate_from_text(
             view.title,
             view.description,
@@ -698,9 +638,6 @@ class IOMDTMFlashAlertsConnector:
         )
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Manual — analyst-created signals (NOT polled, drained)
-# ──────────────────────────────────────────────────────────────────────────────
 class ManualConnector:
     """No external API: analysts create signals directly in clear-api
     (``createManualSignal``). There is no ingest asset and no lake blob — the
@@ -719,7 +656,6 @@ class ManualConnector:
         self.source = source
 
     def project(self, record: Any, created: dict) -> SignalView:
-        # record is None — everything comes from the clear-api signal row.
         return SignalView(
             external_id=created["id"],
             title=created.get("title") or "",
@@ -729,9 +665,6 @@ class ManualConnector:
         )
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# sudan-war-x — X posts pushed to clear-api (NOT polled, drained)
-# ──────────────────────────────────────────────────────────────────────────────
 class SudanWarXConnector:
     """No external API on our side: an external poller POSTs X posts to
     clear-api's ``POST /api/x/ingest``, which writes ``source=sudan-war-x``
@@ -748,7 +681,7 @@ class SudanWarXConnector:
     source = settings.sudan_war_x_source_name
     polled = False
     drained = True
-    poll_interval_minutes = settings.manual_poll_interval_minutes  # shared drain sensor
+    poll_interval_minutes = settings.manual_poll_interval_minutes
 
     def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
         """Every post on this feed is about Sudan, but the poller sends no
@@ -764,7 +697,6 @@ class SudanWarXConnector:
         )
 
     def project(self, record: Any, created: dict) -> SignalView:
-        # record is None — everything comes from the clear-api signal row.
         return SignalView(
             external_id=created["id"],
             title=created.get("title") or "",
@@ -784,9 +716,6 @@ def _manual_source_names() -> list[str]:
     return list(dict.fromkeys(n.strip() for n in names if n.strip()))
 
 
-#: The connector registry — the factory builds every source's ingest defs from
-#: this, and the shared drain stages dispatch per-signal projection through
-#: CONNECTORS_BY_SOURCE.
 CONNECTORS: list[SignalSource] = [
     DataminrConnector(),
     ACLEDConnector(),
@@ -817,10 +746,6 @@ def _index_by_source(connectors: list[SignalSource]) -> dict[str, SignalSource]:
     return by_source
 
 
-#: source name → connector, so the shared classify/group stage can rehydrate +
-#: project a signal from ANY source (dispatch on ``created["source"]["name"]``).
 CONNECTORS_BY_SOURCE: dict[str, SignalSource] = _index_by_source(CONNECTORS)
 
-#: Sources whose NEW signals the classify/group stage should process. All current
-#: sources are drained; an ingest-only source (drained=False) would be excluded.
 DRAINED_SOURCES: frozenset[str] = frozenset(c.source for c in CONNECTORS if c.drained)
