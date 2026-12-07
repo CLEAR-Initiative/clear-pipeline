@@ -1,23 +1,3 @@
-"""Dagster assets/jobs/schedules for the location-metadata ingests.
-
-Graph (group ``location_metadata``)::
-
-  location_pcode_index ─┬─> hapi_refugees ─────────┐
-                        ├─> hapi_returnees          │
-                        ├─> hapi_humanitarian_needs │
-                        ├─> hapi_funding            ├─> (daily job)
-                        ├─> hapi_food_security      │
-                        ├─> hapi_food_prices        │
-                        ├─> hapi_poverty_rate       │
-                        ├─> hapi_operational_presence (ocha_3w) ┘
-                        └─> iom_dtm_displacement ──────> (monthly job)
-
-``location_pcode_index`` fetches the clear-api locations tree once (levels 0/1/2)
-and builds the pcode→id maps every ingest reuses; each ingest asset then loops
-``pipelineCountries``, fetches its source, resolves admin pcodes, and upserts one
-``locationMetadata`` row per location via ``upsertLocationMetadataBatch``.
-"""
-
 import json
 import os
 import re
@@ -35,8 +15,6 @@ load_dotenv(dotenv_path=Path(__file__).resolve().parents[4] / ".env")
 
 
 def _int_env(name: str, default: int) -> int:
-    """Positive-int env read that falls back on a bad value instead of raising
-    at import (which would take down the whole Dagster code location)."""
     raw = os.environ.get(name)
     if raw is None or raw.strip() == "":
         return default
@@ -48,8 +26,6 @@ def _int_env(name: str, default: int) -> int:
 
 
 def _normalise_name(name: str | None) -> str:
-    """Lowercase + strip punctuation/prefixes for lenient name matching
-    (e.g. "Republic of Sudan" vs "Sudan", "El Gezira" vs "Al Jazirah")."""
     s = (name or "").strip().lower()
     for prefix in ("republic of ", "the ", "el-", "el ", "al-", "al "):
         if s.startswith(prefix):
@@ -131,11 +107,6 @@ def location_pcode_index(context: AssetExecutionContext) -> dict[str, Any]:
 def _resolve(
     index: dict[str, Any], pcode: str, level: int, name: str | None, country_iso2: str | None,
 ) -> str | None:
-    """Resolve one admin pcode to a clear-api location id, scoped to the country
-    being ingested. Precedence: exact pcode → (level 0) admin0 by ISO2 → name
-    within the country. The ISO2 and name paths REQUIRE ``country_iso2``, so a
-    country outside ``_ISO3_TO_ISO2`` falls through to None (counted unmatched)
-    rather than binding to another country's location."""
     loc_id = index["pcode_to_id"].get(str(level), {}).get(pcode)
     if loc_id:
         return loc_id
@@ -158,8 +129,6 @@ def _to_batch(
     index: dict[str, Any],
     country_iso2: str | None,
 ) -> tuple[list[dict], int]:
-    """Turn ``{pcode: blob}`` into an upsert batch, resolving each pcode to a
-    location id within ``country_iso2``. Returns ``(batch, unmatched_count)``."""
     batch: list[dict] = []
     unmatched = 0
     for pcode, blob in blobs.items():
@@ -306,7 +275,6 @@ _DTM_LEVEL_FETCH: dict[int, Callable[..., list[dict]]] = {
 
 
 def _parse_assessment(raw: str) -> str | list[str] | None:
-    """"" → None (no filter); "BA" → "BA"; "BA,FM" → ["BA","FM"] (priority)."""
     parts = [t.strip() for t in raw.split(",") if t.strip()]
     if not parts:
         return None
