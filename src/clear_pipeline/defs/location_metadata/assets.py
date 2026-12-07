@@ -71,19 +71,21 @@ def _iso2_for(iso3: str | None) -> str | None:
     return _ISO3_TO_ISO2.get((iso3 or "").upper())
 
 
-@dg.asset(group_name="location_metadata")
+@dg.asset(
+    group_name="location_metadata",
+    description=(
+        "Build the pcode→id / iso2→id / name→id maps per admin level from clear-api.\n\n"
+        "One fetch of the whole locations tree (levels 0/1/2) that every ingest asset "
+        "downstream reuses. `get_locations_by_level` returns EVERY country's "
+        "locations, and names are not unique (admin2 names repeat within a country; "
+        "admin1 names like \"Northern\" collide across countries), so the name map is "
+        "keyed by the location's ISO2 (its pCode prefix) as well as level — a name "
+        "lookup can only resolve within the country being ingested. Exact pcodes are "
+        "globally unique, so that map stays flat; iso2→id (level 0) absorbs the "
+        "clear-api \"SD\" vs HAPI/DTM \"SDN\" drift."
+    ),
+)
 def location_pcode_index(context: AssetExecutionContext) -> dict[str, Any]:
-    """Build the pcode→id / iso2→id / name→id maps per admin level from clear-api.
-
-    One fetch of the whole locations tree (levels 0/1/2) that every ingest asset
-    downstream reuses. `get_locations_by_level` returns EVERY country's locations,
-    and names are not unique (admin2 names repeat within a country; admin1 names
-    like "Northern" collide across countries), so the name map is keyed by the
-    location's ISO2 (its pCode prefix) as well as level — a name lookup can only
-    resolve within the country being ingested. Exact pcodes are globally unique,
-    so that map stays flat; iso2→id (level 0) absorbs the clear-api "SD" vs
-    HAPI/DTM "SDN" drift.
-    """
     pcode_to_id: dict[int, dict[str, str]] = {}
     name_to_id: dict[int, dict[str, dict[str, str]]] = {}
     iso2_to_id: dict[str, str] = {}
@@ -250,13 +252,18 @@ _HAPI_ASSETS = [
 ]
 
 
-@dg.asset(name=hapi.OCHA_3W_TYPE, group_name="location_metadata")
+@dg.asset(
+    name=hapi.OCHA_3W_TYPE,
+    group_name="location_metadata",
+    description=(
+        "Ingest HAPI operational-presence → ``ocha_3w`` (admin2) — the OCHA 3W \"who "
+        "does what where\" roll-up, per pipeline country. Same bespoke sector/org blob "
+        "the clear-api ingest-sudan-3w.ts script produced."
+    ),
+)
 def hapi_operational_presence(
     context: AssetExecutionContext, location_pcode_index: dict[str, Any],
 ) -> dict[str, Any]:
-    """Ingest HAPI operational-presence → ``ocha_3w`` (admin2) — the OCHA 3W
-    "who does what where" roll-up, per pipeline country. Same bespoke sector/org
-    blob the clear-api ingest-sudan-3w.ts script produced."""
     countries = clear_api.get_pipeline_countries()
     per_country: dict[str, Any] = {}
     total_upserted = 0
@@ -303,15 +310,20 @@ def _parse_assessment(raw: str) -> str | list[str] | None:
     return parts[0] if len(parts) == 1 else parts
 
 
-@dg.asset(name=_DTM_TYPE, group_name="location_metadata")
+@dg.asset(
+    name=_DTM_TYPE,
+    group_name="location_metadata",
+    description=(
+        "Ingest IOM DTM displacement (admin 0/1/2) → ``iom_dtm_displacement`` for "
+        "every pipeline country. Sums IDPs per destination across origins/reasons, "
+        "latest round wins, filtered to one assessmentType to avoid BA/FM "
+        "double-counting. HAPI does not cover IDPs, so this is the sole source for "
+        "``population_displaced``."
+    ),
+)
 def iom_dtm_displacement(
     context: AssetExecutionContext, location_pcode_index: dict[str, Any],
 ) -> dict[str, Any]:
-    """Ingest IOM DTM displacement (admin 0/1/2) → ``iom_dtm_displacement`` for
-    every pipeline country. Sums IDPs per destination across origins/reasons,
-    latest round wins, filtered to one assessmentType to avoid BA/FM
-    double-counting. HAPI does not cover IDPs, so this is the sole source for
-    ``population_displaced``."""
     if not os.environ.get("IOM_DTM_SUBSCRIPTION_KEY"):
         raise dg.Failure(
             description=(
@@ -410,16 +422,20 @@ def _acaps_blob(*, iso3: str, admin_level: int, admin_name: str | None,
     }
 
 
-@dg.asset(name=_ACAPS_TYPE, group_name="location_metadata")
+@dg.asset(
+    name=_ACAPS_TYPE,
+    group_name="location_metadata",
+    description=(
+        "Ingest the ACAPS Seasonal Events Calendar → ``acaps_seasonal_calendar``.\n\n"
+        "Recurring/expected events (lean/rainy seasons, harvests, outbreak seasons) "
+        "per country. Country-wide entries land on the admin0 location; subnational "
+        "entries land on each named admin1 (matched by name — ACAPS ``adm1`` is GADM, "
+        "not COD). Background context for situation analysis, not observed events."
+    ),
+)
 def acaps_seasonal_calendar(
     context: AssetExecutionContext, location_pcode_index: dict,
 ) -> dict:
-    """Ingest the ACAPS Seasonal Events Calendar → ``acaps_seasonal_calendar``.
-
-    Recurring/expected events (lean/rainy seasons, harvests, outbreak seasons)
-    per country. Country-wide entries land on the admin0 location; subnational
-    entries land on each named admin1 (matched by name — ACAPS ``adm1`` is GADM,
-    not COD). Background context for situation analysis, not observed events."""
     if not os.environ.get("ACAPS_API_KEY"):
         raise dg.Failure(
             description=(
@@ -490,18 +506,22 @@ _USGS_MIN_MAG = float(os.environ.get("USGS_MIN_MAGNITUDE") or usgs.DEFAULT_MIN_M
 _USGS_WINDOW_DAYS = _int_env("USGS_WINDOW_DAYS", usgs.DEFAULT_WINDOW_DAYS)
 
 
-@dg.asset(name=_USGS_TYPE, group_name="location_metadata")
+@dg.asset(
+    name=_USGS_TYPE,
+    group_name="location_metadata",
+    description=(
+        "Ingest USGS FDSN earthquakes → ``usgs_earthquakes`` (one admin0 blob per "
+        "country, filtered by that country's padded bbox).\n\n"
+        "Re-fetches NOW−``window`` days each run (small volume; self-healing; keeps "
+        "stale-but-recent events so the map can demote rather than drop them), slims "
+        "to the map contract, attaches ShakeMap MMI contours for ``has_shakemap`` "
+        "events, and upserts one ``locationMetadata`` row per country. ``age_days`` / "
+        "``stale`` are computed by the clear-api serve route, not stored."
+    ),
+)
 def usgs_earthquakes(
     context: AssetExecutionContext, location_pcode_index: dict,
 ) -> dict:
-    """Ingest USGS FDSN earthquakes → ``usgs_earthquakes`` (one admin0 blob per
-    country, filtered by that country's padded bbox).
-
-    Re-fetches NOW−``window`` days each run (small volume; self-healing; keeps
-    stale-but-recent events so the map can demote rather than drop them), slims
-    to the map contract, attaches ShakeMap MMI contours for ``has_shakemap``
-    events, and upserts one ``locationMetadata`` row per country. ``age_days`` /
-    ``stale`` are computed by the clear-api serve route, not stored."""
     countries = clear_api.get_pipeline_countries()
     batch: list[dict] = []
     per_country: dict[str, Any] = {}
