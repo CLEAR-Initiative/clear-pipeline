@@ -274,7 +274,7 @@ ACTIVE_EVENTS_TTL = 300  # 5 min
 # this, a new signal creates a fresh event instead of merging into an old one.
 # Shorter window = more distinct events, less risk of unrelated incidents
 # getting grouped just because they share district + level-3 type.
-ACTIVE_EVENTS_WINDOW_DAYS = 7
+ACTIVE_EVENTS_WINDOW_DAYS = 3
 
 
 def _compute_event_severity(
@@ -426,7 +426,7 @@ def _resolve_population_displaced(claude_value: int | None) -> int | None:
 
 def _get_active_events() -> list[dict]:
     """Events whose newest Signal is within the last ACTIVE_EVENTS_WINDOW_DAYS
-    (7 days) — inside the 14-day stale-alert archival cutoff, so we don't
+    (3 days) — inside the 14-day stale-alert archival cutoff, so we don't
     cluster into an event whose alert the nightly job is about to archive."""
     cached = _redis.get(ACTIVE_EVENTS_CACHE_KEY)
     if cached:
