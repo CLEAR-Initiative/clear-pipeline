@@ -188,3 +188,33 @@ def test_group_signal_glide_write_failure_fails_grouping():
     ):
         ev.group_signal("s1", "Clash", "details", None, classification, {"casualties": 3})
     act.assert_not_called()
+
+
+# ── a signal joins: figures the rewrite does not give are cleared ───────────
+
+
+class NoFigureLLM(FakeLLM):
+    def complete_structured(self, *, system, user, schema):
+        if self.fail:
+            raise RuntimeError("LLM down")
+        return rewrite(casualties=None, population_affected=None, population_displaced=None)
+
+
+def test_add_branch_clears_stored_estimates_the_rewrite_does_not_give(group):
+    # The event carries historical estimates from before ADR-0019.
+    update_event, _ = group(members=[m("a")], target=target(populationDisplaced="900"), llm=NoFigureLLM())
+    final = update_event.call_args_list[-1].args[1]
+    assert (final["casualties"], final["populationAffected"], final["populationDisplaced"]) == (None, None, None)
+
+
+def test_add_branch_keeps_connector_casualties_when_the_rewrite_gives_none(group):
+    update_event, _ = group(members=[m("a", casualties=3)], target=target(), llm=NoFigureLLM())
+    final = update_event.call_args_list[-1].args[1]
+    assert (final["casualties"], final["populationAffected"]) == (3, None)
+
+
+def test_add_branch_failed_rewrite_keeps_the_stored_figures(group):
+    update_event, _ = group(members=[m("a")], target=target(), llm=NoFigureLLM(fail=True))
+    final = update_event.call_args_list[-1].args[1]
+    for figure in ("casualties", "populationAffected", "populationDisplaced"):
+        assert figure not in final

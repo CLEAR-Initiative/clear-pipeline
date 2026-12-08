@@ -52,9 +52,11 @@ else fills them.**
   There is no historical per-event-type value and no constant.
 - The prompt shows 500 characters of each signal's title and 2000 of its
   description, so a figure late in the text is read.
-- On recompute, a rewrite that gives no figure clears it. Without a rewrite
+- After a successful rewrite, when a signal joins an event or on recompute, a
+  figure neither a connector nor the text gives is cleared to null, including
+  a historical estimate stored before this decision. Without a rewrite
   (unchanged members, or a failed call) the stored text figures stay;
-  connector casualties are recomputed from the live members either way.
+  connector casualties are recomputed from the members either way.
 
 ## Consequences
 

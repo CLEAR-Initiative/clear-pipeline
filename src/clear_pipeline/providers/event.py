@@ -430,6 +430,18 @@ def _aggregate_signal_event_fields(members: list[dict], *, absolute: bool = Fals
     return out
 
 
+EVENT_FIGURES = ("casualties", "populationAffected", "populationDisplaced")
+
+
+def _clear_unsupported_figures(fields: dict) -> None:
+    """Set every event figure ``fields`` does not carry to null: after a
+    successful rewrite, a figure neither a connector nor the text gives is
+    unknown (ADR-0010), not the stored value (a retracted member's figure, or a
+    historical estimate from before ADR-0019)."""
+    for figure in EVENT_FIGURES:
+        fields.setdefault(figure, None)
+
+
 def _connector_casualties(members: list[dict]) -> int | None:
     """The deaths connectors sent as a field on the members (ACLED `fatalities`,
     INSO `killed`, Dataminr's build-time regex), summed: each such row is its own
@@ -662,6 +674,10 @@ def _match_and_act(
         # cached `target` may be stale); a failed rewrite keeps stored text.
         rewrite, signals = _rewrite_event(target_id, location_name, level_2)
         final_update = _rewrite_fields(signals, rewrite, fallback_severity=None)
+        # A successful rewrite is the answer for the figures; a failed one keeps
+        # the stored figures.
+        if rewrite:
+            _clear_unsupported_figures(final_update)
         # Onset: keep the EARLIEST across the event's signals — the new signal's
         # parsed onset, the LLM's (it saw the full set), and the event's current
         # startedAt. Only write when it moves the value earlier.
@@ -858,8 +874,7 @@ def recompute_event(
         # (ADR-0010), not the figure a retracted member may have supplied.
         # Without a rewrite (unchanged members, or a failed call) the stored
         # figures stay: they were read from these members' text.
-        for figure in ("casualties", "populationAffected", "populationDisplaced"):
-            aggregates.setdefault(figure, None)
+        _clear_unsupported_figures(aggregates)
 
     try:
         graphql.set_event_aggregates(event_id, aggregates, members)
