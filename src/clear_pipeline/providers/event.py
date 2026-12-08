@@ -282,20 +282,18 @@ def _compute_event_severity(
     claude_fallback: int | None,
 ) -> int | None:
     """Event-level severity rule:
-    - Average ONLY the signals that have a source severity (null = unknown, not
-      low — an unknown-severity signal still belongs to the event, it just isn't
-      counted in the mean). Clamp to 1-5.
+    - The MAX of the signals that have a source severity: an event is as severe
+      as its most severe report (null = unknown, not low — an unknown-severity
+      signal still belongs to the event, it just isn't counted). Clamp to 1-5.
     - Fall back to the Claude estimate ONLY when NO signal has a severity (it may
       itself be None → event severity stays null).
 
-    Averaging only known values matters after #95, where null severity is common
-    (Darfur24 news, ACLED with no fatalities, unmapped GDACS): discarding every
-    known severity the moment one null signal joins would, e.g., throw away a
-    GDACS red alert's 5 as soon as a Darfur24 article attaches to the same event.
+    Reading only known values matters after #95, where null severity is common
+    (Darfur24 news, ACLED with no fatalities, unmapped GDACS).
     """
     known = [s["severity"] for s in signals if s.get("severity") is not None]
     if known:
-        return max(1, min(5, round(sum(known) / len(known))))
+        return max(1, min(5, max(known)))
     return claude_fallback
 
 
@@ -520,7 +518,7 @@ def _most_recent(events: list[dict]) -> dict | None:
     return max(events, key=ts) if events else None
 
 
-# The rewrite prompt (and grouping's severity mean) reads at most this many
+# The rewrite prompt (and grouping's severity max) reads at most this many
 # live members, newest first.
 REWRITE_MEMBERS = 50
 
@@ -869,6 +867,20 @@ def _match_and_act(
         # cached `target` may be stale); a failed rewrite keeps stored text.
         rewrite, signals = _rewrite_event(target_id, location_name, level_2)
         final_update = _rewrite_fields(signals, rewrite, fallback_severity=None)
+        # Severity is the max over the members, but only the newest
+        # REWRITE_MEMBERS were read. When the window is full, an older member may
+        # be the most severe one: keep the stored severity if it is higher, so
+        # the event does not lose it as newer, milder signals join. Recompute
+        # reads every member and writes the exact value.
+        stored_severity = target.get("severity")
+        if (
+            len(signals) >= REWRITE_MEMBERS
+            and stored_severity is not None
+            and final_update.get("severity") is not None
+            and stored_severity > final_update["severity"]
+        ):
+            final_update["severity"] = stored_severity
+            final_update["rank"] = stored_severity / 5.0
         # Subsequent-signal stats: add casualties to the running total, take
         # max() for populationAffected. Per-signal values prefer raw-extracted
         # actuals (ACLED fatalities, GDACS population, Dataminr regex) and

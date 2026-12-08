@@ -41,7 +41,7 @@ here. A `null` severity is a real, expected state — do **not** reintroduce `??
 
 | Context | Treatment of a null severity |
 |---|---|
-| **Event-severity mean** (`providers/event.py` `_compute_event_severity`) | **Excluded** from the average. Null-severity signals still belong to the event; they just aren't counted. The mean is over the signals that *have* a severity; the Claude estimate is used only when **none** do. |
+| **Event severity** (`providers/event.py` `_compute_event_severity`) | **Excluded**. Null-severity signals still belong to the event; they just aren't counted. The event severity is the max over the signals that *have* a severity (a mean until 2026-12); the Claude estimate is used only when **none** do. |
 | **Severity range filters** (clear-api list queries) | **Included.** A `severityMin`/`severityMax` range keeps null rows — unknown is "not ranked", not "below the floor", so filtering must not silently drop it. |
 | **Alert matching** (clear-api `src/utils/alert-severity.ts`) | Treated as the floor (`ALL_SEVERITIES_FLOOR = 1`) **for matching only** — so a null-severity event reaches subscribers who opted into *every* severity, but not subscribers who raised their minimum. The event's stored severity stays null. |
 | **Sorting** | **Always last** — a null severity sorts below every ranked value, never as a 0 or a 1. |

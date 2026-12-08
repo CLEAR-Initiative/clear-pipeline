@@ -34,7 +34,7 @@ class FakeLLM:
 
 def test_every_member_severity_wins_over_the_rewrite():
     out = ev._rewrite_fields([m("a", severity=2), m("b", severity=4)], rewrite(severity=5), None)
-    assert (out["severity"], out["rank"]) == (3, pytest.approx(0.6))
+    assert (out["severity"], out["rank"]) == (4, pytest.approx(0.8))
 
 
 def test_rewrite_severity_used_when_a_member_lacks_one():
@@ -100,7 +100,7 @@ def test_add_branch_with_rewrite_writes_text_severity_displacement_and_merged_st
     update_event, _ = group(members=[m("a", severity=2), m("b", severity=4)], target=target())
     final = update_event.call_args_list[-1].args[1]
     assert (final["title"], final["description"]) == ("New title", "New desc")
-    assert (final["severity"], final["rank"]) == (3, pytest.approx(0.6))
+    assert (final["severity"], final["rank"]) == (4, pytest.approx(0.8))
     assert final["populationDisplaced"] == "1200"
     assert (final["casualties"], final["populationAffected"]) == (7, "100")
 
@@ -118,6 +118,31 @@ def test_add_branch_failed_rewrite_without_member_severity_leaves_severity_alone
     update_event, _ = group(members=[m("a", severity=None)], target=target(), llm=FakeLLM(fail=True))
     final = update_event.call_args_list[-1].args[1]
     assert "severity" not in final and "rank" not in final
+
+
+def _full_window(severity):
+    return [m(f"s{i}", severity=severity) for i in range(ev.REWRITE_MEMBERS)]
+
+
+def test_add_branch_full_window_keeps_a_higher_stored_severity(group):
+    # The most severe member is older than the newest REWRITE_MEMBERS read.
+    update_event, _ = group(members=_full_window(2), target=target(severity=5))
+    final = update_event.call_args_list[-1].args[1]
+    assert (final["severity"], final["rank"]) == (5, pytest.approx(1.0))
+
+
+def test_add_branch_full_window_raises_a_lower_stored_severity(group):
+    update_event, _ = group(members=_full_window(4), target=target(severity=2))
+    final = update_event.call_args_list[-1].args[1]
+    assert final["severity"] == 4
+
+
+def test_add_branch_partial_window_ignores_the_stored_severity(group):
+    # Every member was read: the max over them is exact, even if lower than stored
+    # (a more severe member was retracted).
+    update_event, _ = group(members=[m("a", severity=2)], target=target(severity=5))
+    final = update_event.call_args_list[-1].args[1]
+    assert final["severity"] == 2
 
 
 def test_create_branch_with_rewrite(group):
