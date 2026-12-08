@@ -62,7 +62,6 @@ from clear_pipeline.providers.clear_api import (
 from clear_pipeline.providers.event import EventRewriteFailed, group_signal, recompute_event
 from clear_pipeline.providers.event_extraction import extract_event
 from clear_pipeline.providers.redis_lock import redis_lock
-from clear_pipeline.providers.signal import extract_population_affected_from_text
 from clear_pipeline.providers.translate import (
     LOCKED,
     RETRY,
@@ -296,9 +295,6 @@ def _group(view: SignalView, created: dict) -> dict | None:
     if classification.relevance < settings.relevance_threshold:
         return None
 
-    actual_pop = extract_population_affected_from_text(
-        view.title, view.description, created.get("description"),
-    )
     return group_signal(
         signal_id=created["id"],
         signal_title=view.title,
@@ -306,7 +302,6 @@ def _group(view: SignalView, created: dict) -> dict | None:
         signal_timestamp=view.timestamp,
         classification=classification,
         created_signal=created,
-        signal_actual_population_affected=actual_pop,
     )
 
 

@@ -14,8 +14,9 @@ def m(mid, *, day=1, severity=3, casualties=None):
             "source": {"name": "acled"}}
 
 
-def rewrite(severity=4, population_displaced=1200):
+def rewrite(severity=4, population_displaced=1200, casualties=7, population_affected=100):
     return ev.EventRewrite(title="New title", description="New desc", severity=severity,
+                           casualties=casualties, population_affected=population_affected,
                            population_displaced=population_displaced)
 
 
@@ -49,7 +50,8 @@ def test_fallback_severity_used_without_a_rewrite_severity():
 
 def test_no_members_returns_nothing():
     assert ev._rewrite_fields([], rewrite(), fallback_severity=2) == {
-        "title": "New title", "description": "New desc", "populationDisplaced": "1200",
+        "title": "New title", "description": "New desc",
+        "casualties": 7, "populationAffected": "100", "populationDisplaced": "1200",
     }
     assert ev._rewrite_fields([], None, fallback_severity=2) == {}
 
@@ -63,6 +65,18 @@ def test_rewrite_without_displacement_leaves_it_out():
     # ADR-0010: unknown stays null; no invented default.
     out = ev._rewrite_fields([m("a")], rewrite(population_displaced=None), None)
     assert "populationDisplaced" not in out
+
+
+def test_rewrite_without_casualties_or_affected_leaves_them_out():
+    # No historical per-event-type value fills them, and a member's own
+    # casualties field is not read.
+    out = ev._rewrite_fields([m("a", casualties=12)], rewrite(casualties=None, population_affected=0), None)
+    assert "casualties" not in out and "populationAffected" not in out
+
+
+def test_rewrite_figures_map_to_the_event_fields():
+    out = ev._rewrite_fields([m("a")], rewrite(casualties=3, population_affected=5000, population_displaced=800), None)
+    assert (out["casualties"], out["populationAffected"], out["populationDisplaced"]) == (3, "5000", "800")
 
 
 # ── _match_and_act (characterization) ───────────────────────────────────────
@@ -86,7 +100,7 @@ def group():
                 signal_id="s-new", signal_title="Clash", signal_description="details",
                 classification=MagicMock(summary="details"), admin2_id="d1", level_2="conflict",
                 glide_code="rc", ts="2026-09-03T00:00:00Z", location_name="El Fasher",
-                primary=None, resolved_stats={"casualties": 2, "population_affected": 100},
+                primary=None,
             )
         return update_event, create_event
     return _group
@@ -108,10 +122,9 @@ def test_add_branch_with_rewrite_writes_text_severity_displacement_and_merged_st
 def test_add_branch_failed_rewrite_keeps_stored_text_and_displacement(group):
     update_event, _ = group(members=[m("a", severity=2)], target=target(), llm=FakeLLM(fail=True))
     final = update_event.call_args_list[-1].args[1]
-    for key in ("title", "description", "populationDisplaced"):
+    for key in ("title", "description", "casualties", "populationAffected", "populationDisplaced"):
         assert key not in final
     assert final["severity"] == 2  # every member has one, so no LLM needed
-    assert final["casualties"] == 7
 
 
 def test_add_branch_failed_rewrite_without_member_severity_leaves_severity_alone(group):

@@ -39,8 +39,6 @@ def grouping(monkeypatch):
     monkeypatch.setattr(ev, "update_event", lambda eid, data: calls.append((eid, data)) or target)
     monkeypatch.setattr(ev, "_rewrite_event", lambda *a: (None, []))
     monkeypatch.setattr(ev, "_compute_event_severity", lambda *a: None)
-    monkeypatch.setattr(ev, "_resolve_population_displaced", lambda **k: None)
-    monkeypatch.setattr(ev, "_merge_event_stats", lambda *a: {})
     monkeypatch.setattr(ev, "_invalidate_events_cache", lambda: None)
     monkeypatch.setattr(
         ev, "extract_event_start_from_text", lambda *a, **k: state.extracted
@@ -63,7 +61,6 @@ def grouping(monkeypatch):
             ts=_iso(now),
             location_name="Somewhere",
             primary=None,
-            resolved_stats={"casualties": None, "population_affected": None},
         )
         # The first call attaches the signal; the onset write is the second.
         return calls[-1][1] if calls else {}

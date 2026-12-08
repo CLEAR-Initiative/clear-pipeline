@@ -1,7 +1,7 @@
-"""Event provider — grouping (district + type), event-type stats, and admin-2 resolution.
+"""Event provider — grouping (district + type) and admin-2 resolution.
 
-Consolidated from clear-pipeline event / event_grouping_v2 / event_type_stats /
-admin_resolver, plus the EventRewrite result model.
+Consolidated from clear-pipeline event / event_grouping_v2 / admin_resolver, plus
+the EventRewrite result model.
 """
 
 from __future__ import annotations
@@ -11,8 +11,7 @@ import json
 import logging
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any
 
 import redis
 from pydantic import BaseModel
@@ -21,7 +20,6 @@ from clear_pipeline.providers import clear_api as graphql
 from clear_pipeline.providers.classify import (
     SignalClassification,
     code_to_level2_map,
-    code_to_level3_map,
 )
 from clear_pipeline.providers.clear_api import (
     create_event,
@@ -36,9 +34,7 @@ from clear_pipeline.providers.prompts.rewrite import build_rewrite_prompt, clean
 from clear_pipeline.providers.redis_lock import redis_lock
 from clear_pipeline.providers.signal import (
     earliest_onset_iso,
-    extract_casualties_from_text,
     extract_event_start_from_text,
-    extract_population_affected_from_text,
 )
 from clear_pipeline.signals.config import settings
 
@@ -46,11 +42,15 @@ logger = logging.getLogger(__name__)
 
 
 class EventRewrite(BaseModel):
-    """Output from the event-rewrite LLM call (text polish + fallbacks)."""
+    """Output from the event-rewrite LLM call: text, a severity fallback, and the
+    event's figures read from its signals' text (each the largest count one
+    signal reports; null when no signal reports one)."""
 
     title: str
     description: str
     severity: int | None = None
+    casualties: int | None = None
+    population_affected: int | None = None
     population_displaced: int | None = None
     """Event onset (when the real-world event STARTED) as an ISO-8601 date
     (YYYY-MM-DD), inferred across the event's signals — the LLM fallback for
@@ -58,90 +58,6 @@ class EventRewrite(BaseModel):
     indicates a start date."""
     start_date: str | None = None
 
-
-# ── Event-type stats (ACLED percentiles) ─────────────────────────────────────
-_STATS_PATH = Path(__file__).resolve().parent / "data" / "acled_event_type_stats.json"
-
-
-class _PercentileStats(TypedDict):
-    max: float
-    median: float
-    min: float
-    q25: float
-    q75: float
-
-
-class _EventTypeStats(TypedDict, total=False):
-    event_count: int
-    fatalities: _PercentileStats
-    population_1km: _PercentileStats
-    population_2km: _PercentileStats
-    population_5km: _PercentileStats
-
-
-def _normalize_key(s: str) -> str:
-    """Normalise a level_3 / sub_event_type string for lookup.
-
-    JSON keys are lowercase with " / " around slashes (e.g.
-    "abduction / forced disappearance"); ACLED's API returns
-    "Abduction/forced disappearance". Normalise both to the JSON form.
-    """
-    if not s:
-        return ""
-    lowered = s.strip().lower().replace("/", " / ")
-    return " ".join(lowered.split())
-
-
-def _load_stats() -> dict[str, _EventTypeStats]:
-    try:
-        with _STATS_PATH.open("r", encoding="utf-8") as f:
-            raw: dict[str, _EventTypeStats] = json.load(f)
-    except (OSError, json.JSONDecodeError) as e:
-        logger.error("[EVENT-STATS] Failed to load %s: %s", _STATS_PATH, e)
-        return {}
-
-    return {_normalize_key(k): v for k, v in raw.items()}
-
-
-# Loaded once at module import — small file (~24 entries).
-_STATS: dict[str, _EventTypeStats] = _load_stats()
-
-
-class EventTypeStats(TypedDict):
-    casualties: int | None
-    population_affected: int | None
-
-
-def get_stats_for_event_type(event_type: str) -> EventTypeStats:
-    """Return (q75 fatalities, median population_1km) for a level_3 / sub-type.
-
-    Both values may be None when the event_type is unknown to the stats file
-    (e.g. natural-hazard types — flood, earthquake — currently have no
-    entries) or when the stat itself is 0/None. Callers should treat None
-    as "no fallback available" and skip the field rather than write 0.
-    """
-    if not event_type:
-        return {"casualties": None, "population_affected": None}
-
-    key = _normalize_key(event_type)
-    stats = _STATS.get(key)
-    if not stats:
-        logger.debug(
-            "[EVENT-STATS] No stats for event_type=%r (key=%r)",
-            event_type, key,
-        )
-        return {"casualties": None, "population_affected": None}
-
-    fatalities = stats.get("fatalities") or {}
-    pop_1km = stats.get("population_1km") or {}
-
-    q75_fatalities = fatalities.get("q75")
-    median_pop = pop_1km.get("median")
-
-    return {
-        "casualties": int(q75_fatalities) if q75_fatalities and q75_fatalities > 0 else None,
-        "population_affected": int(median_pop) if median_pop and median_pop > 0 else None,
-    }
 
 # ── Admin-2 resolution ───────────────────────────────────────────────────────
 
@@ -299,130 +215,16 @@ def _compute_event_severity(
     return claude_fallback
 
 
-def _resolve_actual_casualties(
-    created_signal: dict[str, Any] | None,
-    signal_title: str | None,
-    signal_description: str | None,
-) -> int | None:
-    """Pick the best 'actual' casualty count for a signal:
+def _reported_count(claude_value: int | None) -> int | None:
+    """A figure the rewrite pass read from the signals' text, or None.
 
-      1. The structured value the source/builder set (signal.casualties on
-         the GraphQL result — e.g. ACLED's `fatalities`, or Dataminr's
-         build-time regex extraction).
-      2. Regex extraction from title + description as a backstop for sources
-         whose builders don't run the extraction (GDACS, manual signals).
-
-    Returns None when neither yields a number — the caller is expected to
-    fall through to the per-event-type historical lookup.
-    """
-    if created_signal:
-        source_value = created_signal.get("casualties")
-        if source_value is not None:
-            return source_value
-    return extract_casualties_from_text(signal_title, signal_description)
-
-
-def _stats_for_glide(glide_code: str | None) -> dict:
-    """Resolve (q75 fatalities, median pop_1km) for a glide code via its
-    level_3 sub-type. Returns {casualties, population_affected} with None
-    for either field when the glide code's level_3 isn't in the stats file
-    (e.g. natural-hazard types currently have no entries)."""
-    if not glide_code:
-        return {"casualties": None, "population_affected": None}
-    code_l3 = code_to_level3_map()
-    level_3 = code_l3.get(glide_code)
-    if not level_3:
-        return {"casualties": None, "population_affected": None}
-    return get_stats_for_event_type(level_3)
-
-
-def _resolve_signal_stats(
-    actual_casualties: int | None,
-    actual_population: int | None,
-    glide_code: str | None,
-) -> dict:
-    """Per-signal stats with a 2-tier chain (no invented constant):
-      1. Raw-extracted actual from the source (ACLED fatalities, GDACS
-         population_affected, Dataminr/manual regex).
-      2. Per-event-type historical lookup via the signal's level_3 sub-type
-         (q75 fatalities / median pop_1km).
-
-    Both casualties and populationAffected stay None when neither tier yields
-    a number — we no longer fabricate a last-resort population constant; the
-    field is left null so "unknown" is honestly null, not an invented estimate.
-    """
-    fallback = _stats_for_glide(glide_code)
-
-    casualties: int | None
-    if actual_casualties is not None:
-        casualties = actual_casualties
-    elif fallback["casualties"] is not None:
-        casualties = fallback["casualties"]
-    else:
-        casualties = None
-
-    population: int | None
-    if actual_population is not None:
-        population = actual_population
-    elif fallback["population_affected"] is not None:
-        population = fallback["population_affected"]
-    else:
-        population = None
-
-    return {"casualties": casualties, "population_affected": population}
-
-
-def _merge_event_stats(target: dict, resolved: dict) -> dict:
-    """Compute the new (casualties, populationAffected) for an event after a
-    new signal is attached.
-
-    First-signal semantics is handled at the call site (new event creation
-    passes resolved values through directly). For subsequent signals here,
-    the rule is:
-      - casualties: existing + new_resolved (sum across attached signals)
-      - populationAffected: max(existing, new_resolved)
-
-    Returns a dict suitable for splicing into update_event input — only
-    populated when at least one of the two stats is non-zero. Note:
-    casualties summing is delta-based; if the same celery task retries after
-    a partial failure the running total may double-count. The signalEvents
-    unique constraint prevents the underlying signal from actually attaching
-    twice, but the population fields are absolute writes.
-    """
-    new_casualties = resolved["casualties"] or 0
-    new_pop = resolved["population_affected"] or 0
-
-    existing_casualties = target.get("casualties") or 0
-    existing_pop_raw = target.get("populationAffected")
-    try:
-        existing_pop = int(existing_pop_raw) if existing_pop_raw is not None else 0
-    except (TypeError, ValueError):
-        existing_pop = 0
-
-    out: dict = {}
-    total_casualties = existing_casualties + new_casualties
-    if total_casualties > 0:
-        out["casualties"] = total_casualties
-
-    max_pop = max(existing_pop, new_pop)
-    if max_pop > 0:
-        out["populationAffected"] = str(max_pop)
-    return out
-
-
-def _resolve_population_displaced(claude_value: int | None) -> int | None:
-    """Displacement count from the rewrite pass's text extraction, or None.
-
-    We no longer fall back to an invented constant (the old 1670 default):
-    when the signal text gives no positive figure, displacement is genuinely
-    unknown and is left null rather than fabricated. (The DTM-from-location-
-    metadata tier was already removed — district-wide totals over-attribute to
-    a single event.)
+    Casualties, people affected and people displaced all come from here, and
+    nothing else fills them: no historical per-event-type value, no invented
+    constant. When the text gives no positive figure, the figure is unknown and
+    stays null (ADR-0010).
     """
     if claude_value is not None and claude_value > 0:
         return int(claude_value)
-
-    logger.info("[GROUPING] populationDisplaced unknown — leaving null (not invented)")
     return None
 
 
@@ -638,8 +440,9 @@ def _rewrite_fields(
     """Event fields derived from ``members`` and an optional rewrite, shared by
     grouping and recompute. Severity/rank only when a severity resolves (the
     members' known severities, else the rewrite's, else ``fallback_severity``);
-    text and displacement only from a successful rewrite, displacement only when
-    it gives a figure (ADR-0010: unknown stays null). Never returns nulls."""
+    text and the figures (casualties, people affected, people displaced) only
+    from a successful rewrite, each only when it gives one (ADR-0010: unknown
+    stays null). Never returns nulls."""
     claude = rewrite.severity if rewrite and rewrite.severity is not None else fallback_severity
     severity = _compute_event_severity(members, claude) if members else None
     out: dict = {}
@@ -649,7 +452,13 @@ def _rewrite_fields(
     if rewrite:
         out["title"] = rewrite.title
         out["description"] = rewrite.description
-        displaced = _resolve_population_displaced(rewrite.population_displaced)
+        casualties = _reported_count(rewrite.casualties)
+        if casualties is not None:
+            out["casualties"] = casualties
+        affected = _reported_count(rewrite.population_affected)
+        if affected is not None:
+            out["populationAffected"] = str(affected)
+        displaced = _reported_count(rewrite.population_displaced)
         if displaced is not None:
             out["populationDisplaced"] = str(displaced)
     # Roll the per-signal extracted fields up to the event (end date + accuracy,
@@ -666,7 +475,6 @@ def group_signal(
     signal_timestamp: str | None,
     classification: SignalClassification,
     created_signal: dict[str, Any],
-    signal_actual_population_affected: int | None = None,
 ) -> dict | None:
     """District+type grouping. Returns the event dict (created or updated)
     or None on failure.
@@ -750,25 +558,6 @@ def group_signal(
             break
     location_name = _event_area_name(admin2_id, primary)
 
-    # Resolve the per-signal stats once. Casualties priority:
-    #   1. Source-shipped structured field (signal.casualties — ACLED's
-    #      `fatalities`, or whatever the signal-builder already extracted).
-    #   2. Text-extraction from title + description (covers GDACS and
-    #      manual-signal paths whose builders don't run the regex).
-    #   3. Per-event-type historical lookup (q75 fatalities for the level_3
-    #      sub-type) via `_resolve_signal_stats` below.
-    # The text-extraction tier closes the gap where GDACS / manual signals
-    # used to skip straight to the historical default even when the title
-    # plainly said "23 killed".
-    actual_casualties = _resolve_actual_casualties(
-        created_signal, signal_title, signal_description,
-    )
-    resolved_stats = _resolve_signal_stats(
-        actual_casualties=actual_casualties,
-        actual_population=signal_actual_population_affected,
-        glide_code=glide_code,
-    )
-
     if not admin2_id:
         return _match_and_act(
             signal_id=signal_id,
@@ -781,7 +570,6 @@ def group_signal(
             ts=ts,
             location_name=location_name,
             primary=primary,
-            resolved_stats=resolved_stats,
         )
 
     # The critical section runs create/update_event (up to 3×60s) + the rewrite
@@ -809,7 +597,6 @@ def group_signal(
             ts=ts,
             location_name=location_name,
             primary=primary,
-            resolved_stats=resolved_stats,
         )
 
 
@@ -825,7 +612,6 @@ def _match_and_act(
     ts: str,
     location_name: str | None,
     primary: dict | None,
-    resolved_stats: dict,
 ) -> dict | None:
     """The race-prone section extracted so `group_signal` can wrap it in
     a lock. Reads the active-events cache, picks a match (or creates one),
@@ -858,17 +644,11 @@ def _match_and_act(
             "lastSignalCreatedAt": _later_iso(target.get("lastSignalCreatedAt"), ts),
         })
 
-        # Now rewrite + derive severity + displacement across the full set.
+        # Now rewrite + derive severity + figures across the full set.
         # No severity fallback: an absent key keeps the stored value (the
         # cached `target` may be stale); a failed rewrite keeps stored text.
         rewrite, signals = _rewrite_event(target_id, location_name, level_2)
         final_update = _rewrite_fields(signals, rewrite, fallback_severity=None)
-        # Subsequent-signal stats: add casualties to the running total, take
-        # max() for populationAffected. Per-signal values prefer raw-extracted
-        # actuals (ACLED fatalities, GDACS population, Dataminr regex) and
-        # fall back to the per-event-type stats lookup keyed off the signal's
-        # glide. Skipped entirely when neither source produced a value.
-        final_update.update(_merge_event_stats(target, resolved_stats))
         # Onset: keep the EARLIEST across the event's signals — the new signal's
         # parsed onset, the LLM's (it saw the full set), and the event's current
         # startedAt. Only write when it moves the value earlier.
@@ -943,11 +723,6 @@ def _match_and_act(
     boot_title = signal_title or f"{level_2.title()} in {location_name or 'unknown location'}"
     boot_desc = signal_description or classification.summary
 
-    # First-signal stats: casualties + populationAffected come from the
-    # already-resolved (actual-or-fallback) values for this signal. Either
-    # may be None for non-conflict glides whose level_3 isn't in the lookup
-    # AND whose source didn't ship a structured value — in which case we
-    # leave the field unset.
     # Event onset (startedAt): the real-world start parsed from the signal text,
     # anchored to this signal's collection time so relative phrases resolve. The
     # LLM rewrite below is the fallback when the regex can't parse it.
@@ -971,22 +746,15 @@ def _match_and_act(
     }
     if started_at is not None:
         event_input["startedAt"] = started_at
-    if resolved_stats["casualties"] is not None:
-        event_input["casualties"] = resolved_stats["casualties"]
-    if resolved_stats["population_affected"] is not None:
-        event_input["populationAffected"] = str(resolved_stats["population_affected"])
 
     event = create_event(event_input)
     _invalidate_events_cache()
 
-    # Polish title/description + derive severity + displacement across the
+    # Polish title/description + derive severity + figures across the
     # event's full signal set (here, just the one we linked).
     rewrite, signals = _rewrite_event(event["id"], location_name, level_2)
     final_update = _rewrite_fields(signals, rewrite, fallback_severity=None)
 
-    # casualties + populationAffected were already set at create_event() time
-    # from this first signal's glide-derived stats. They're maintained via
-    # _merge_event_stats() in the update branch as more signals attach.
     # Onset fallback: if the regex couldn't parse a start date, take the LLM's
     # (it saw the full signal text). Keep the earliest of the two either way.
     onset = earliest_onset_iso(
@@ -1037,7 +805,8 @@ def recompute_event(
     on_rewrite: Callable[[], None] = lambda: None,
 ) -> bool:
     """Rebuild an event's aggregates from its live members (idempotent, absolute);
-    ``member_text`` gives each member's (title, description) as grouping saw it.
+    ``member_text`` gives each member's (title, description) as grouping saw it;
+    nothing reads it since the figures come from the rewrite.
     The LLM rewrite runs only when its newest members changed (``rewriteMembersHash``);
     ``on_rewrite`` is called as it starts, so callers can charge failed calls too.
     On LLM failure, deterministic fields are still written, text and hash kept,
@@ -1046,28 +815,6 @@ def recompute_event(
     the rewrite ran."""
     members = graphql.event_members(event_id, with_glide=True)
     state = graphql.get_event_recompute_state(event_id) or {}
-
-    # Each member's stats fallback uses the glide grouping recorded for it, so
-    # unchanged members resolve exactly as grouping did. Members without one
-    # (grouped before it was recorded, or linked by hand) fall back to the
-    # event's stored type. Never re-classify: grouping's classifier (Jev) is an
-    # LLM, so re-running it would cost calls and could disagree.
-    event_glide = (state.get("types") or [None])[0]
-    casualties: list[int] = []
-    populations: list[int] = []
-    for member in members:
-        title, description = member_text(member)
-        resolved = _resolve_signal_stats(
-            actual_casualties=_resolve_actual_casualties(member, title, description),
-            actual_population=extract_population_affected_from_text(
-                title, description, member.get("description"),
-            ),
-            glide_code=member.get("glideCode") or event_glide,
-        )
-        if resolved["casualties"] is not None:
-            casualties.append(resolved["casualties"])
-        if resolved["population_affected"] is not None:
-            populations.append(resolved["population_affected"])
 
     live_hash = members_hash(members)
 
@@ -1087,24 +834,25 @@ def recompute_event(
     # Absolute write: severity/rank are cleared explicitly when none resolves
     # (rank is required by setEventAggregates).
     aggregates: dict = {
-        "casualties": sum(casualties) if casualties else None,
-        "populationAffected": str(max(populations)) if populations else None,
         "severity": None,
         "rank": 0.0,
         **_rewrite_fields(members, rewrite, state.get("severity"), absolute=True),
     }
     if rewrite or not members:
         aggregates["rewriteMembersHash"] = live_hash
-    if (rewrite or not members) and "populationDisplaced" not in aggregates:
-        # Absolute write: the live members give no figure, so it is unknown (ADR-0010),
-        # not the figure a retracted member may have supplied.
-        aggregates["populationDisplaced"] = None
+    if rewrite or not members:
+        # Absolute write: a figure the live members do not give is unknown
+        # (ADR-0010), not the figure a retracted member may have supplied.
+        # Without a rewrite (unchanged members, or a failed call) the stored
+        # figures stay: they were read from these members' text.
+        for figure in ("casualties", "populationAffected", "populationDisplaced"):
+            aggregates.setdefault(figure, None)
 
     try:
         graphql.set_event_aggregates(event_id, aggregates, members)
     finally:
-        # Grouping's _merge_event_stats reads cached totals; a stale entry
-        # would re-add a retracted member's contribution.
+        # Grouping reads cached events; a stale entry would carry a retracted
+        # member's contribution.
         _invalidate_events_cache()
 
     if rewrite_error is not None:

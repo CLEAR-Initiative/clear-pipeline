@@ -5,35 +5,19 @@ These lock in that behaviour for the pure resolver helpers in providers/event.py
 from clear_pipeline.providers import event
 
 
-class TestPopulationDisplaced:
+class TestReportedCount:
     def test_null_when_no_figure(self):
-        # No Claude-extracted figure → None (was a hardcoded 1670 default).
-        assert event._resolve_population_displaced(None) is None
+        # No figure read from the text → None (was a hardcoded 1670 default for
+        # displacement, and a per-event-type historical value for casualties and
+        # people affected).
+        assert event._reported_count(None) is None
 
     def test_null_when_zero_or_negative(self):
-        assert event._resolve_population_displaced(0) is None
-        assert event._resolve_population_displaced(-5) is None
+        assert event._reported_count(0) is None
+        assert event._reported_count(-5) is None
 
     def test_passes_through_a_real_figure(self):
-        assert event._resolve_population_displaced(4200) == 4200
-
-
-class TestSignalStats:
-    def test_population_null_when_unknown(self):
-        # No actual value and no per-event-type historical stat (glide_code=None)
-        # → population_affected is None, not a 33_000 default.
-        stats = event._resolve_signal_stats(
-            actual_casualties=None, actual_population=None, glide_code=None
-        )
-        assert stats["population_affected"] is None
-        assert stats["casualties"] is None
-
-    def test_actual_population_passes_through(self):
-        stats = event._resolve_signal_stats(
-            actual_casualties=12, actual_population=50_000, glide_code=None
-        )
-        assert stats["population_affected"] == 50_000
-        assert stats["casualties"] == 12
+        assert event._reported_count(4200) == 4200
 
 
 class TestEventSeverity:

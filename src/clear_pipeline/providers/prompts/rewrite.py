@@ -2,9 +2,9 @@
 
 Used by the new district+type grouping algorithm. When a new signal is added
 to an existing event (or a new event is formed), Claude polishes the event's
-human-facing text and — as fallbacks — estimates severity and population
-displaced from the signal text. The pipeline ignores these fallback values
-when structured source data is available.
+human-facing text, estimates severity as a fallback, and reads the event's
+figures from the signal text: casualties, people affected and people
+displaced, each the largest count any signal reports, or null when none does.
 
 Claude no longer makes clustering decisions.
 """
@@ -15,7 +15,13 @@ import re
 # v3: added `start_date` (event onset) — the LLM fallback for events.startedAt.
 # v4: the title names the places the signals name (with their Arabic spelling),
 #     not only the admin area the event was geocoded to.
-REWRITE_PROMPT_VERSION = "rewrite-v4"
+# v5: added `casualties` and `population_affected`; signal text is cut at 500
+#     (title) and 2000 (description) characters instead of 200 and 300.
+REWRITE_PROMPT_VERSION = "rewrite-v5"
+
+# How much of each signal the prompt shows. A figure past the cut is never read.
+SIGNAL_TITLE_MAX_CHARS = 500
+SIGNAL_DESCRIPTION_MAX_CHARS = 2000
 
 # The most places a title names before Location. An event with more is in
 # many places: its title is the area alone.
@@ -30,7 +36,7 @@ You are a humanitarian intelligence analyst for the CLEAR early warning system.
 
 Given a set of signals (news / reports / posts) that have ALREADY been grouped
 into a single event, produce a concise title + description and — when the text
-supports it — extract severity and population displaced.
+supports it — extract severity, casualties, people affected and people displaced.
 
 You MUST respond with valid JSON only — no markdown, no explanation."""
 
@@ -83,6 +89,17 @@ Guidelines:
     1=minimal, 2=low, 3=moderate, 4=high, 5=critical.
     Base on the WHOLE event (all signals), not the worst single word. Return
     null only if you truly can't judge.
+- casualties (integer or null):
+    The maximum number of people KILLED mentioned across any of the signals.
+    The signals report the same event, so take the largest count one signal
+    gives; never add up counts from different signals. Count deaths only: do
+    NOT count the injured, missing or abducted. Return null if no signal
+    mentions a death count. Never estimate one.
+- population_affected (integer or null):
+    The maximum number of people AFFECTED mentioned across any of the signals:
+    a count the text gives as people affected, impacted or in need. Do NOT
+    count deaths or displaced people here, and do NOT use the population of a
+    place. Return null if no signal mentions a count of people affected.
 - population_displaced (integer or null):
     The maximum number of people FORCED TO FLEE / displaced mentioned across
     any of the signals. Include refugees, IDPs, evacuees. Do NOT count deaths,
@@ -101,6 +118,8 @@ Respond with this exact JSON:
   "title": "<short descriptive title>",
   "description": "<1-2 sentence summary>",
   "severity": <integer 1-5 or null>,
+  "casualties": <integer or null>,
+  "population_affected": <integer or null>,
   "population_displaced": <integer or null>,
   "start_date": "<YYYY-MM-DD or null>"
 }}
@@ -119,9 +138,9 @@ def build_rewrite_prompt(
         src = (s.get("source") or {}).get("name") or ""
         published = s.get("publishedAt") or ""
         header = f"{i}. [{src}] {published}" if src else f"{i}. {published}"
-        lines.append(f"{header}\n   title: {title[:200]}")
+        lines.append(f"{header}\n   title: {title[:SIGNAL_TITLE_MAX_CHARS]}")
         if desc:
-            lines.append(f"   desc:  {desc[:300]}")
+            lines.append(f"   desc:  {desc[:SIGNAL_DESCRIPTION_MAX_CHARS]}")
     signals_block = "\n".join(lines) if lines else "(no signals)"
 
     return USER_PROMPT_TEMPLATE.format(
