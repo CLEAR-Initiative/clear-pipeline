@@ -15,8 +15,7 @@ PATHSPECS = ("src/*.py", "tests/*.py")
 RUFF_VERSION = "0.16.9"
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 CODES = r"[A-Z]+[0-9]+(?:\s*,\s*[A-Z]+[0-9]+)*"
-MARKER = re.compile(rf"\s*(?:noqa(?::\s*{CODES})?|ruff:\s*noqa:\s*{CODES})\s*", re.IGNORECASE)
-CODING = re.compile(r"#.*coding[:=]")
+MARKER = re.compile(rf"#\s*(?:noqa(?::\s*{CODES})?|ruff:\s*noqa:\s*{CODES})\s*", re.IGNORECASE)
 HOW_TO_FIX = {
     "comment": (
         "Delete the comment. Put the reason in the commit message, and a decision "
@@ -51,27 +50,15 @@ def added_lines(diff: str) -> dict[str, set[int]]:
     return {path: rows for path, rows in added.items() if rows}
 
 
-def is_marker(text: str) -> bool:
-    parts = text.split("#")[1:]
-    return bool(parts) and all(MARKER.fullmatch(part) for part in parts)
-
-
 def comments(src: str, rows: set[int]) -> list[int]:
-    found = []
-    for tok in tokenize.generate_tokens(io.StringIO(src).readline):
-        if tok.type != tokenize.COMMENT or tok.start[0] not in rows:
-            continue
-        row = tok.start[0]
-        if row == 1 and tok.string.startswith("#!"):
-            continue
-        if row <= 2 and CODING.match(tok.string):
-            continue
-        if not is_marker(tok.string):
-            found.append(row)
-    return found
+    return [
+        tok.start[0]
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline)
+        if tok.type == tokenize.COMMENT and tok.start[0] in rows and not MARKER.fullmatch(tok.string)
+    ]
 
 
-def docstrings(src: str, rows: set[int]) -> list[int]:
+def bare_strings(src: str, rows: set[int]) -> list[int]:
     return sorted(
         node.lineno
         for node in ast.walk(ast.parse(src))
@@ -108,7 +95,7 @@ def violations(base: str) -> list[tuple[str, int, str]]:
     for path, rows in added.items():
         src = (ROOT / path).read_text()
         found += [(path, row, "comment") for row in comments(src, rows)]
-        found += [(path, row, "docstring") for row in docstrings(src, rows)]
+        found += [(path, row, "docstring") for row in bare_strings(src, rows)]
     if added:
         found += [(path, row, "unused marker") for path, row in unused_markers(added)]
     return sorted(found)

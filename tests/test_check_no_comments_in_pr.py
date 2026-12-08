@@ -34,18 +34,13 @@ def test_only_markers_ruff_can_prove_unused_pass():
     assert check.comments("x = 1  # type: ignore[misc]  # noqa: F401\n", {1}) == [1]
 
 
-def test_shebang_and_coding_lines_are_not_comments():
-    src = "#!/usr/bin/env python\n# -*- coding: utf-8 -*-\nx = 1\n"
-    assert check.comments(src, {1, 2, 3}) == []
-
-
 def test_docstring_is_found_when_only_its_last_line_is_added():
     src = 'def f():\n    """a\n    b"""\n'
-    assert check.docstrings(src, {3}) == [2]
+    assert check.bare_strings(src, {3}) == [2]
 
 
 def test_string_argument_is_not_a_docstring():
-    assert check.docstrings('print("a")\n', {1}) == []
+    assert check.bare_strings('print("a")\n', {1}) == []
 
 
 def test_added_lines_reads_the_new_side_of_each_hunk():
