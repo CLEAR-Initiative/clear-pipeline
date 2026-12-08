@@ -12,7 +12,7 @@ class FakeApi:
     def __init__(self, members, state=None):
         self.members = members
         self.state = {"id": "e1", "title": "Old title", "description": "Old desc", "severity": 3,
-                      "types": ["rc"], "rewriteMembersHash": None,
+                      "types": ["ot"], "rewriteMembersHash": None,
                       "generalLocation": {"name": "El Fasher"}, **(state or {})}
         self.writes: list[dict] = []
         self.snapshots: list[list[dict]] = []
