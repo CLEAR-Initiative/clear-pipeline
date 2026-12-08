@@ -12,6 +12,7 @@ from clear_pipeline.defs.signals.connectors import (
     LocatingSource,
     SignalView,
 )
+from clear_pipeline.providers.event_extraction import ExtractedEvent
 from clear_pipeline.providers.llm import LLMUnavailableError
 from clear_pipeline.providers.location import LocationsUnavailableError, PlacedBy, Placement
 from clear_pipeline.providers.iom_dtm_flash_alerts import (
@@ -231,6 +232,53 @@ def test_signal_input_without_country_sends_neither():
     signal_input = build_iom_dtm_flash_alert_signal_input(parse_record(_raw()), "source-1", None)
     assert "locationId" not in signal_input
     assert "countryIds" not in signal_input
+
+
+def _parsed() -> dict:
+    record = parse_record(_raw())
+    assert record is not None
+    return record
+
+
+def _extracted(countries: list[str] | None = None) -> ExtractedEvent:
+    return ExtractedEvent(
+        event_name="Displacement in Kordofan",
+        event_type="displacement",
+        relevance="RELEVANT",
+        severity=4,
+        start_date="2026-01-01",
+        start_date_accuracy="Day",
+        end_date="2026-01-31",
+        end_date_accuracy="Day",
+        event_magnitude=219319,
+        magnitude_unit="people",
+        countries=countries or [],
+    )
+
+
+def test_signal_input_takes_severity_and_magnitude_from_event_extraction():
+    with patch(f"{_PROVIDER}.extract_event", return_value=_extracted()) as extract:
+        signal_input = build_iom_dtm_flash_alert_signal_input(_parsed(), "source-1", "loc-sdn")
+    assert extract.call_args.kwargs["country"] == "Sudan"
+    assert signal_input["severity"] == 4
+    assert signal_input["magnitude"] == 219319
+    assert signal_input["magnitudeUnit"] == "people"
+
+
+def test_signal_input_keeps_the_flash_alert_period_and_country_over_event_extraction():
+    with patch(f"{_PROVIDER}.extract_event", return_value=_extracted(countries=["Chad"])), \
+            patch("clear_pipeline.providers.event_extraction.resolve_country_location_id", return_value="loc-tcd"):
+        signal_input = build_iom_dtm_flash_alert_signal_input(_parsed(), "source-1", "loc-sdn")
+    assert signal_input["startDate"] == "2025-10-25"
+    assert signal_input["endDate"] == "2026-06-23"
+    assert signal_input["countryIds"] == ["loc-sdn"]
+
+
+def test_signal_input_has_no_severity_when_event_extraction_fails():
+    with patch(f"{_PROVIDER}.extract_event", return_value=None):
+        signal_input = build_iom_dtm_flash_alert_signal_input(_parsed(), "source-1", None)
+    assert "severity" not in signal_input
+    assert signal_input["startDate"] == "2025-10-25"
 
 
 def test_content_hash_tracks_the_pristine_record():

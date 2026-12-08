@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import redis
 
+from clear_pipeline.providers.event_extraction import extract_event, extracted_signal_fields
 from clear_pipeline.signals.config import settings
 
 logger = logging.getLogger(__name__)
@@ -194,6 +195,14 @@ def build_iom_dtm_flash_alert_signal_input(
     # No locationId: the drain locates the signal from its text (`IOMDTMFlashAlertsConnector.locate`).
     if country_id is not None:
         input_data["countryIds"] = [country_id]
+    extracted = extract_event(
+        title=record["title"],
+        description=record["field_summary"],
+        country=record.get("field_country1"),
+        log_tag=f"iom_dtm_flash_alerts:{record['external_id']}",
+    )
+    if extracted is not None:
+        input_data = {**extracted_signal_fields(extracted), **input_data}
     return input_data
 
 
