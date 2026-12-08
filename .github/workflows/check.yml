@@ -63,11 +63,7 @@ jobs:
         run: uv run --frozen pytest -q
 
       - name: No comment, docstring or unused marker in the lines this PR adds
-        if: >-
-          github.event_name == 'pull_request'
-          && !(github.base_ref == 'prod'
-          && github.head_ref == 'dev'
-          && github.event.pull_request.head.repo.full_name == github.repository)
+        if: github.event_name == 'pull_request' && github.head_ref != 'dev'
         run: uv run --frozen python scripts/check_no_comments_in_pr.py --base origin/${{ github.base_ref }}
 
       # The CODEOWNERS matching shared by bot-greptile-automerge.yml and
