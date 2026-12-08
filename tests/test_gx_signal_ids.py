@@ -160,7 +160,8 @@ def test_gold_rows_from_before_the_column_get_their_id_from_the_stored_external_
     from clear_pipeline.defs import iceberg_catalog
 
     h = Harness(tmp_path, HookedSource([]))
-    old_schema = Schema(*[f for f in iceberg_signals._SCHEMA.fields if f.name != "signalId"],
+    # The table as it was before signalId (field 16) and every later column.
+    old_schema = Schema(*[f for f in iceberg_signals._SCHEMA.fields if f.field_id < 16],
                         identifier_field_ids=[1])
     w, c = h._iceberg()
     with w, c:

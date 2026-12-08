@@ -122,8 +122,8 @@ class Harness:
             patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", self.catalog_uri),
         )
 
-    def poll(self, batch, *, event_type="conflict", district="d1", expect_success=True):
-        """`event_type`/`district`: what classify/geo assign every row this poll."""
+    def poll(self, batch, *, event_type="conflict", glide="cv", district="d1", expect_success=True):
+        """`event_type`/`glide`/`district`: what classify/geo assign every row this poll."""
         self.source._batches = [batch]
         self.source._poll_count = 0
         self.pg.calls.clear()
@@ -140,7 +140,7 @@ class Harness:
         ):
             classify.return_value.relevance = 0.9
             classify.return_value.type_level_2 = event_type
-            classify.return_value.disaster_types = ["cv"]
+            classify.return_value.disaster_types = [glide]
             result = dg.materialize(self.assets + self.checks, raise_on_error=expect_success)
         assert result.success is expect_success
         return result
@@ -427,7 +427,7 @@ def _drift_check(result):
 def test_revision_that_reclassifies_is_flagged_not_blocked(h):
     h.poll([_rec("a", h="h1")])
 
-    result = h.poll([_rec("a", h="h2")], event_type="flood", district="d2")
+    result = h.poll([_rec("a", h="h2")], event_type="flood", glide="fl", district="d2")
 
     assert h.pg.ops() == ["update"], "detection only: the revision still lands"
     meta = h.metadata(result, "gold")
@@ -436,10 +436,37 @@ def test_revision_that_reclassifies_is_flagged_not_blocked(h):
     assert not check.passed
     assert check.severity == dg.AssetCheckSeverity.WARN
     assert check.metadata["rows"].value == {
-        "a": {"districtKey": ["d1", "d2"], "eventType": ["conflict", "flood"]},
+        "a": {"districtKey": ["d1", "d2"], "glideCode": ["cv", "fl"]},
     }
     # Gold now holds the new key: the next identical revision is no drift.
-    assert _drift_check(h.poll([_rec("a", h="h3")], event_type="flood", district="d2")).passed
+    assert _drift_check(h.poll([_rec("a", h="h3")], event_type="flood", glide="fl", district="d2")).passed
+
+
+def test_a_new_level_3_type_under_the_same_level_2_is_drift(h):
+    # Air / drone strike and shelling share the level-2 type: the key is the code.
+    h.poll([_rec("a", h="h1")], event_type="explosions / remote violence", glide="rs")
+    result = h.poll([_rec("a", h="h2")], event_type="explosions / remote violence", glide="rm")
+    assert h.metadata(result, "gold")["type_drift"] == 1
+    assert _drift_check(result).metadata["rows"].value == {"a": {"glideCode": ["rs", "rm"]}}
+
+
+def test_a_new_level_2_name_under_the_same_code_is_not_drift(h):
+    h.poll([_rec("a", h="h1")], event_type="conflict")
+    result = h.poll([_rec("a", h="h2")], event_type="battles")
+    assert _drift_check(result).passed
+
+
+def test_a_stored_row_without_a_glide_code_is_unresolved_not_drift(h):
+    h.poll([_rec("a", h="h1")])
+    # A row stored before glideCode was kept reads back with none.
+    stored = iceberg_signals.grouping_keys
+    with patch.object(
+        iceberg_signals, "grouping_keys",
+        side_effect=lambda table, ids: {k: (d, None) for k, (d, _) in stored(table, ids).items()},
+    ):
+        result = h.poll([_rec("a", h="h2")], glide="fl")
+    assert _drift_check(result).passed
+    assert h.metadata(result, "gold")["drift_unresolved"] == 1
 
 
 def test_revision_under_the_same_key_passes(h):

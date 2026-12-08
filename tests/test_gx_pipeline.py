@@ -1016,6 +1016,7 @@ def test_gold_table_gains_new_columns_on_load(tmp_path, interrupted):
         assert "groupKey" in table.schema().column_names
         assert "retracted" in table.schema().column_names
         assert "pushedState" in table.schema().column_names
+        assert "glideCode" in table.schema().column_names
 
         unpushed = iceberg_signals.signals_to_sync(table, can_update=False)["create"]
         assert [row["externalId"] for row in unpushed] == ["pre-1"], \
