@@ -147,10 +147,10 @@ Branching, CI, review and ticket tracking are in [CONTRIBUTING.md](CONTRIBUTING.
   |---|---|
   | `translate_job`, `*_ingest`, `location_metadata_usgs` | 30 min |
   | `drain_analysis_requests_job`, `drain_analysis_automations_job`, `ground_hotline_enrich_job`, `ground_transcribe_job` | 15 min |
-  | `drain_tasks_job`, `<source>_gx` | 60 min |
+  | `drain_tasks_job`, `<source>_gx` (signal sources) | 60 min |
   | `location_metadata_daily`, `location_metadata_monthly` | 2 h |
   | `classify_group_job` | 3 h |
-  | `reliefweb_weekly_*`, manual document ingest, evals | instance default (6 h) |
+  | `reliefweb_gx`, `reliefweb_weekly_*`, manual document ingest, evals | 6 h |
 
 - **Orphaned-run reaper.** When the code-server container is replaced mid-run, its runs would stay `STARTED` forever. `orphaned_run_reaper_sensor` ([`defs/orphaned_runs.py`](src/clear_pipeline/defs/orphaned_runs.py)) fails them so their slots free up. The drains are idempotent, so the next sensor tick re-does the work.
 - **Task Worker.** `drain_tasks` claims Tasks from clear-api's generic Task queue (clear-api ADR-0010) using `CLEAR_WORKER_API_KEY`. New kinds of work are handlers registered with `@register_handler("<kind>")` in [`defs/tasks/worker.py`](src/clear_pipeline/defs/tasks/worker.py). No kind is registered today, so the sensor skips its ticks.
