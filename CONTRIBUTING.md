@@ -180,6 +180,11 @@ step until that box is ticked.
   ```bash
   CLEAR_API_URL=… CLEAR_API_KEY=… uv run --frozen python -m clear_pipeline.checks.data_sources
   ```
+- **A signal source is complete only when one real record reaches the screen.** The six conditions are in the [Release Standards, §6.2](https://www.exponential.im/w/clear/pages/cmvrxypy90005js08dekmnuzf): a connector for the name the signal is stored under, the `data_sources` row, a location, a severity, an event, and a row on the detection page. Check them on dev, then on prod, and list them as verify steps under **Manual deploy steps**. A green run and green tests do not show this. Three cases need care:
+  - **A gx source** (an adapter in `GX_SOURCES`, [`defs/gx_pipeline/sources.py`](src/clear_pipeline/defs/gx_pipeline/sources.py)) only creates the signal. The drain still needs a connector in `CONNECTORS` for it.
+  - **A source that resolves its name per record** (ReliefWeb stores each signal under the report's publisher) needs a connector that matches those names. The drain marks a signal with an unknown source name `FAILED`, with no log line ([clear #1939](https://www.exponential.im/w/clear/products/clear/tickets/1939)).
+  - **Severity.** The source's builder calls `extract_event`, or the source is on the drain-time severity list in [`defs/signals/stages.py`](src/clear_pipeline/defs/signals/stages.py). Tests do not show a missing call: `tests/conftest.py` makes `extract_event` return None ([clear #1943](https://www.exponential.im/w/clear/products/clear/tickets/1943)).
+- **Replacing a connector is one PR.** Put the delete and the rewrite in the same PR. If they must be two, the second PR lists each behaviour of the old code as kept or dropped.
 
 ## Environment variables
 

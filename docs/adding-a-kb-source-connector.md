@@ -217,6 +217,7 @@ Manual uploads keep the publisher marked trusted (reliability 4); `report_id` is
 - [ ] tests: path parity, connector fetch, fetch asset
 - [ ] `uv run pytest`, `uvx ruff check`, `dagster definitions validate -m clear_pipeline.definitions` all green
 - [ ] dev: materialize `<source>_fetch` for one country → sensor launches `kb_downstream_job` → zero new artifacts for already-processed reports
+- [ ] if the source also creates signals (ReliefWeb does, through the gx pipeline): the six conditions for a complete data source hold on dev ([Release Standards, §6.2](https://www.exponential.im/w/clear/pages/cmvrxypy90005js08dekmnuzf))
 
 ## File map
 

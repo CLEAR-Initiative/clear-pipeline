@@ -26,4 +26,11 @@ own each step until prod is ticked. Example:
 
 Better still, make it code: a row that code looks up by name ships as a
 migration, never only in clear-api seed.ts.
+
+If this PR adds, removes or rewrites a data source, also list the verify steps
+(Release Standards, section 6.2), each with a dev and a prod checkbox:
+
+1. After one full run, count the source's signals by status: none FAILED.
+2. Open three signals: each has a location, a severity and an event.
+3. Detection page, Signals tab, filter by the source: the signals show.
 -->
