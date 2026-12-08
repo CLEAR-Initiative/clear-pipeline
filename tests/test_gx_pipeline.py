@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets, gold_pool
+from clear_pipeline.defs.run_limits import MAX_RUNTIME_TAG
 from clear_pipeline.defs.gx_pipeline.sources import (
     GX_SOURCES,
     ACLEDGXSource,
@@ -61,6 +62,20 @@ def test_only_gx_only_jobs_are_polled():
         (sensor,) = sensors[src]
         assert sensor.job_name == f"{src}_gx"
         assert sensor.default_status == dg.DefaultSensorStatus.RUNNING
+
+
+def test_reliefweb_gx_job_gets_the_heavy_document_runtime_cap():
+    """ReliefWeb's gx run is a full document build (parse → classify → embed →
+    KB write + signals), so it overrides the factory's 60 min signal-drain cap
+    with the 6 h headroom the retiring weekly KB build had. The light signal
+    sources keep the 60 min default."""
+    def gx_job(source):
+        name = f"{source.source}_gx"
+        return next(d for d in build_gx_source_assets(source) if getattr(d, "name", None) == name)
+
+    sources = {s.source: s for s in GX_SOURCES}
+    assert gx_job(sources["reliefweb"]).tags[MAX_RUNTIME_TAG] == "21600"
+    assert gx_job(DataminrGXSource()).tags[MAX_RUNTIME_TAG] == "3600"
 
 
 def test_idmc_source_to_silver_input_is_pure_transform():

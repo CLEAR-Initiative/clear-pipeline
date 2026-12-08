@@ -17,6 +17,10 @@ class ReliefWebGXSource:
     raw_format: tuple[str, str] = ("json", "application/json")
     lookback_days: int = 7
     schedule_cron: str = "0 7 * * TUE"
+    # 6 h cap, overriding the factory's 60 min gx default: a document poll is heavy
+    # (parse → classify → embed → KB write across every report), the work the
+    # retiring weekly KB build did under the 6 h instance default.
+    max_runtime_seconds: int = 21600
     requires_data_source_row: bool = False
     resolves_district: bool = False
 
