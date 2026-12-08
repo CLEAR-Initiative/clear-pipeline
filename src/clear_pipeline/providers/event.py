@@ -867,20 +867,6 @@ def _match_and_act(
         # cached `target` may be stale); a failed rewrite keeps stored text.
         rewrite, signals = _rewrite_event(target_id, location_name, level_2)
         final_update = _rewrite_fields(signals, rewrite, fallback_severity=None)
-        # Severity is the max over the members, but only the newest
-        # REWRITE_MEMBERS were read. When the window is full, an older member may
-        # be the most severe one: keep the stored severity if it is higher, so
-        # the event does not lose it as newer, milder signals join. Recompute
-        # reads every member and writes the exact value.
-        stored_severity = target.get("severity")
-        if (
-            len(signals) >= REWRITE_MEMBERS
-            and stored_severity is not None
-            and final_update.get("severity") is not None
-            and stored_severity > final_update["severity"]
-        ):
-            final_update["severity"] = stored_severity
-            final_update["rank"] = stored_severity / 5.0
         # Subsequent-signal stats: add casualties to the running total, take
         # max() for populationAffected. Per-signal values prefer raw-extracted
         # actuals (ACLED fatalities, GDACS population, Dataminr regex) and
@@ -933,6 +919,20 @@ def _match_and_act(
             )
             final_update["startedAt"] = None
 
+        # Severity is the max over the members, but only the newest
+        # REWRITE_MEMBERS were read. When the window is full, an older member may
+        # be the most severe one: keep the stored severity if it is higher, so
+        # the event does not lose it as newer, milder signals join. Recompute
+        # reads every member and writes the exact value.
+        stored_severity = target.get("severity")
+        if (
+            len(signals) >= REWRITE_MEMBERS
+            and stored_severity is not None
+            and final_update.get("severity") is not None
+            and stored_severity > final_update["severity"]
+        ):
+            final_update["severity"] = stored_severity
+            final_update["rank"] = stored_severity / 5.0
         updated = update_event(target_id, final_update) if final_update else target
         _invalidate_events_cache()
         return updated
