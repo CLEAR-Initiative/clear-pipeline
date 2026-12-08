@@ -2,7 +2,7 @@
 
 Why: event-grouping has a race window between the cache read and the
 create_event call. Two Celery workers processing signals with the same
-(admin2, level_2) at the same moment both see "no matching event" and both
+(admin2, glide code) at the same moment both see "no matching event" and both
 create one → duplicate events.
 
 Strategy:
@@ -91,7 +91,7 @@ def redis_lock(
     stop with the process.
 
     Usage:
-        with redis_lock(f"group:{admin2}:{level_2}", ttl_seconds=20) as acquired:
+        with redis_lock(f"group:{admin2}:{glide_code}", ttl_seconds=20) as acquired:
             if not acquired:
                 return  # peer is handling it; bail out
             ... do the contested work ...

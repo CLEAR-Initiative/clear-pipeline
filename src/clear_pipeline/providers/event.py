@@ -273,7 +273,7 @@ ACTIVE_EVENTS_TTL = 300  # 5 min
 # How long an event stays "active" for incoming signals to attach to. Beyond
 # this, a new signal creates a fresh event instead of merging into an old one.
 # Shorter window = more distinct events, less risk of unrelated incidents
-# getting grouped just because they share district+type.
+# getting grouped just because they share district + level-3 type.
 ACTIVE_EVENTS_WINDOW_DAYS = 7
 
 
@@ -466,18 +466,21 @@ def _invalidate_events_cache() -> None:
     _redis.delete(ACTIVE_EVENTS_CACHE_KEY)
 
 
-def _event_matches(event: dict, target_admin2: str, target_level2: str) -> bool:
+def _event_matches(event: dict, target_admin2: str, target_code: str) -> bool:
     """True iff the event's primary location resolves to `target_admin2` AND
-    its PRIMARY type (`types[0]`) has level_2 == `target_level2`."""
+    its PRIMARY type (`types[0]`) is the glide code `target_code`.
+
+    The key is the level-3 type. Each code is one level-3 entry of the taxonomy,
+    so the code is compared rather than the level-3 name, which is not unique
+    ("other" is both `po` under conflict and `ot` under natural hazard)."""
     types: list[str] = event.get("types") or []
     if not types:
         return False
 
     # Match on the PRIMARY type only. Events are grouped and locked by their primary
-    # level_2 (see group_signal's lock_key = group:v2:{admin2}:{level_2}); matching a
+    # code (see group_signal's lock_key = group:v3:{admin2}:{glide_code}); matching a
     # SECONDARY multilabel code here would merge events the create path keeps apart.
-    code_l2 = code_to_level2_map()
-    if code_l2.get(types[0]) != target_level2:
+    if types[0] != target_code:
         return False
 
     # Event location — pick the first non-null, resolve its admin-2
@@ -703,15 +706,17 @@ def group_signal(
     glide_code: str | None = classification.disaster_types[0] if classification.disaster_types else None
     level_1: str | None = classification.type_level_1
     level_2: str | None = classification.type_level_2
+    level_3: str | None = classification.type_level_3
     confidence: float = classification.relevance
 
     logger.info(
-        "[GROUPING] Signal %s classified: l1=%s l2=%s code=%s confidence=%.3f",
-        signal_id, level_1, level_2, glide_code, confidence,
+        "[GROUPING] Signal %s classified: l1=%s l2=%s l3=%s code=%s confidence=%.3f",
+        signal_id, level_1, level_2, level_3, glide_code, confidence,
     )
 
+    # level_2 is still read: the rewrite prompt and the bootstrap title name it.
     if not level_2 or not glide_code:
-        logger.warning("[GROUPING] Classification has no usable level_2 — creating isolated event")
+        logger.warning("[GROUPING] Classification has no usable type — grouping as 'other'")
         level_2 = level_2 or "other"
         glide_code = glide_code or "ot"
 
@@ -728,12 +733,13 @@ def group_signal(
             signal_id,
         )
 
-    # ── 3. Lock on (admin2, level_2) to serialise cache-read-then-create ─
+    # ── 3. Lock on (admin2, level-3 code) to serialise cache-read-then-create ─
     # Two concurrent workers with signals in the same district+type would
     # otherwise both see no match and both call create_event. The lock gates
     # the critical section; the loser waits, re-reads the cache, and picks up
-    # the new event created by the winner.
-    lock_key = f"group:v2:{admin2_id or 'none'}:{level_2}"
+    # the new event created by the winner. The key is the glide code: one code
+    # per level-3 type (see _event_matches).
+    lock_key = f"group:v3:{admin2_id or 'none'}:{glide_code}"
 
     # ── Common metadata ────────────────────────────────────────────────
     now_iso = datetime.now(UTC).isoformat()
@@ -787,7 +793,7 @@ def group_signal(
     # The critical section runs create/update_event (up to 3×60s) + the rewrite
     # LLM call (90s × tenacity retries) — several minutes worst case. ttl_seconds
     # must exceed that or the lock expires mid-section and a concurrent worker
-    # creates a duplicate event for the same (admin2, level_2) — the exact race the
+    # creates a duplicate event for the same (admin2, glide code) — the exact race the
     # lock prevents. 360s matches the per-signal lock TTL and the drain's step
     # budget. wait_seconds = 20 still lets a fast first worker finish + invalidate
     # the cache before the next re-reads it.
@@ -834,7 +840,7 @@ def _match_and_act(
     active = _get_active_events()
     matches: list[dict] = []
     if admin2_id:
-        matches = [e for e in active if _event_matches(e, admin2_id, level_2)]
+        matches = [e for e in active if _event_matches(e, admin2_id, glide_code)]
 
     # ── 4a. ADD to most recent matching event ──────────────────────────
     if matches:
@@ -921,8 +927,8 @@ def _match_and_act(
 
     # ── 4b. CREATE new event ───────────────────────────────────────────
     logger.info(
-        "[GROUPING] No match for signal %s (admin2=%s l2=%s) — creating new event",
-        signal_id, admin2_id, level_2,
+        "[GROUPING] No match for signal %s (admin2=%s code=%s) — creating new event",
+        signal_id, admin2_id, glide_code,
     )
 
     # Event end (validTo): left null — we don't invent an end date. A new event

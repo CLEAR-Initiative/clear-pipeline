@@ -222,7 +222,7 @@ def test_grouping_gives_the_rewrite_the_district_when_the_signal_names_a_town(mo
         signal_description=None,
         signal_timestamp="2026-10-21T09:00:00+00:00",
         classification=SimpleNamespace(
-            disaster_types=["ac"], type_level_1="conflict", type_level_2="battles",
+            disaster_types=["ac"], type_level_1="conflict", type_level_2="battles", type_level_3="armed clash",
             relevance=0.9, summary="Clashes",
         ),
         created_signal={"id": "sig-1", "generalLocation": WAD_ASHANA},
