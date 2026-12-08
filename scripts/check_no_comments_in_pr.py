@@ -15,18 +15,7 @@ PATHSPECS = ("src/*.py", "tests/*.py")
 RUFF_VERSION = "0.16.9"
 HUNK = re.compile(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@")
 CODES = r"[A-Z]+[0-9]+(?:\s*,\s*[A-Z]+[0-9]+)*"
-RULES = r"\[[\w\s,-]+\]"
-MARKER = re.compile(
-    r"\s*(?:"
-    rf"noqa(?::\s*{CODES})?"
-    rf"|(?:type|ty|pyright|mypy):\s*ignore(?:{RULES})?"
-    r"|pragma:\s*no\s*(?:cover|branch)"
-    r"|fmt:\s*(?:off|on|skip)"
-    r"|isort:\s*(?:skip|skip_file|off|on)"
-    r"|ruff:\s*(?:noqa|isort:\s*skip)(?::\s*" + CODES + r")?"
-    r")\s*",
-    re.IGNORECASE,
-)
+MARKER = re.compile(rf"\s*(?:noqa(?::\s*{CODES})?|ruff:\s*noqa:\s*{CODES})\s*", re.IGNORECASE)
 CODING = re.compile(r"#.*coding[:=]")
 HOW_TO_FIX = {
     "comment": (

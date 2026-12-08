@@ -25,6 +25,15 @@ def test_bare_marker_passes_and_marker_with_a_reason_does_not():
     assert check.comments("x = 1  # noqa: E501 too long\n", {1}) == [1]
 
 
+def test_only_markers_ruff_can_prove_unused_pass():
+    assert check.comments("x = 1  # noqa\n", {1}) == []
+    assert check.comments("# ruff: noqa: F401\nx = 1\n", {1}) == []
+    assert check.comments("# ruff: noqa\nx = 1\n", {1}) == [1]
+    assert check.comments("x = 1  # fmt: skip\n", {1}) == [1]
+    assert check.comments("x = 1  # pyright: ignore\n", {1}) == [1]
+    assert check.comments("x = 1  # type: ignore[misc]  # noqa: F401\n", {1}) == [1]
+
+
 def test_shebang_and_coding_lines_are_not_comments():
     src = "#!/usr/bin/env python\n# -*- coding: utf-8 -*-\nx = 1\n"
     assert check.comments(src, {1, 2, 3}) == []
