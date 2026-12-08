@@ -270,10 +270,12 @@ _redis = redis.from_url(settings.redis_url, decode_responses=True)
 
 ACTIVE_EVENTS_CACHE_KEY = "events:active:v2"
 ACTIVE_EVENTS_TTL = 300  # 5 min
-# How long an event stays "active" for incoming signals to attach to. Beyond
-# this, a new signal creates a fresh event instead of merging into an old one.
-# Shorter window = more distinct events, less risk of unrelated incidents
-# getting grouped just because they share district + level-3 type.
+# How long an event stays "active" for incoming signals to attach to: while the
+# latest EVENT date among its signals (when the incident happened: `startDate`,
+# else `publishedAt`) is within this many days of now. Beyond it, a new signal
+# creates a fresh event instead of merging into an old one. Shorter window =
+# more distinct events, less risk of unrelated incidents getting grouped just
+# because they share district + level-3 type.
 ACTIVE_EVENTS_WINDOW_DAYS = 3
 
 
@@ -425,9 +427,12 @@ def _resolve_population_displaced(claude_value: int | None) -> int | None:
 
 
 def _get_active_events() -> list[dict]:
-    """Events whose newest Signal is within the last ACTIVE_EVENTS_WINDOW_DAYS
-    (3 days) — inside the 14-day stale-alert archival cutoff, so we don't
-    cluster into an event whose alert the nightly job is about to archive."""
+    """Events whose newest Signal was published within the last
+    ACTIVE_EVENTS_WINDOW_DAYS (3 days) — inside the 14-day stale-alert archival
+    cutoff, so we don't cluster into an event whose alert the nightly job is
+    about to archive. A superset of the open events: a signal's event date is
+    not after its publication, so an event whose latest event date is in the
+    window was also published in it. `_open_by_event_date` narrows it."""
     cached = _redis.get(ACTIVE_EVENTS_CACHE_KEY)
     if cached:
         return json.loads(cached)
@@ -509,6 +514,47 @@ def _later_iso(current: str | None, candidate: str) -> str:
         return candidate
     cand = parse(candidate)
     return candidate if cand is not None and cand > cur else current
+
+
+def _day(value: datetime) -> datetime:
+    """Midnight UTC of `value`'s day."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _signal_event_date(signal: dict) -> datetime | None:
+    """When a signal's incident happened: its `startDate`, else its
+    `publishedAt`, as midnight UTC of that day (day-granular, as `startDate` is)."""
+    for key in ("startDate", "publishedAt"):
+        value = signal.get(key)
+        if not value:
+            continue
+        try:
+            return _day(datetime.fromisoformat(str(value).replace("Z", "+00:00")))
+        except ValueError:
+            continue
+    return None
+
+
+def _open_by_event_date(events: list[dict], now: datetime | None = None) -> list[dict]:
+    """The events still open: the latest event date among their newest
+    REWRITE_MEMBERS signals is within ACTIVE_EVENTS_WINDOW_DAYS of today. An
+    event whose signals give no date keeps the publication-based answer of
+    `_get_active_events`."""
+    cutoff = _day((now or datetime.now(UTC)) - timedelta(days=ACTIVE_EVENTS_WINDOW_DAYS))
+    open_events = []
+    for event in events:
+        members = graphql.event_members(event["id"], first=REWRITE_MEMBERS)
+        dates = [d for d in (_signal_event_date(m) for m in members) if d is not None]
+        if not dates or max(dates) >= cutoff:
+            open_events.append(event)
+        else:
+            logger.info(
+                "[GROUPING] Event %s closed: latest event date %s is before %s",
+                event["id"], max(dates).date(), cutoff.date(),
+            )
+    return open_events
 
 
 def _most_recent(events: list[dict]) -> dict | None:
@@ -839,6 +885,7 @@ def _match_and_act(
     matches: list[dict] = []
     if admin2_id:
         matches = [e for e in active if _event_matches(e, admin2_id, glide_code)]
+        matches = _open_by_event_date(matches)
 
     # ── 4a. ADD to most recent matching event ──────────────────────────
     if matches:

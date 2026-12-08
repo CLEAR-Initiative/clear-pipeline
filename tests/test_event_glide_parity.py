@@ -66,6 +66,7 @@ def _fakes(store: Store):
         patch.object(ev, "update_event", side_effect=store.update_event),
         patch.object(ev, "_get_active_events", side_effect=lambda: [dict(e) for e in store.events.values()]),
         patch.object(ev, "_event_matches", return_value=True),  # one district, one level_2
+        patch.object(ev, "_open_by_event_date", side_effect=lambda events: events),
         patch.object(ev, "resolve_signal_admin2", return_value="d1"),
         patch.object(ev, "redis_lock", _lock),
         patch.object(ev, "_redis", MagicMock()),

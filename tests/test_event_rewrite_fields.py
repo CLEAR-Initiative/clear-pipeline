@@ -76,6 +76,7 @@ def group():
         with (
             patch.object(ev, "_get_active_events", return_value=[target] if target else []),
             patch.object(ev, "_event_matches", return_value=True),
+            patch.object(ev, "_open_by_event_date", side_effect=lambda events: events),
             patch.object(ev, "update_event", update_event),
             patch.object(ev, "create_event", create_event),
             patch.object(ev.graphql, "event_members", return_value=members),
