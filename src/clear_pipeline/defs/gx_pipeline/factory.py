@@ -614,9 +614,12 @@ def build_gx_source_assets(source: GXSource) -> list:
                 continue
             if last_touched < cutoff:
                 continue
-            district, event_type = row.get("districtKey"), row.get("eventType")
-            if district and event_type:
-                open_event_ids[(district, event_type)] = row["eventId"]
+            # Grouping key: the district and the primary glide code (one code per
+            # level-3 type), as providers/event.py groups. `eventType` (level 2)
+            # stays on the row for the router; it no longer decides a match.
+            district, glide_code = row.get("districtKey"), row.get("glideCode")
+            if district and glide_code:
+                open_event_ids[(district, glide_code)] = row["eventId"]
         return open_event_ids
 
     @dg.asset(
@@ -639,8 +642,8 @@ def build_gx_source_assets(source: GXSource) -> list:
 
         event_ids, outcomes = [], []
         for row in df.itertuples():
-            key = (row.districtKey, row.eventType)
-            if row.districtKey is None or row.eventType is None:
+            key = (row.districtKey, row.glideCode)
+            if row.districtKey is None or row.glideCode is None:
                 event_ids.append(str(uuid.uuid4()))
                 outcomes.append("new_event")
                 continue
