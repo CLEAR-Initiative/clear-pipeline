@@ -63,8 +63,10 @@ def bare_strings(src: str, rows: set[int]) -> list[int]:
         node.lineno
         for node in ast.walk(ast.parse(src))
         if isinstance(node, ast.Expr)
-        and isinstance(node.value, ast.Constant)
-        and isinstance(node.value.value, str)
+        and (
+            isinstance(node.value, ast.JoinedStr)
+            or isinstance(node.value, ast.Constant) and isinstance(node.value.value, (str, bytes))
+        )
         and rows.intersection(range(node.lineno, (node.end_lineno or node.lineno) + 1))
     )
 

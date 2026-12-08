@@ -43,6 +43,10 @@ def test_string_argument_is_not_a_docstring():
     assert check.bare_strings('print("a")\n', {1}) == []
 
 
+def test_bare_f_string_and_bytes_are_found_but_ellipsis_is_not():
+    assert check.bare_strings('f"""a {x}"""\nb"""b"""\n...\n', {1, 2, 3}) == [1, 2]
+
+
 def test_added_lines_reads_the_new_side_of_each_hunk():
     diff = "+++ b/src/a.py\n@@ -1,0 +2,3 @@\n@@ -9 +12 @@\n"
     assert check.added_lines(diff) == {"src/a.py": {2, 3, 4, 12}}
