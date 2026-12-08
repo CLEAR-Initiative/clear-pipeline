@@ -87,6 +87,13 @@ def test_sum_max_mean_rank(run):
     assert w["populationAffected"] is not None
 
 
+def test_retracted_member_is_not_counted(run):
+    # eventMembers only returns live members: the retracted one is simply absent.
+    api = FakeApi([m("a", casualties=10)])
+    run(api)
+    assert api.writes[-1]["casualties"] == 10
+
+
 def test_zero_live_members_clears_aggregates_without_llm(run):
     api = FakeApi([])
     called, llm, _ = run(api)
@@ -110,13 +117,12 @@ def test_membership_change_runs_one_rewrite_and_stores_the_hash(run):
 
 def test_rewrite_without_figures_clears_them(run):
     # Absolute write: a stored figure may have come from a now-retracted member.
-    # A member's own casualties field is not read: the figures come from the text.
     class NoFigureLLM(FakeLLM):
         def complete_structured(self, *, system, user, schema):
             self.calls.append(user)
             return schema(title="New title", description="New desc", severity=4)
 
-    api = FakeApi([m("a", casualties=10)], {"types": ["ba"]})
+    api = FakeApi([m("a")], {"types": ["ba"]})
     run(api, NoFigureLLM())
     w = api.writes[-1]
     for figure in ("casualties", "populationAffected", "populationDisplaced"):
@@ -128,6 +134,13 @@ def test_figures_come_from_the_rewrite(run):
     run(api)
     w = api.writes[-1]
     assert (w["casualties"], w["populationAffected"], w["populationDisplaced"]) == (15, "900", "1200")
+
+
+def test_connector_casualties_win_over_the_rewrite(run):
+    # ACLED fatalities / INSO killed: the rewrite's 15 is not used.
+    api = FakeApi([m("a", casualties=4), m("b", day=2, casualties=None)])
+    run(api)
+    assert api.writes[-1]["casualties"] == 4
 
 
 def test_unchanged_membership_makes_no_llm_call_and_keeps_text(run):
@@ -157,9 +170,9 @@ def test_idempotent(run):
     first = dict(api.writes[-1])
     called, llm, _ = run(api)
     assert called is False and llm.calls == []
-    for key in ("severity", "rank"):
+    for key in ("casualties", "severity", "rank"):
         assert api.writes[-1][key] == first[key]
-    for key in ("casualties", "populationAffected", "populationDisplaced"):
+    for key in ("populationAffected", "populationDisplaced"):
         assert key not in api.writes[-1]  # no rewrite: the stored figures stay
 
 
@@ -196,16 +209,17 @@ def test_change_outside_the_newest_50_makes_no_llm_call(run):
     api.members[0] = {**members[0], "casualties": 9, "revision": 1}  # the oldest: not in the prompt
     called, llm, _ = run(api)
     assert called is False and llm.calls == []
-    assert "casualties" not in api.writes[-1]  # no rewrite: the stored figure stays
+    assert api.writes[-1]["casualties"] == 59  # aggregates still cover every member
 
 
-def test_rewrite_prompt_takes_the_50_newest(run):
+def test_rewrite_prompt_takes_the_50_newest_but_aggregates_cover_all(run):
     members = [m(f"s{i:02d}", day=1 + i % 28, casualties=1) for i in range(60)]
     for i, member in enumerate(members):
         member["publishedAt"] = f"2026-09-01T00:{i:02d}:00Z"
     api = FakeApi(members)
     _, llm, _ = run(api)
     assert api.member_calls == [None, 50]
+    assert api.writes[-1]["casualties"] == 60
     prompt = llm.calls[0]
     assert "2026-09-01T00:59:00Z" in prompt and "2026-09-01T00:10:00Z" in prompt
     assert "2026-09-01T00:09:00Z" not in prompt
@@ -218,7 +232,8 @@ def test_llm_failure_writes_deterministic_fields_only_then_raises(run):
     assert str(raised.value.__cause__) == "LLM down"
     api.redis.delete.assert_called_with(ev.ACTIVE_EVENTS_CACHE_KEY)
     w = api.writes[-1]
-    for key in ("title", "description", "rewriteMembersHash", "casualties", "populationAffected"):
+    assert w["casualties"] == 7
+    for key in ("title", "description", "rewriteMembersHash", "populationAffected"):
         assert key not in w, "text and figures kept, hash not advanced, so the next run retries"
     assert api.state["title"] == "Old title"
 
@@ -235,6 +250,7 @@ def test_write_carries_the_member_snapshot_the_totals_came_from(run):
     api = FakeApi([m("a", revision=2, casualties=1), m("b", day=2, revision=5, casualties=2)])
     run(api)
     assert [(s["id"], s["revision"]) for s in api.snapshots[-1]] == [("b", 5), ("a", 2)]
+    assert api.writes[-1]["casualties"] == 3
 
 
 def test_stale_members_propagates_over_an_llm_failure_and_invalidates_the_cache(run):

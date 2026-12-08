@@ -95,8 +95,8 @@ def _group(store: Store, sid: str, glides: list[str], *, casualties=None, day=1)
 
 def test_recompute_reproduces_grouping_for_unchanged_mixed_glide_members():
     # Battles, mixed level_3: `bo` creates the event; `ba` joins with its own
-    # casualty count (not read: figures come from the text); a third signal has
-    # no glide, so grouping records "ot".
+    # connector casualty count, which wins over the rewrite's; a third signal
+    # has no glide, so grouping records "ot".
     store = Store()
     fakes = _fakes(store)
     for f in fakes:

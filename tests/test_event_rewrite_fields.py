@@ -68,10 +68,23 @@ def test_rewrite_without_displacement_leaves_it_out():
 
 
 def test_rewrite_without_casualties_or_affected_leaves_them_out():
-    # No historical per-event-type value fills them, and a member's own
-    # casualties field is not read.
-    out = ev._rewrite_fields([m("a", casualties=12)], rewrite(casualties=None, population_affected=0), None)
+    # No historical per-event-type value fills them.
+    out = ev._rewrite_fields([m("a")], rewrite(casualties=None, population_affected=0), None)
     assert "casualties" not in out and "populationAffected" not in out
+
+
+def test_connector_casualties_are_summed_and_win_over_the_rewrite():
+    # Each ACLED / INSO row is its own recorded incident: their deaths add up.
+    out = ev._rewrite_fields([m("a", casualties=10), m("b", casualties=5), m("c")], rewrite(casualties=99), None)
+    assert out["casualties"] == 15
+
+
+def test_connector_casualties_are_written_without_a_rewrite():
+    assert ev._rewrite_fields([m("a", casualties=3)], None, None)["casualties"] == 3
+
+
+def test_a_zero_connector_count_does_not_block_the_rewrite():
+    assert ev._rewrite_fields([m("a", casualties=0)], rewrite(casualties=6), None)["casualties"] == 6
 
 
 def test_rewrite_figures_map_to_the_event_fields():

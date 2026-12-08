@@ -430,6 +430,15 @@ def _aggregate_signal_event_fields(members: list[dict], *, absolute: bool = Fals
     return out
 
 
+def _connector_casualties(members: list[dict]) -> int | None:
+    """The deaths connectors sent as a field on the members (ACLED `fatalities`,
+    INSO `killed`, Dataminr's build-time regex), summed: each such row is its own
+    recorded incident. None when no member has a positive count; the rewrite's
+    figure is used only then."""
+    counts = [m["casualties"] for m in members if (m.get("casualties") or 0) > 0]
+    return sum(counts) if counts else None
+
+
 def _rewrite_fields(
     members: list[dict],
     rewrite: EventRewrite | None,
@@ -440,9 +449,10 @@ def _rewrite_fields(
     """Event fields derived from ``members`` and an optional rewrite, shared by
     grouping and recompute. Severity/rank only when a severity resolves (the
     members' known severities, else the rewrite's, else ``fallback_severity``);
-    text and the figures (casualties, people affected, people displaced) only
-    from a successful rewrite, each only when it gives one (ADR-0010: unknown
-    stays null). Never returns nulls."""
+    text and the figures (casualties, people affected, people displaced) from a
+    successful rewrite, each only when it gives one (ADR-0010: unknown stays
+    null). Casualties a connector sent as a field win over the rewrite's
+    (``_connector_casualties``). Never returns nulls."""
     claude = rewrite.severity if rewrite and rewrite.severity is not None else fallback_severity
     severity = _compute_event_severity(members, claude) if members else None
     out: dict = {}
@@ -461,6 +471,9 @@ def _rewrite_fields(
         displaced = _reported_count(rewrite.population_displaced)
         if displaced is not None:
             out["populationDisplaced"] = str(displaced)
+    connector_casualties = _connector_casualties(members)
+    if connector_casualties is not None:
+        out["casualties"] = connector_casualties
     # Roll the per-signal extracted fields up to the event (end date + accuracy,
     # start accuracy, magnitude, actors, country ids). Additive for grouping;
     # absolute (clears unsupported fields) on recompute.
