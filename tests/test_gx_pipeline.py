@@ -7,6 +7,7 @@ guards against) that a pure-function unit test would miss.
 """
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1015,6 +1016,7 @@ def test_gold_table_gains_new_columns_on_load(tmp_path, interrupted):
         assert "groupKey" in table.schema().column_names
         assert "retracted" in table.schema().column_names
         assert "pushedState" in table.schema().column_names
+        assert "glideCode" in table.schema().column_names
 
         unpushed = iceberg_signals.signals_to_sync(table, can_update=False)["create"]
         assert [row["externalId"] for row in unpushed] == ["pre-1"], \
@@ -1299,3 +1301,59 @@ def test_reliefweb_gx_has_a_stopped_weekly_schedule_not_a_poll_sensor():
     assert not [d for d in defs if isinstance(d, dg.SensorDefinition)]  # no poll sensor
     # A source without a schedule_cron (FakeSource) gets no schedule.
     assert not [d for d in build_gx_source_assets(FakeSource()) if isinstance(d, dg.ScheduleDefinition)]
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Grouping key (`<source>_temporal`): district + primary glide code (one code
+# per level-3 type), as providers/event.py groups — not the level-2 eventType.
+# ══════════════════════════════════════════════════════════════════════════
+
+
+def _run_temporal(rows, open_events=None):
+    defs_list = build_gx_source_assets(FakeSource())
+    temporal = next(
+        d for d in defs_list
+        if isinstance(d, dg.AssetsDefinition) and "fakesrc_temporal" in [k.to_user_string() for k in d.keys]
+    )
+    open_df = pd.DataFrame(open_events or [], columns=["eventId", "districtKey", "eventType", "glideCode",
+                                                       "lastSignalCreatedAt"])
+    with patch("clear_pipeline.defs.gx_pipeline.factory.iceberg_events.current_events_df", return_value=open_df):
+        return temporal(context=dg.build_asset_context(), geo_df=pd.DataFrame(rows))
+
+
+def _geo_row(district, event_type, glide):
+    return {"districtKey": district, "eventType": event_type, "glideCode": glide}
+
+
+def test_temporal_same_level_2_other_level_3_makes_two_events():
+    # Air / drone strike and shelling share the level-2 type.
+    out = _run_temporal([
+        _geo_row("d1", "explosions / remote violence", "rs"),
+        _geo_row("d1", "explosions / remote violence", "rm"),
+    ])
+    assert list(out["matchOutcome"]) == ["new_event", "new_event"]
+    assert out["eventId"][0] != out["eventId"][1]
+
+
+def test_temporal_same_district_and_code_merges_within_a_batch():
+    out = _run_temporal([
+        _geo_row("d1", "explosions / remote violence", "rs"),
+        _geo_row("d1", "explosions / remote violence", "rs"),
+    ])
+    assert list(out["matchOutcome"]) == ["new_event", "merged"]
+    assert out["eventId"][0] == out["eventId"][1]
+
+
+def test_temporal_merges_into_an_open_gold_event_by_code():
+    recent = datetime.now(UTC).isoformat()
+    out = _run_temporal(
+        [_geo_row("d1", "explosions / remote violence", "rs")],
+        open_events=[
+            {"eventId": "evt-rm", "districtKey": "d1", "eventType": "explosions / remote violence",
+             "glideCode": "rm", "lastSignalCreatedAt": recent},
+            {"eventId": "evt-rs", "districtKey": "d1", "eventType": "explosions / remote violence",
+             "glideCode": "rs", "lastSignalCreatedAt": recent},
+        ],
+    )
+    assert list(out["eventId"]) == ["evt-rs"]
+    assert list(out["matchOutcome"]) == ["merged"]

@@ -614,9 +614,12 @@ def build_gx_source_assets(source: GXSource) -> list:
                 continue
             if last_touched < cutoff:
                 continue
-            district, event_type = row.get("districtKey"), row.get("eventType")
-            if district and event_type:
-                open_event_ids[(district, event_type)] = row["eventId"]
+            # Grouping key: the district and the primary glide code (one code per
+            # level-3 type), as providers/event.py groups. `eventType` (level 2)
+            # stays on the row for the router; it no longer decides a match.
+            district, glide_code = row.get("districtKey"), row.get("glideCode")
+            if district and glide_code:
+                open_event_ids[(district, glide_code)] = row["eventId"]
         return open_event_ids
 
     @dg.asset(
@@ -639,8 +642,8 @@ def build_gx_source_assets(source: GXSource) -> list:
 
         event_ids, outcomes = [], []
         for row in df.itertuples():
-            key = (row.districtKey, row.eventType)
-            if row.districtKey is None or row.eventType is None:
+            key = (row.districtKey, row.glideCode)
+            if row.districtKey is None or row.glideCode is None:
                 event_ids.append(str(uuid.uuid4()))
                 outcomes.append("new_event")
                 continue
@@ -713,6 +716,7 @@ def build_gx_source_assets(source: GXSource) -> list:
                 "eventId": row.eventId,
                 "relevanceScore": row.relevanceScore,
                 "eventType": row.eventType,
+                "glideCode": getattr(row, "glideCode", None),
                 "districtKey": row.districtKey,
                 "matchOutcome": row.matchOutcome,
                 "createdAt": now_iso,
@@ -736,8 +740,10 @@ def build_gx_source_assets(source: GXSource) -> list:
         for row in signal_rows:
             if row["externalId"] not in stored:
                 continue
-            old = dict(zip(("districtKey", "eventType"), stored[row["externalId"]], strict=True))
-            if None in old.values() or row["districtKey"] is None or row["eventType"] is None:
+            # The grouping key: district and glide code. A row stored before
+            # glideCode was kept has none, so it is unresolved, not drifted.
+            old = dict(zip(("districtKey", "glideCode"), stored[row["externalId"]], strict=True))
+            if None in old.values() or row["districtKey"] is None or row.get("glideCode") is None:
                 unresolved += 1
                 continue
             changed = {f: [old[f], row[f]] for f in old if old[f] != row[f]}
@@ -800,7 +806,7 @@ def build_gx_source_assets(source: GXSource) -> list:
             metadata.update({
                 "signals_revised": len(push_state),
                 "district_drift": sum("districtKey" in c for c in drift.values()),
-                "type_drift": sum("eventType" in c for c in drift.values()),
+                "type_drift": sum("glideCode" in c for c in drift.values()),
                 "drift_unresolved": unresolved,
             })
         yield dg.Output(pd.DataFrame(signal_rows), metadata=metadata)

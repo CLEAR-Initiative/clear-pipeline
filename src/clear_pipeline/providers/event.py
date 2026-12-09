@@ -270,11 +270,13 @@ _redis = redis.from_url(settings.redis_url, decode_responses=True)
 
 ACTIVE_EVENTS_CACHE_KEY = "events:active:v2"
 ACTIVE_EVENTS_TTL = 300  # 5 min
-# How long an event stays "active" for incoming signals to attach to. Beyond
-# this, a new signal creates a fresh event instead of merging into an old one.
-# Shorter window = more distinct events, less risk of unrelated incidents
-# getting grouped just because they share district+type.
-ACTIVE_EVENTS_WINDOW_DAYS = 7
+# How long an event stays "active" for incoming signals to attach to: while the
+# latest EVENT date among its signals (when the incident happened: `startDate`,
+# else `publishedAt`) is within this many days of now. Beyond it, a new signal
+# creates a fresh event instead of merging into an old one. Shorter window =
+# more distinct events, less risk of unrelated incidents getting grouped just
+# because they share district + level-3 type.
+ACTIVE_EVENTS_WINDOW_DAYS = 3
 
 
 def _compute_event_severity(
@@ -282,20 +284,18 @@ def _compute_event_severity(
     claude_fallback: int | None,
 ) -> int | None:
     """Event-level severity rule:
-    - Average ONLY the signals that have a source severity (null = unknown, not
-      low — an unknown-severity signal still belongs to the event, it just isn't
-      counted in the mean). Clamp to 1-5.
+    - The MAX of the signals that have a source severity: an event is as severe
+      as its most severe report (null = unknown, not low — an unknown-severity
+      signal still belongs to the event, it just isn't counted). Clamp to 1-5.
     - Fall back to the Claude estimate ONLY when NO signal has a severity (it may
       itself be None → event severity stays null).
 
-    Averaging only known values matters after #95, where null severity is common
-    (Darfur24 news, ACLED with no fatalities, unmapped GDACS): discarding every
-    known severity the moment one null signal joins would, e.g., throw away a
-    GDACS red alert's 5 as soon as a Darfur24 article attaches to the same event.
+    Reading only known values matters after #95, where null severity is common
+    (Darfur24 news, ACLED with no fatalities, unmapped GDACS).
     """
     known = [s["severity"] for s in signals if s.get("severity") is not None]
     if known:
-        return max(1, min(5, round(sum(known) / len(known))))
+        return max(1, min(5, max(known)))
     return claude_fallback
 
 
@@ -427,9 +427,12 @@ def _resolve_population_displaced(claude_value: int | None) -> int | None:
 
 
 def _get_active_events() -> list[dict]:
-    """Events whose newest Signal is within the last ACTIVE_EVENTS_WINDOW_DAYS
-    (7 days) — inside the 14-day stale-alert archival cutoff, so we don't
-    cluster into an event whose alert the nightly job is about to archive."""
+    """Events whose newest Signal was published within the last
+    ACTIVE_EVENTS_WINDOW_DAYS (3 days) — inside the 14-day stale-alert archival
+    cutoff, so we don't cluster into an event whose alert the nightly job is
+    about to archive. A superset of the open events: a signal's event date is
+    not after its publication, so an event whose latest event date is in the
+    window was also published in it. `_open_by_event_date` narrows it."""
     cached = _redis.get(ACTIVE_EVENTS_CACHE_KEY)
     if cached:
         return json.loads(cached)
@@ -466,18 +469,21 @@ def _invalidate_events_cache() -> None:
     _redis.delete(ACTIVE_EVENTS_CACHE_KEY)
 
 
-def _event_matches(event: dict, target_admin2: str, target_level2: str) -> bool:
+def _event_matches(event: dict, target_admin2: str, target_code: str) -> bool:
     """True iff the event's primary location resolves to `target_admin2` AND
-    its PRIMARY type (`types[0]`) has level_2 == `target_level2`."""
+    its PRIMARY type (`types[0]`) is the glide code `target_code`.
+
+    The key is the level-3 type. Each code is one level-3 entry of the taxonomy,
+    so the code is compared rather than the level-3 name, which is not unique
+    ("other" is both `po` under conflict and `ot` under natural hazard)."""
     types: list[str] = event.get("types") or []
     if not types:
         return False
 
     # Match on the PRIMARY type only. Events are grouped and locked by their primary
-    # level_2 (see group_signal's lock_key = group:v2:{admin2}:{level_2}); matching a
+    # code (see group_signal's lock_key = group:v3:{admin2}:{glide_code}); matching a
     # SECONDARY multilabel code here would merge events the create path keeps apart.
-    code_l2 = code_to_level2_map()
-    if code_l2.get(types[0]) != target_level2:
+    if types[0] != target_code:
         return False
 
     # Event location — pick the first non-null, resolve its admin-2
@@ -510,6 +516,47 @@ def _later_iso(current: str | None, candidate: str) -> str:
     return candidate if cand is not None and cand > cur else current
 
 
+def _day(value: datetime) -> datetime:
+    """Midnight UTC of `value`'s day."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _signal_event_date(signal: dict) -> datetime | None:
+    """When a signal's incident happened: its `startDate`, else its
+    `publishedAt`, as midnight UTC of that day (day-granular, as `startDate` is)."""
+    for key in ("startDate", "publishedAt"):
+        value = signal.get(key)
+        if not value:
+            continue
+        try:
+            return _day(datetime.fromisoformat(str(value).replace("Z", "+00:00")))
+        except ValueError:
+            continue
+    return None
+
+
+def _open_by_event_date(events: list[dict], now: datetime | None = None) -> list[dict]:
+    """The events still open: the latest event date among their newest
+    REWRITE_MEMBERS signals is within ACTIVE_EVENTS_WINDOW_DAYS of today. An
+    event whose signals give no date keeps the publication-based answer of
+    `_get_active_events`."""
+    cutoff = _day((now or datetime.now(UTC)) - timedelta(days=ACTIVE_EVENTS_WINDOW_DAYS))
+    open_events = []
+    for event in events:
+        members = graphql.event_members(event["id"], first=REWRITE_MEMBERS)
+        dates = [d for d in (_signal_event_date(m) for m in members) if d is not None]
+        if not dates or max(dates) >= cutoff:
+            open_events.append(event)
+        else:
+            logger.info(
+                "[GROUPING] Event %s closed: latest event date %s is before %s",
+                event["id"], max(dates).date(), cutoff.date(),
+            )
+    return open_events
+
+
 def _most_recent(events: list[dict]) -> dict | None:
     def ts(e: dict) -> str:
         return e.get("lastSignalCreatedAt") or e.get("firstSignalCreatedAt") or ""
@@ -517,7 +564,7 @@ def _most_recent(events: list[dict]) -> dict | None:
     return max(events, key=ts) if events else None
 
 
-# The rewrite prompt (and grouping's severity mean) reads at most this many
+# The rewrite prompt (and grouping's severity max) reads at most this many
 # live members, newest first.
 REWRITE_MEMBERS = 50
 
@@ -703,15 +750,17 @@ def group_signal(
     glide_code: str | None = classification.disaster_types[0] if classification.disaster_types else None
     level_1: str | None = classification.type_level_1
     level_2: str | None = classification.type_level_2
+    level_3: str | None = classification.type_level_3
     confidence: float = classification.relevance
 
     logger.info(
-        "[GROUPING] Signal %s classified: l1=%s l2=%s code=%s confidence=%.3f",
-        signal_id, level_1, level_2, glide_code, confidence,
+        "[GROUPING] Signal %s classified: l1=%s l2=%s l3=%s code=%s confidence=%.3f",
+        signal_id, level_1, level_2, level_3, glide_code, confidence,
     )
 
+    # level_2 is still read: the rewrite prompt and the bootstrap title name it.
     if not level_2 or not glide_code:
-        logger.warning("[GROUPING] Classification has no usable level_2 — creating isolated event")
+        logger.warning("[GROUPING] Classification has no usable type — grouping as 'other'")
         level_2 = level_2 or "other"
         glide_code = glide_code or "ot"
 
@@ -728,12 +777,13 @@ def group_signal(
             signal_id,
         )
 
-    # ── 3. Lock on (admin2, level_2) to serialise cache-read-then-create ─
+    # ── 3. Lock on (admin2, level-3 code) to serialise cache-read-then-create ─
     # Two concurrent workers with signals in the same district+type would
     # otherwise both see no match and both call create_event. The lock gates
     # the critical section; the loser waits, re-reads the cache, and picks up
-    # the new event created by the winner.
-    lock_key = f"group:v2:{admin2_id or 'none'}:{level_2}"
+    # the new event created by the winner. The key is the glide code: one code
+    # per level-3 type (see _event_matches).
+    lock_key = f"group:v3:{admin2_id or 'none'}:{glide_code}"
 
     # ── Common metadata ────────────────────────────────────────────────
     now_iso = datetime.now(UTC).isoformat()
@@ -787,7 +837,7 @@ def group_signal(
     # The critical section runs create/update_event (up to 3×60s) + the rewrite
     # LLM call (90s × tenacity retries) — several minutes worst case. ttl_seconds
     # must exceed that or the lock expires mid-section and a concurrent worker
-    # creates a duplicate event for the same (admin2, level_2) — the exact race the
+    # creates a duplicate event for the same (admin2, glide code) — the exact race the
     # lock prevents. 360s matches the per-signal lock TTL and the drain's step
     # budget. wait_seconds = 20 still lets a fast first worker finish + invalidate
     # the cache before the next re-reads it.
@@ -834,7 +884,8 @@ def _match_and_act(
     active = _get_active_events()
     matches: list[dict] = []
     if admin2_id:
-        matches = [e for e in active if _event_matches(e, admin2_id, level_2)]
+        matches = [e for e in active if _event_matches(e, admin2_id, glide_code)]
+        matches = _open_by_event_date(matches)
 
     # ── 4a. ADD to most recent matching event ──────────────────────────
     if matches:
@@ -915,14 +966,28 @@ def _match_and_act(
             )
             final_update["startedAt"] = None
 
+        # Severity is the max over the members, but only the newest
+        # REWRITE_MEMBERS were read. When the window is full, an older member may
+        # be the most severe one: keep the stored severity if it is higher, so
+        # the event does not lose it as newer, milder signals join. Recompute
+        # reads every member and writes the exact value.
+        stored_severity = target.get("severity")
+        if (
+            len(signals) >= REWRITE_MEMBERS
+            and stored_severity is not None
+            and final_update.get("severity") is not None
+            and stored_severity > final_update["severity"]
+        ):
+            final_update["severity"] = stored_severity
+            final_update["rank"] = stored_severity / 5.0
         updated = update_event(target_id, final_update) if final_update else target
         _invalidate_events_cache()
         return updated
 
     # ── 4b. CREATE new event ───────────────────────────────────────────
     logger.info(
-        "[GROUPING] No match for signal %s (admin2=%s l2=%s) — creating new event",
-        signal_id, admin2_id, level_2,
+        "[GROUPING] No match for signal %s (admin2=%s code=%s) — creating new event",
+        signal_id, admin2_id, glide_code,
     )
 
     # Event end (validTo): left null — we don't invent an end date. A new event

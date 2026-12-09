@@ -15,6 +15,7 @@ _COLUMNS = [
     "matchOutcome", "severity", "populationAffectedContribution",
     "casualtiesContribution", "createdAt", "pushedAt", "signalInputJson",
     "groupKey", "retracted", "pushedState", "signalId", "routeOccurrence",
+    "glideCode",
 ]
 
 _SCHEMA = Schema(
@@ -35,6 +36,7 @@ _SCHEMA = Schema(
     NestedField(15, "pushedState", StringType(), required=False),
     NestedField(16, "signalId", StringType(), required=False),
     NestedField(17, "routeOccurrence", BooleanType(), required=False),
+    NestedField(18, "glideCode", StringType(), required=False),
     identifier_field_ids=[1],
 )
 
@@ -141,10 +143,10 @@ def grouping_keys(table, external_ids: list[str]) -> dict[str, tuple[str | None,
         return {}
     df = table.scan(
         row_filter=In("externalId", external_ids),
-        selected_fields=("externalId", "districtKey", "eventType"),
+        selected_fields=("externalId", "districtKey", "glideCode"),
     ).to_pandas()
     return {
-        row["externalId"]: (_na_to_none(row["districtKey"]), _na_to_none(row["eventType"]))
+        row["externalId"]: (_na_to_none(row["districtKey"]), _na_to_none(row["glideCode"]))
         for row in df.to_dict("records")
     }
 
