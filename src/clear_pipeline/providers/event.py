@@ -535,7 +535,10 @@ def _set_event_figures(event_id: str, fields: dict, members: list[dict]) -> None
     if "rank" in fields:
         aggregates["rank"] = fields["rank"]
     else:
-        aggregates["rank"] = graphql.get_event_recompute_state(event_id)["rank"]
+        state = graphql.get_event_recompute_state(event_id)
+        if state is None:
+            return
+        aggregates["rank"] = state["rank"]
     if len(members) >= REWRITE_MEMBERS:
         members = graphql.event_members(event_id)
     try:
