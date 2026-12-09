@@ -1994,9 +1994,9 @@ query EventRecomputeState($id: String!) {
     severity
     types
     rewriteMembersHash
-    originLocation { name }
-    generalLocation { name }
-    destinationLocation { name }
+    originLocation { name level }
+    generalLocation { name level }
+    destinationLocation { name level }
   }
 }
 """

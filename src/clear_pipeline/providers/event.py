@@ -32,7 +32,14 @@ from clear_pipeline.providers.llm import make_llm_provider
 from clear_pipeline.providers.prompts.rewrite import (
     SYSTEM_PROMPT as REWRITE_SYSTEM,
 )
-from clear_pipeline.providers.prompts.rewrite import build_rewrite_prompt, clean_event_title
+from clear_pipeline.providers.prompts.rewrite import (
+    apply_type_label,
+    build_rewrite_prompt,
+    clean_event_title,
+    glide_level_3,
+    prompt_event_type,
+    type_label,
+)
 from clear_pipeline.providers.redis_lock import redis_lock
 from clear_pipeline.providers.signal import (
     earliest_onset_iso,
@@ -218,6 +225,10 @@ def _find_level2_among(ids: list[str]) -> str | None:
 _area_name_cache: dict[str, str] = {}
 
 
+# A location's level when it is a whole country.
+COUNTRY_LEVEL = 0
+
+
 def _event_area_name(admin2_id: str | None, primary: dict[str, Any] | None) -> str | None:
     """The name of the area an event covers, for the rewrite prompt.
 
@@ -229,7 +240,10 @@ def _event_area_name(admin2_id: str | None, primary: dict[str, Any] | None) -> s
     wrong town.
     """
     if not admin2_id:
-        return primary.get("name") if primary else None
+        # A country is never named: every reader works on one country.
+        if not primary or primary.get("level") == COUNTRY_LEVEL:
+            return None
+        return primary.get("name")
     if primary and primary.get("id") == admin2_id:
         return primary.get("name")
     if admin2_id in _area_name_cache:
@@ -572,7 +586,7 @@ REWRITE_MEMBERS = 50
 def _rewrite_event(
     event_id: str,
     location_name: str | None,
-    level_2_type: str | None,
+    glide_code: str | None,
     *,
     raise_errors: bool = False,
 ) -> tuple[EventRewrite | None, list[dict]]:
@@ -588,9 +602,10 @@ def _rewrite_event(
     if not signals:
         return None, []
 
+    level_3 = glide_level_3(glide_code)
     prompt = build_rewrite_prompt(
         location_name=location_name,
-        level_2_type=level_2_type,
+        event_type=prompt_event_type(level_3),
         # Newest members, listed oldest first.
         signals=list(reversed(signals)),
     )
@@ -601,6 +616,8 @@ def _rewrite_event(
         )
         # An Arabic spelling the signals do not write never reaches the event.
         result.title = clean_event_title(result.title, signals, location_name)
+        # One type is always written the same way, whatever word the model chose.
+        result.title = apply_type_label(result.title, level_3)
         return result, signals
     except Exception as e:
         if raise_errors:
@@ -912,7 +929,7 @@ def _match_and_act(
         # Now rewrite + derive severity + displacement across the full set.
         # No severity fallback: an absent key keeps the stored value (the
         # cached `target` may be stale); a failed rewrite keeps stored text.
-        rewrite, signals = _rewrite_event(target_id, location_name, level_2)
+        rewrite, signals = _rewrite_event(target_id, location_name, (target.get("types") or [glide_code])[0])
         final_update = _rewrite_fields(signals, rewrite, fallback_severity=None)
         # Subsequent-signal stats: add casualties to the running total, take
         # max() for populationAffected. Per-signal values prefer raw-extracted
@@ -1005,7 +1022,7 @@ def _match_and_act(
     event_location_id = admin2_id or (primary.get("id") if primary else None)
 
     # Bootstrap title/description from the signal; Claude will polish below.
-    boot_title = signal_title or f"{level_2.title()} in {location_name or 'unknown location'}"
+    boot_title = _boot_title(glide_code, location_name)
     boot_desc = signal_description or classification.summary
 
     # First-signal stats: casualties + populationAffected come from the
@@ -1046,7 +1063,7 @@ def _match_and_act(
 
     # Polish title/description + derive severity + displacement across the
     # event's full signal set (here, just the one we linked).
-    rewrite, signals = _rewrite_event(event["id"], location_name, level_2)
+    rewrite, signals = _rewrite_event(event["id"], location_name, glide_code)
     final_update = _rewrite_fields(signals, rewrite, fallback_severity=None)
 
     # casualties + populationAffected were already set at create_event() time
@@ -1087,8 +1104,16 @@ def _primary_location_name(event: dict) -> str | None:
     for key in ("originLocation", "generalLocation", "destinationLocation"):
         loc = event.get(key)
         if loc and loc.get("name"):
-            return loc["name"]
+            # A country is never named: every reader works on one country.
+            return None if loc.get("level") == COUNTRY_LEVEL else loc["name"]
     return None
+
+
+def _boot_title(glide_code: str, location_name: str | None) -> str:
+    """A new event's title until the rewrite gives one, in the same shape:
+    "<event type> in <Location>", or the type alone with no Location."""
+    label = type_label(glide_level_3(glide_code)) or (code_to_level2_map().get(glide_code) or "other").capitalize()
+    return f"{label} in {location_name}" if location_name else label
 
 
 class EventRewriteFailed(Exception):
@@ -1140,11 +1165,10 @@ def recompute_event(
     rewrite_error: Exception | None = None
     if members and live_hash != state.get("rewriteMembersHash"):
         types = state.get("types") or []
-        level_2 = code_to_level2_map().get(types[0]) if types else None
         on_rewrite()
         try:
             rewrite, _ = _rewrite_event(
-                event_id, _primary_location_name(state), level_2, raise_errors=True,
+                event_id, _primary_location_name(state), types[0] if types else None, raise_errors=True,
             )
         except Exception as e:  # noqa: BLE001 — re-raised after the deterministic write
             rewrite_error = e

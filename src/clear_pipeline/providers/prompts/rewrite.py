@@ -11,6 +11,8 @@ Claude no longer makes clustering decisions.
 
 import re
 
+from clear_pipeline.providers.classify import code_to_level3_map
+
 # Bump whenever the prompt text changes.
 # v3: added `start_date` (event onset) — the LLM fallback for events.startedAt.
 # v4: the title names the places the signals name (with their Arabic spelling),
@@ -39,42 +41,55 @@ USER_PROMPT_TEMPLATE = """\
 Analyse this event.
 
 Location: {location_name}
-Event type: {level_2_type}
+Event type: {event_type}
 Signal count: {signal_count}
 
 Signals:
 {signals_block}
 
 Guidelines:
-- title: human-readable, no emojis, no quotes. Lead with the event type, then
-  the place. The last place in the title is the area on the Location line
+- title: human-readable, no emojis, no quotes. Always the same shape: the
+  event type, then the places: "<event type> in <places>, <Location>".
+  The last place in the title is the area on the Location line
   above. At most 80 characters, not counting Arabic spellings in parentheses.
-    * The area on the Location line is where the whole event is (a district,
-      a state or a country). Write its name as it is given. Do not leave it
+    * Start with the Event type line above, written exactly as it is given.
+      Never use another word for it, even one the signals use: "Air/drone
+      strike in Tawila, El Fasher", never "Drone strike in ..." or
+      "Explosions in ...".
+    * When the Event type ends with "...", complete it from the signals with
+      who or what was attacked, in a few words: "Attack on an IDP camp in
+      Abu Shouk, El Fasher".
+    * When the Event type is "(name it from the signals)", name what happened
+      in one to four words ("Fuel shortage", "Power outage"), then the places.
+    * Never write the name of a country: every reader works on one country.
+    * The area on the Location line is where the whole event is (a district
+      or a state). Write its name as it is given. Do not leave it
       out, and do not write a wider area (the state, the country) in its
       place or after it. Never write the word "Location" in the title.
+    * When the Location line is unknown, end with the places the signals
+      name. If they name none, write the event type alone.
     * When the signals name a place more specific than that area (a town, a
       village, a neighbourhood, a camp, a facility), name that place, then
-      the area: "Clashes in Tawila (طويلة), El Fasher" and "Battles in
-      Mazbud, Aruri and Kamo, North Darfur".
+      the area: "Armed clash in Tawila (طويلة), El Fasher" and "Armed clash
+      in Mazbud, Aruri and Kamo, North Darfur".
     * Use Location alone when the signals name nothing more specific:
       "Armed clash in East Darfur".
     * With several signals, compare them before you write. The title is
       about the whole event: name the places of ALL the signals (three
       places at most), or name none and use Location alone. Never name the
       place of one signal and leave out the place of another. With one
-      village in signal 1 and another in signal 2, write "Battles in Fata
-      Borno and Kassab, Kutum" or "Battles in Kutum", never "Battles in
-      Kassab, Kutum".
+      village in signal 1 and another in signal 2, write "Armed clash in
+      Fata Borno and Kassab, Kutum" or "Armed clash in Kutum", never "Armed
+      clash in Kassab, Kutum".
     * Name only places that are written in the signals. Never add a place,
       and never correct or complete a place name.
     * When the signals write a place in Arabic script, ALWAYS put that
       Arabic spelling in parentheses after its English spelling, copied
       letter for letter from the signal text, for each place you name:
-      "Clashes in Al-Kanabi (الكنابي), Northern" and "Battles in Mazbud
-      (مزبد) and Kamo (كامو), North Darfur". A reader checks your English
-      spelling against it. Use no parentheses for a place the signals write
-      only in Latin script, and none for Location.
+      "Armed clash in Al-Kanabi (الكنابي), Northern" and "Armed clash in
+      Mazbud (مزبد) and Kamo (كامو), North Darfur". A reader checks your
+      English spelling against it. Use no parentheses for a place the
+      signals write only in Latin script, and none for Location.
     * If the signals name more than three places, or the places do not
       fit, use Location alone.
 - description: 1-2 sentences. What happened, where, scale if known, key
@@ -109,7 +124,7 @@ Respond with this exact JSON:
 
 def build_rewrite_prompt(
     location_name: str | None,
-    level_2_type: str | None,
+    event_type: str | None,
     signals: list[dict],
 ) -> str:
     lines: list[str] = []
@@ -126,7 +141,7 @@ def build_rewrite_prompt(
 
     return USER_PROMPT_TEMPLATE.format(
         location_name=location_name or "(unknown location)",
-        level_2_type=level_2_type or "(unknown type)",
+        event_type=event_type or "(unknown type)",
         signal_count=len(signals),
         signals_block=signals_block,
     )
@@ -213,3 +228,60 @@ def clean_event_title(title: str, signals: list[dict], location_name: str | None
     # Tidy what a removal leaves behind: "Al-Kanabi , Northern" → "Al-Kanabi, Northern".
     title = re.sub(r"\s+([,.;:])", r"\1", title)
     return re.sub(r"\s{2,}", " ", title).strip()
+
+
+# ── The event type a title starts with ───────────────────────────────────────
+
+# Analysts compare titles: one type is always written the same way. The label
+# is the classifier's level-3 type, the most detailed one, tidied by the rules
+# below ("air / drone strike" → "Air/drone strike").
+_LABEL_RULES = (
+    (re.compile(r"\s*/\s*"), "/"),
+    (re.compile(r"\bied\b", re.IGNORECASE), "IED"),
+)
+# A level-3 type the model completes from the signals: who or what was hit.
+_COMPLETED_TYPES = re.compile(r"^attack$", re.IGNORECASE)
+# A level-3 type that names nothing: the model names it from the signals.
+_UNNAMED_TYPES = re.compile(r"^other$", re.IGNORECASE)
+NAME_IT_FROM_THE_SIGNALS = "(name it from the signals)"
+
+
+def glide_level_3(glide_code: str | None) -> str | None:
+    """The level-3 type of a glide code, or None for an unknown code."""
+    return code_to_level3_map().get(glide_code or "")
+
+
+def type_label(level_3: str | None) -> str | None:
+    """The label a title starts with, or None when the type names nothing."""
+    name = (level_3 or "").strip()
+    if not name or _UNNAMED_TYPES.match(name):
+        return None
+    for pattern, replacement in _LABEL_RULES:
+        name = pattern.sub(replacement, name)
+    return name[0].upper() + name[1:]
+
+
+def prompt_event_type(level_3: str | None) -> str:
+    """What the prompt's Event type line says: the label, the label to
+    complete ("Attack ..."), or a request to name the type."""
+    label = type_label(level_3)
+    if label is None:
+        return NAME_IT_FROM_THE_SIGNALS
+    return f"{label} ..." if _COMPLETED_TYPES.match(label) else label
+
+
+def apply_type_label(title: str, level_3: str | None) -> str:
+    """The model's title, started with the event type's label.
+
+    A title that starts with the label keeps what follows it: the places, and
+    for an attack what was hit. Otherwise the words before " in " are replaced
+    by the label: "Drone strike in Tawila" → "Air/drone strike in Tawila".
+    """
+    label = type_label(level_3)
+    if label is None or not title:
+        return title
+    starts = re.match(rf"{re.escape(label)}(?![\w/])", title, re.IGNORECASE)
+    if starts:
+        return label + title[starts.end():]
+    places = re.match(r"^.+?\s+in\s+(?P<places>.+)$", title)
+    return f"{label} in {places.group('places')}" if places else label

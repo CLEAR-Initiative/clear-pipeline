@@ -82,6 +82,8 @@ def group():
             patch.object(ev.graphql, "event_members", return_value=members),
             patch.object(ev, "make_llm_provider", return_value=llm or FakeLLM()),
             patch.object(ev, "_redis", MagicMock()),
+            # These tests are about the fields; the title's type label has its own tests.
+            patch.object(ev, "apply_type_label", lambda title, level_3: title),
         ):
             ev._match_and_act(
                 signal_id="s-new", signal_title="Clash", signal_description="details",

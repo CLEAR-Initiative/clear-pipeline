@@ -230,3 +230,73 @@ def test_grouping_gives_the_rewrite_the_district_when_the_signal_names_a_town(mo
 
     assert seen["location_name"] == "Um Rawaba"
     assert seen["primary"] == WAD_ASHANA
+
+
+# ── The title starts with the event's level-3 type, written one way ──────────
+
+COUNTRY = {"id": "c-sd", "name": "Sudan", "level": 0, "ancestorIds": []}
+
+
+@pytest.mark.parametrize(("level_3", "label"), [
+    ("air / drone strike", "Air/drone strike"),
+    ("shelling / artillery / missile attack", "Shelling/artillery/missile attack"),
+    ("remote explosive / landmine / ied", "Remote explosive/landmine/IED"),
+    ("armed clash", "Armed clash"),
+    ("flash flood", "Flash flood"),
+    ("other", None),
+    (None, None),
+])
+def test_the_label_is_the_level_3_type_tidied(level_3, label):
+    assert rewrite.type_label(level_3) == label
+
+
+def test_the_prompt_gives_the_label_asks_to_complete_an_attack_and_to_name_other():
+    assert rewrite.prompt_event_type("air / drone strike") == "Air/drone strike"
+    assert rewrite.prompt_event_type("attack") == "Attack ..."
+    assert rewrite.prompt_event_type("other") == rewrite.NAME_IT_FROM_THE_SIGNALS
+
+
+@pytest.mark.parametrize(("title", "level_3", "expected"), [
+    ("Drone strike in Tawila, El Fasher", "air / drone strike", "Air/drone strike in Tawila, El Fasher"),
+    ("Explosions/Remote violence in Kutum", "air / drone strike", "Air/drone strike in Kutum"),
+    ("air/drone strike in Kutum", "air / drone strike", "Air/drone strike in Kutum"),
+    ("Battles in Mazbud (مزبد), North Darfur", "armed clash", "Armed clash in Mazbud (مزبد), North Darfur"),
+    ("Attack on an IDP camp in Abu Shouk, El Fasher", "attack", "Attack on an IDP camp in Abu Shouk, El Fasher"),
+    ("Violence against civilians in Abassiya", "attack", "Attack in Abassiya"),
+    ("Power outage in Nyala", "other", "Power outage in Nyala"),
+    ("Drone strikes", "air / drone strike", "Air/drone strike"),
+])
+def test_the_title_starts_with_the_label_whatever_word_the_model_chose(title, level_3, expected):
+    assert rewrite.apply_type_label(title, level_3) == expected
+
+
+def test_the_rewrite_titles_an_air_strike_with_its_label():
+    provider = MagicMock()
+    provider.complete_structured.return_value = event.EventRewrite(
+        title="Explosions in Al-Kanabi, Northern", description="d")
+    with (
+        patch.object(event.graphql, "event_members", return_value=[KANABI]),
+        patch.object(event, "make_llm_provider", return_value=provider),
+    ):
+        result, _ = event._rewrite_event("evt-1", "Northern", "rs")
+    assert result is not None
+    assert result.title == "Air/drone strike in Al-Kanabi, Northern"
+    assert "Event type: Air/drone strike\n" in provider.complete_structured.call_args.kwargs["user"]
+
+
+def test_the_prompt_never_lets_the_title_name_the_country():
+    prompt = rewrite.build_rewrite_prompt(None, "Armed clash", [VILLAGES])
+    assert "Never write the name of a country" in prompt
+    assert "Location: (unknown location)" in prompt
+
+
+def test_a_country_is_never_the_area_of_an_event():
+    assert event._event_area_name(None, COUNTRY) is None
+    assert event._primary_location_name({"generalLocation": {"name": "Sudan", "level": 0}}) is None
+    assert event._primary_location_name({"generalLocation": {"name": "Kutum", "level": 2}}) == "Kutum"
+
+
+def test_a_new_event_title_has_the_same_shape_before_the_rewrite():
+    assert event._boot_title("rs", "Kutum") == "Air/drone strike in Kutum"
+    assert event._boot_title("rs", None) == "Air/drone strike"
+    assert event._boot_title("ot", "Kutum") == "Other in Kutum"
