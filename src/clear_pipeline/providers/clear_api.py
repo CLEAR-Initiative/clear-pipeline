@@ -439,10 +439,23 @@ def _execute(
             resp = httpx.post(url, json=payload, headers=headers, timeout=timeout)
 
             if 400 <= resp.status_code < 500:
-                snippet = resp.text[:500] if resp.text else "(empty)"
+                detail = (resp.text or "(empty)")[:4000]
+                try:
+                    body = resp.json()
+                    if isinstance(body, dict) and body.get("errors"):
+                        parsed = "; ".join(
+                            e.get("message", "") for e in body["errors"] if isinstance(e, dict)
+                        )
+                        if parsed:
+                            detail = (
+                                parsed
+                                if len(parsed) <= 4000
+                                else f"{parsed[:800]} …[truncated]… {parsed[-3000:]}"
+                            )
+                except (ValueError, TypeError):
+                    pass
                 msg = (
-                    f"clear-api {resp.status_code} (non-retryable) for {url}: "
-                    f"{snippet}"
+                    f"clear-api {resp.status_code} (non-retryable) for {url}: {detail}"
                 )
                 logger.error(msg)
                 raise ClearApiError(msg)
