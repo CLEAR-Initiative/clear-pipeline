@@ -439,10 +439,25 @@ def _execute(
             resp = httpx.post(url, json=payload, headers=headers, timeout=timeout)
 
             if 400 <= resp.status_code < 500:
-                snippet = resp.text[:500] if resp.text else "(empty)"
+                # Surface the GraphQL error MESSAGES, not the raw body prefix. A
+                # variable-coercion failure echoes the whole input object first and
+                # puts the actual reason ("Field X is not defined…", "…required type
+                # …was not provided") LAST — a flat `resp.text[:500]` truncates the
+                # reason away every time, which masked two separate signal-push bugs
+                # (clear #1978). Pull the messages out of the JSON when we can, and
+                # keep a generous cap only as the fallback.
+                detail = resp.text or "(empty)"
+                try:
+                    body = resp.json()
+                    if isinstance(body, dict) and body.get("errors"):
+                        detail = "; ".join(
+                            e.get("message", "") for e in body["errors"] if isinstance(e, dict)
+                        ) or detail
+                except (ValueError, TypeError):
+                    pass
                 msg = (
                     f"clear-api {resp.status_code} (non-retryable) for {url}: "
-                    f"{snippet}"
+                    f"{detail[:4000]}"
                 )
                 logger.error(msg)
                 raise ClearApiError(msg)
