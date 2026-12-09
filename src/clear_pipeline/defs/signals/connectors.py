@@ -567,3 +567,55 @@ def _index_by_source(connectors: list[SignalSource]) -> dict[str, SignalSource]:
 CONNECTORS_BY_SOURCE: dict[str, SignalSource] = _index_by_source(CONNECTORS)
 
 DRAINED_SOURCES: frozenset[str] = frozenset(c.source for c in CONNECTORS if c.drained)
+
+
+# --- Drain dispatch for gx/router document signals -------------------------
+# ReliefWeb (C-1661) signals carry the report PUBLISHER as their source name
+# (OCHA, IOM DTM, …), resolved per report for attribution — never a fixed
+# "reliefweb" row — so they are never found in CONNECTORS_BY_SOURCE and the drain
+# used to reject them as `unknown_source` (→ FAILED). Dispatch them by their
+# externalId mint instead. The gx pipeline already resolves their location
+# (`_geo`), so this is NOT a LocatingSource; the drain only needs `project()` for
+# classification + event grouping.
+_RELIEFWEB_EXTERNAL_PREFIX = "reliefweb:"  # == reliefweb.ID_PREFIX (kb_sources/reliefweb.py); kept local so the drain import path stays free of the KB stack
+
+
+class ReliefWebDrainConnector:
+    source = "reliefweb"
+    polled = False
+    drained = True
+    poll_interval_minutes = 0
+
+    def parse(self, raw: bytes) -> None:
+        # project() reads only `created`; defined so the drain's rawS3Key path
+        # can't AttributeError if such a signal ever carries a blob key.
+        return None
+
+    def project(self, record: Any, created: dict) -> SignalView:
+        return SignalView(
+            external_id=created.get("externalId") or "",
+            title=created.get("title") or "",
+            timestamp=created.get("publishedAt") or created.get("collectedAt") or "",
+            description=created.get("description"),
+            full_text=created.get("description"),
+            location_name=_first_location_name(created),
+            url=created.get("url"),
+        )
+
+
+RELIEFWEB_DRAIN_CONNECTOR = ReliefWebDrainConnector()
+
+
+def connector_for(created: dict) -> "SignalSource | None":
+    """The drain connector that owns a created signal, or None if it doesn't.
+
+    Polled sources dispatch by ``source.name``; gx/router document signals —
+    whose source name is a dynamic publisher — dispatch by their externalId mint.
+    """
+    source_name = (created.get("source") or {}).get("name") or ""
+    connector = CONNECTORS_BY_SOURCE.get(source_name)
+    if connector is not None and source_name in DRAINED_SOURCES:
+        return connector
+    if (created.get("externalId") or "").startswith(_RELIEFWEB_EXTERNAL_PREFIX):
+        return RELIEFWEB_DRAIN_CONNECTOR
+    return None

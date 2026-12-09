@@ -13,6 +13,7 @@ from clear_pipeline.defs.signals.connectors import (
     DRAINED_SOURCES,
     LocatingSource,
     SignalView,
+    connector_for,
 )
 from clear_pipeline.defs.signals.placement import PlacedBy, place_drained_signal
 from clear_pipeline.defs.signals.poll_sensor import build_poll_sensor
@@ -87,9 +88,8 @@ _INGEST_DEPS = [f"raw_{c.source}" for c in CONNECTORS if c.polled]
 
 
 def project_signal(created: dict):
-    source_name = (created.get("source") or {}).get("name")
-    connector = CONNECTORS_BY_SOURCE.get(source_name or "")
-    if connector is None or source_name not in DRAINED_SOURCES:
+    connector = connector_for(created)
+    if connector is None:
         return "unknown_source"
     key = created.get("rawS3Key")
     if key:
@@ -112,7 +112,7 @@ def _event_location_id(created: dict) -> str | None:
 
 
 def _needs_locating(created: dict) -> bool:
-    connector = CONNECTORS_BY_SOURCE.get((created.get("source") or {}).get("name") or "")
+    connector = connector_for(created)
     return isinstance(connector, LocatingSource) and not _event_location_id(created)
 
 
