@@ -446,18 +446,29 @@ def _execute(
                 # reason away every time, which masked two separate signal-push bugs
                 # (clear #1978). Pull the messages out of the JSON when we can, and
                 # keep a generous cap only as the fallback.
-                detail = resp.text or "(empty)"
+                detail = (resp.text or "(empty)")[:4000]
                 try:
                     body = resp.json()
                     if isinstance(body, dict) and body.get("errors"):
-                        detail = "; ".join(
+                        parsed = "; ".join(
                             e.get("message", "") for e in body["errors"] if isinstance(e, dict)
-                        ) or detail
+                        )
+                        if parsed:
+                            # The actual reason ("Field X is not defined", "required
+                            # type … not provided") comes LAST — after graphql-js has
+                            # echoed the whole input object — so a head-only cap would
+                            # drop it on a large signal. Truncate the MIDDLE, never the
+                            # tail: keep enough head to see the operation/variable and
+                            # the full tail where the reason lives.
+                            detail = (
+                                parsed
+                                if len(parsed) <= 4000
+                                else f"{parsed[:800]} …[truncated]… {parsed[-3000:]}"
+                            )
                 except (ValueError, TypeError):
                     pass
                 msg = (
-                    f"clear-api {resp.status_code} (non-retryable) for {url}: "
-                    f"{detail[:4000]}"
+                    f"clear-api {resp.status_code} (non-retryable) for {url}: {detail}"
                 )
                 logger.error(msg)
                 raise ClearApiError(msg)
