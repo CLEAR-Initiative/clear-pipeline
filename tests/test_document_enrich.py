@@ -26,11 +26,13 @@ def _loc(pcode=None):
     return types.SimpleNamespace(pcode=pcode)
 
 
-def _deps(*, context="CTX", extraction=None, resolve=None):
+def _deps(*, context="CTX", extraction=None, resolve=None, read=None, write=None):
     return EnrichDeps(
         run_context=(lambda doc, chunk, cache_key: context) if context is not None else None,
         run_extraction=extraction or (lambda embedded: _params()),
         resolve_location=resolve or (lambda ref: None),
+        read_enriched=read,
+        write_enriched=write,
     )
 
 
@@ -83,3 +85,55 @@ def test_a_failing_chunk_falls_back_to_light():
                         deps=_deps(extraction=extraction), log=log)
     assert "enriched" not in out[0]      # bad chunk is unenriched (light fallback)
     assert out[1]["enriched"]["event_types"] == []  # the good one still enriched
+
+
+# ── enriched-chunk reuse cache (C-1967) ──────────────────────────────────────
+
+def test_cache_hit_reuses_and_skips_the_llm():
+    cached = [{"chunk_index": 0, "text": "body", "embedded_text": "CTX\n\nbody",
+               "enriched": {"event_types": ["flood"]}}]
+    calls = {"extraction": 0}
+
+    def extraction(embedded):
+        calls["extraction"] += 1
+        return _params()
+
+    out = enrich_chunks("DOC", [_chunk(0, "body")], report_id="rw-1",
+                        deps=_deps(extraction=extraction, read=lambda rid, n: cached), log=log)
+    assert out is cached               # the cached enrichment is returned verbatim
+    assert calls["extraction"] == 0    # no per-chunk LLM work done
+
+
+def test_cache_miss_enriches_then_writes():
+    written = {}
+    out = enrich_chunks("DOC", [_chunk(0, "body")], report_id="rw-1",
+                        deps=_deps(read=lambda rid, n: None,
+                                   write=lambda rid, enriched: written.update(rid=rid, rows=enriched)),
+                        log=log)
+    assert written["rid"] == "rw-1"
+    assert written["rows"] is out and out[0]["enriched"]["event_types"] == []
+
+
+def test_degraded_run_is_not_cached():
+    # A per-chunk failure (light fallback) must NOT be persisted, so a later
+    # healthy run re-enriches instead of reusing the degraded output.
+    def extraction(embedded):
+        raise RuntimeError("LLM down")
+
+    wrote = {"called": False}
+    enrich_chunks("DOC", [_chunk(0, "body")], report_id="rw-1",
+                  deps=_deps(extraction=extraction, read=lambda rid, n: None,
+                             write=lambda rid, rows: wrote.update(called=True)),
+                  log=log)
+    assert wrote["called"] is False
+
+
+def test_enrich_concurrency_guardrail(monkeypatch):
+    from clear_pipeline.providers.guardrails import load_guardrails
+
+    monkeypatch.delenv("KB_ENRICH_CONCURRENCY", raising=False)
+    assert load_guardrails().enrich_concurrency == 4          # default
+    monkeypatch.setenv("KB_ENRICH_CONCURRENCY", "8")
+    assert load_guardrails().enrich_concurrency == 8
+    monkeypatch.setenv("KB_ENRICH_CONCURRENCY", "0")
+    assert load_guardrails().enrich_concurrency == 1          # floored at 1

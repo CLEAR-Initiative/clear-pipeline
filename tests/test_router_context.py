@@ -457,6 +457,45 @@ def test_datapoints_skipped_when_disabled(monkeypatch):
     assert built == [] and summary["datapoints_extracted"] == 0
 
 
+# ── parallel per-report enrichment (C-1967) ──────────────────────────────────
+
+def _prep(rid, doc_text):
+    return (SimpleNamespace(doc_text=doc_text), rid, [{"chunk_index": 0, "text": f"{rid}-body"}])
+
+
+def _fake_enrich(doc_text, chunks, *, report_id, deps, log):
+    return [{**c, "enriched": report_id} for c in chunks]
+
+
+def test_enrich_reports_parallel_preserves_order_and_skips_signals(monkeypatch):
+    monkeypatch.setattr(router_context.document_enrich, "enrich_chunks", _fake_enrich)
+    prepared = [_prep("a", "doc-a"), _prep("sig", ""), _prep("b", "doc-b")]
+    out = router_context._enrich_reports(prepared, deps="D", workers=4, log=_LOG)
+    assert [rid for _, rid, _ in out] == ["a", "sig", "b"]            # order preserved
+    assert out[0][2][0]["enriched"] == "a" and out[2][2][0]["enriched"] == "b"
+    assert out[1] is prepared[1]                                     # signal passthrough, untouched
+
+
+def test_enrich_reports_isolates_a_failing_report(monkeypatch):
+    def fake(doc_text, chunks, *, report_id, deps, log):
+        if report_id == "bad":
+            raise RuntimeError("enrich blew up")
+        return [{**c, "enriched": report_id} for c in chunks]
+
+    monkeypatch.setattr(router_context.document_enrich, "enrich_chunks", fake)
+    prepared = [_prep("bad", "doc"), _prep("ok", "doc")]
+    out = router_context._enrich_reports(prepared, deps="D", workers=4, log=_LOG)
+    assert out[0] is prepared[0]                     # failed report falls back to light (unchanged)
+    assert out[1][2][0]["enriched"] == "ok"          # the other still enriched
+
+
+def test_enrich_reports_sequential_path_matches(monkeypatch):
+    monkeypatch.setattr(router_context.document_enrich, "enrich_chunks", _fake_enrich)
+    prepared = [_prep("a", "doc-a"), _prep("b", "doc-b")]
+    out = router_context._enrich_reports(prepared, deps="D", workers=1, log=_LOG)
+    assert out[0][2][0]["enriched"] == "a" and out[1][2][0]["enriched"] == "b"
+
+
 # ── aggregation back-half (C-1661 cutover) ────────────────────────────────────
 def _doc_seg(report_id, iso3):
     return _segment_record(

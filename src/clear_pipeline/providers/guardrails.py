@@ -25,6 +25,12 @@ Env vars:
       contextualization step entirely and embed the raw chunk text.
       Retrieval quality drops noticeably; use only when the LLM
       provider is down or budget is exhausted.
+
+  KB_ENRICH_CONCURRENCY        (int, default 4)
+      How many document reports the gx context branch enriches in
+      parallel (each report's chunks stay sequential, to keep the
+      contextualization prompt-cache warm). 1 = fully sequential.
+      Bounded to keep clear-api / the LLM provider from being flooded.
 """
 
 from __future__ import annotations
@@ -48,6 +54,7 @@ class Guardrails:
     max_chunks_per_report: int
     max_cost_usd_per_run: float
     skip_contextualization: bool
+    enrich_concurrency: int
 
 
 def load_guardrails() -> Guardrails:
@@ -57,6 +64,7 @@ def load_guardrails() -> Guardrails:
         skip_contextualization=_parse_bool(
             os.environ.get("KB_SKIP_CONTEXTUALIZATION", "0"),
         ),
+        enrich_concurrency=max(1, int(os.environ.get("KB_ENRICH_CONCURRENCY", "4"))),
     )
 
 
