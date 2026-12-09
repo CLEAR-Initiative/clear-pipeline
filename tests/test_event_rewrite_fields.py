@@ -61,16 +61,14 @@ def test_without_a_rewrite_no_text_or_displacement_and_no_nulls():
     assert out == {}
 
 
-def test_rewrite_without_displacement_leaves_it_out():
-    # ADR-0010: unknown stays null; no invented default.
+def test_rewrite_without_displacement_returns_it_as_null():
     out = ev._rewrite_fields([m("a")], rewrite(population_displaced=None), None)
-    assert "populationDisplaced" not in out
+    assert out["populationDisplaced"] is None
 
 
-def test_rewrite_without_casualties_or_affected_leaves_them_out():
-    # No historical per-event-type value fills them.
+def test_rewrite_without_casualties_or_affected_returns_them_as_null():
     out = ev._rewrite_fields([m("a")], rewrite(casualties=None, population_affected=0), None)
-    assert "casualties" not in out and "populationAffected" not in out
+    assert out["casualties"] is None and out["populationAffected"] is None
 
 
 def test_connector_casualties_are_summed_and_win_over_the_rewrite():

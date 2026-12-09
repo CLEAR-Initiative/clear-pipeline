@@ -433,15 +433,6 @@ def _aggregate_signal_event_fields(members: list[dict], *, absolute: bool = Fals
 EVENT_FIGURES = ("casualties", "populationAffected", "populationDisplaced")
 
 
-def _clear_unsupported_figures(fields: dict) -> None:
-    """Set every event figure ``fields`` does not carry to null: after a
-    successful rewrite, a figure neither a connector nor the text gives is
-    unknown (ADR-0010), not the stored value (a retracted member's figure, or a
-    historical estimate from before ADR-0019)."""
-    for figure in EVENT_FIGURES:
-        fields.setdefault(figure, None)
-
-
 def _connector_casualties(members: list[dict]) -> int | None:
     """The deaths connectors sent as a field on the members (ACLED `fatalities`,
     INSO `killed`, Dataminr's build-time regex), summed: each such row is its own
@@ -462,9 +453,9 @@ def _rewrite_fields(
     grouping and recompute. Severity/rank only when a severity resolves (the
     members' known severities, else the rewrite's, else ``fallback_severity``);
     text and the figures (casualties, people affected, people displaced) from a
-    successful rewrite, each only when it gives one (ADR-0010: unknown stays
-    null). Casualties a connector sent as a field win over the rewrite's
-    (``_connector_casualties``). Never returns nulls."""
+    successful rewrite, a figure it does not give as null (ADR-0010: unknown
+    stays null). Casualties a connector sent as a field win over the rewrite's
+    (``_connector_casualties``)."""
     claude = rewrite.severity if rewrite and rewrite.severity is not None else fallback_severity
     severity = _compute_event_severity(members, claude) if members else None
     out: dict = {}
@@ -474,15 +465,13 @@ def _rewrite_fields(
     if rewrite:
         out["title"] = rewrite.title
         out["description"] = rewrite.description
-        casualties = _reported_count(rewrite.casualties)
-        if casualties is not None:
-            out["casualties"] = casualties
         affected = _reported_count(rewrite.population_affected)
-        if affected is not None:
-            out["populationAffected"] = str(affected)
         displaced = _reported_count(rewrite.population_displaced)
-        if displaced is not None:
-            out["populationDisplaced"] = str(displaced)
+        out |= {
+            "casualties": _reported_count(rewrite.casualties),
+            "populationAffected": str(affected) if affected is not None else None,
+            "populationDisplaced": str(displaced) if displaced is not None else None,
+        }
     connector_casualties = _connector_casualties(members)
     if connector_casualties is not None:
         out["casualties"] = connector_casualties
@@ -674,10 +663,6 @@ def _match_and_act(
         # cached `target` may be stale); a failed rewrite keeps stored text.
         rewrite, signals = _rewrite_event(target_id, location_name, level_2)
         final_update = _rewrite_fields(signals, rewrite, fallback_severity=None)
-        # A successful rewrite is the answer for the figures; a failed one keeps
-        # the stored figures.
-        if rewrite:
-            _clear_unsupported_figures(final_update)
         # Onset: keep the EARLIEST across the event's signals — the new signal's
         # parsed onset, the LLM's (it saw the full set), and the event's current
         # startedAt. Only write when it moves the value earlier.
@@ -869,12 +854,8 @@ def recompute_event(
     }
     if rewrite or not members:
         aggregates["rewriteMembersHash"] = live_hash
-    if rewrite or not members:
-        # Absolute write: a figure the live members do not give is unknown
-        # (ADR-0010), not the figure a retracted member may have supplied.
-        # Without a rewrite (unchanged members, or a failed call) the stored
-        # figures stay: they were read from these members' text.
-        _clear_unsupported_figures(aggregates)
+    if not members:
+        aggregates |= dict.fromkeys(EVENT_FIGURES)
 
     try:
         graphql.set_event_aggregates(event_id, aggregates, members)
