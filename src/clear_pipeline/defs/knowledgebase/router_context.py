@@ -234,6 +234,37 @@ def _cap_report_chunks(
     return out
 
 
+def _enrich_reports(
+    prepared: list[tuple["IntakeRecord", str, list[dict]]],
+    deps: "document_enrich.EnrichDeps", workers: int, log: "Logger",
+) -> list[tuple["IntakeRecord", str, list[dict]]]:
+    """Enrich each DOCUMENT report's chunks, up to ``workers`` reports in parallel.
+    The per-chunk LLM calls dominate the context branch and are independent across
+    reports (the LLM provider is thread-safe; each report stays sequential INSIDE
+    enrich_chunks to keep the contextualization prompt-cache warm). A routed signal
+    (no ``doc_text``) passes through untouched. A report whose enrichment raises
+    falls back to its light chunks — one report can't abort the batch. Input order
+    is preserved."""
+    def one(item: "tuple[IntakeRecord, str, list[dict]]") -> "tuple[IntakeRecord, str, list[dict]]":
+        rec, rid, chunks = item
+        if not rec.doc_text:
+            return item
+        try:
+            return (rec, rid, document_enrich.enrich_chunks(
+                rec.doc_text, chunks, report_id=rid, deps=deps, log=log))
+        except Exception as exc:  # noqa: BLE001 — isolate per-report; fall back to light
+            log.warning("[context] enrich failed for %s — using light chunks: %s", rid, exc)
+            return item
+
+    doc_count = sum(1 for rec, _, _ in prepared if rec.doc_text)
+    if workers <= 1 or doc_count <= 1:
+        return [one(item) for item in prepared]
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=min(workers, doc_count)) as pool:
+        return list(pool.map(one, prepared))
+
+
 _SEGMENT_SUFFIX = "#s"
 
 
@@ -327,21 +358,22 @@ def ingest_intake_records(
     # and only when the batch has a document; a routed-signal-only batch keeps the
     # light title+lead chunks untouched.
     has_documents = any(r.doc_text for r, _, _ in prepared)
+    guardrails = None
     if has_documents:
         # Cap each report's chunks (across its segments) to KB_MAX_CHUNKS_PER_REPORT
         # BEFORE enrich + embed — the same cost guard the weekly enrich applies, so a
         # huge report (or a lowered ceiling) can't fan out into unbounded model calls.
         from clear_pipeline.providers.guardrails import load_guardrails
 
-        prepared = _cap_report_chunks(prepared, load_guardrails().max_chunks_per_report, log)
+        guardrails = load_guardrails()
+        prepared = _cap_report_chunks(prepared, guardrails.max_chunks_per_report, log)
     enrich_deps = document_enrich.build_enrich_deps(log) if has_documents else None
-    if enrich_deps is not None:
-        prepared = [
-            (rec, rid, document_enrich.enrich_chunks(rec.doc_text, chunks, report_id=rid,
-                                                     deps=enrich_deps, log=log))
-            if rec.doc_text else (rec, rid, chunks)
-            for rec, rid, chunks in prepared
-        ]
+    if enrich_deps is not None and guardrails is not None:
+        # Parallelize across reports (bounded): the per-chunk enrich is the context
+        # branch's dominant cost and is independent per report. Each report also
+        # reuses a prior run's enrichment via the S3 cache in build_enrich_deps, so
+        # a resume after a mid-run failure skips the reports it already enriched.
+        prepared = _enrich_reports(prepared, enrich_deps, guardrails.enrich_concurrency, log)
 
     # Group by report_id (first-seen order). A routed signal's external_id is
     # unique, so its group is a singleton and the flow is byte-identical to before;

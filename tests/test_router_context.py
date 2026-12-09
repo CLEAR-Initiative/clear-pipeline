@@ -8,6 +8,7 @@ gx `_context` asset wiring (shadow/active, both-fan-out, per-source) is
 tested in test_gx_pipeline.py.
 """
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -455,6 +456,56 @@ def test_datapoints_skipped_when_disabled(monkeypatch):
     with patcher:
         summary = ingest_intake_records([seg], embedder=_FakeEmbedder(), log=_LOG)
     assert built == [] and summary["datapoints_extracted"] == 0
+
+
+# ── parallel per-report enrichment (C-1967) ──────────────────────────────────
+
+_DUMMY_DEPS = router_context.document_enrich.EnrichDeps(
+    run_context=None, run_extraction=lambda e: None, resolve_location=lambda r: None,
+)
+_REAL_LOG = logging.getLogger("test-enrich-reports")  # a real Logger (the _enrich_reports annotation)
+
+
+def _prep(rid, is_doc):
+    # A document report (doc_text set → enriched) or a routed signal (no doc_text →
+    # passed through). Built with explicit IntakeRecord kwargs so the type checker
+    # sees concrete field types.
+    rec = IntakeRecord(external_id=rid, source="reliefweb", published_at="2026-01-01",
+                       doc_text="[page 1]\nbody text" if is_doc else None)
+    return (rec, rid, [{"chunk_index": 0, "text": f"{rid}-body"}])
+
+
+def _fake_enrich(doc_text, chunks, *, report_id, deps, log):
+    return [{**c, "enriched": report_id} for c in chunks]
+
+
+def test_enrich_reports_parallel_preserves_order_and_skips_signals(monkeypatch):
+    monkeypatch.setattr(router_context.document_enrich, "enrich_chunks", _fake_enrich)
+    prepared = [_prep("a", True), _prep("sig", False), _prep("b", True)]
+    out = router_context._enrich_reports(prepared, deps=_DUMMY_DEPS, workers=4, log=_REAL_LOG)
+    assert [rid for _, rid, _ in out] == ["a", "sig", "b"]            # order preserved
+    assert out[0][2][0]["enriched"] == "a" and out[2][2][0]["enriched"] == "b"
+    assert out[1] is prepared[1]                                     # signal passthrough, untouched
+
+
+def test_enrich_reports_isolates_a_failing_report(monkeypatch):
+    def fake(doc_text, chunks, *, report_id, deps, log):
+        if report_id == "bad":
+            raise RuntimeError("enrich blew up")
+        return [{**c, "enriched": report_id} for c in chunks]
+
+    monkeypatch.setattr(router_context.document_enrich, "enrich_chunks", fake)
+    prepared = [_prep("bad", True), _prep("ok", True)]
+    out = router_context._enrich_reports(prepared, deps=_DUMMY_DEPS, workers=4, log=_REAL_LOG)
+    assert out[0] is prepared[0]                     # failed report falls back to light (unchanged)
+    assert out[1][2][0]["enriched"] == "ok"          # the other still enriched
+
+
+def test_enrich_reports_sequential_path_matches(monkeypatch):
+    monkeypatch.setattr(router_context.document_enrich, "enrich_chunks", _fake_enrich)
+    prepared = [_prep("a", True), _prep("b", True)]
+    out = router_context._enrich_reports(prepared, deps=_DUMMY_DEPS, workers=1, log=_REAL_LOG)
+    assert out[0][2][0]["enriched"] == "a" and out[1][2][0]["enriched"] == "b"
 
 
 # ── aggregation back-half (C-1661 cutover) ────────────────────────────────────
