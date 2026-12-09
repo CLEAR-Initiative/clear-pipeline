@@ -99,19 +99,30 @@ def test_cache_hit_reuses_and_skips_the_llm():
         return _params()
 
     out = enrich_chunks("DOC", [_chunk(0, "body")], report_id="rw-1",
-                        deps=_deps(extraction=extraction, read=lambda rid, n: cached), log=log)
+                        deps=_deps(extraction=extraction, read=lambda cid: cached), log=log)
     assert out is cached               # the cached enrichment is returned verbatim
     assert calls["extraction"] == 0    # no per-chunk LLM work done
 
 
-def test_cache_miss_enriches_then_writes():
+def test_cache_miss_enriches_then_writes_under_a_content_key():
     written = {}
     out = enrich_chunks("DOC", [_chunk(0, "body")], report_id="rw-1",
-                        deps=_deps(read=lambda rid, n: None,
-                                   write=lambda rid, enriched: written.update(rid=rid, rows=enriched)),
+                        deps=_deps(read=lambda cid: None,
+                                   write=lambda cid, enriched: written.update(cid=cid, rows=enriched)),
                         log=log)
-    assert written["rid"] == "rw-1"
+    assert written["cid"].startswith("rw-1:")   # cache id = report_id + chunk fingerprint
     assert written["rows"] is out and out[0]["enriched"]["event_types"] == []
+
+
+def test_cache_id_distinguishes_segments_with_the_same_chunk_count():
+    # Two segments of one report, each a single chunk — must NOT share a cache id,
+    # or one segment's rows overwrite / get returned for the other (Greptile P1).
+    from clear_pipeline.defs.knowledgebase.document_enrich import _cache_id
+
+    a = _cache_id("rw-1", [_chunk(0, "segment A text")])
+    b = _cache_id("rw-1", [_chunk(0, "segment B text")])
+    assert a != b
+    assert _cache_id("rw-1", [_chunk(0, "same")]) == _cache_id("rw-1", [_chunk(9, "same")])  # text, not index
 
 
 def test_degraded_run_is_not_cached():
@@ -122,10 +133,29 @@ def test_degraded_run_is_not_cached():
 
     wrote = {"called": False}
     enrich_chunks("DOC", [_chunk(0, "body")], report_id="rw-1",
-                  deps=_deps(extraction=extraction, read=lambda rid, n: None,
-                             write=lambda rid, rows: wrote.update(called=True)),
+                  deps=_deps(extraction=extraction, read=lambda cid: None,
+                             write=lambda cid, rows: wrote.update(called=True)),
                   log=log)
     assert wrote["called"] is False
+
+
+def test_transient_location_failure_keeps_chunk_but_blocks_caching():
+    # A transient location lookup failure must not be cached (else the dropped
+    # location is locked in on reuse) — but the chunk keeps its context + params.
+    from clear_pipeline.defs.knowledgebase.document_enrich import TransientLocationError
+
+    def resolve(ref):
+        raise TransientLocationError("clear-api 502")
+
+    wrote = {"called": False}
+    out = enrich_chunks("DOC", [_chunk(0, "body")], report_id="rw-1",
+                        deps=_deps(extraction=lambda e: _params(locations=[_loc("SD01")], events=["flood"]),
+                                   resolve=resolve, read=lambda cid: None,
+                                   write=lambda cid, rows: wrote.update(called=True)),
+                        log=log)
+    assert wrote["called"] is False                       # not cached
+    assert out[0]["enriched"]["event_types"] == ["flood"]  # but the chunk is still enriched
+    assert out[0]["enriched"]["location_ids"] == []        # the transient-miss location dropped this run
 
 
 def test_enrich_concurrency_guardrail(monkeypatch):
