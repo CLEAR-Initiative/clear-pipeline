@@ -77,13 +77,13 @@ def run():
     return _run
 
 
-def test_sum_max_mean_rank(run):
+def test_sum_max_max_rank(run):
     api = FakeApi([m("a", severity=2, casualties=10), m("b", day=2, severity=4, casualties=5)])
     run(api)
     w = api.writes[-1]
     assert w["casualties"] == 15
-    assert w["severity"] == 3  # round(mean(2, 4))
-    assert w["rank"] == pytest.approx(0.6)
+    assert w["severity"] == 4  # max(2, 4)
+    assert w["rank"] == pytest.approx(0.8)
     assert w["populationAffected"] is not None
 
 
@@ -153,7 +153,7 @@ def test_unchanged_membership_makes_no_llm_call_and_keeps_text(run):
     for key in ("title", "description", "rewriteMembersHash", "casualties", "populationAffected",
                 "populationDisplaced"):
         assert key not in w
-    assert w["severity"] == 3  # ADR-0010: the known severities are averaged; the null one is skipped
+    assert w["severity"] == 3  # ADR-0010: the max of the known severities; the null one is skipped
 
 
 def test_unchanged_membership_falls_back_to_event_severity_when_no_member_has_one(run):

@@ -20,16 +20,20 @@ from clear_pipeline.defs.signals.connectors import (
     CONNECTORS,
     CONNECTORS_BY_SOURCE,
     DRAINED_SOURCES,
+    RELIEFWEB_DRAIN_CONNECTOR,
     ACLEDConnector,
     Darfur24Connector,
     DataminrConnector,
     GDACSConnector,
     IDMCConnector,
+    LocatingSource,
     ManualConnector,
+    ReliefWebDrainConnector,
     SignalSource,
     SudanWarXConnector,
     InsoConnector,
     SudanWitnessConnector,
+    connector_for,
 )
 from clear_pipeline.providers.translation_hash import (
     HASH_FIELDS,
@@ -1168,3 +1172,66 @@ def test_drain_defers_only_signals_that_need_locating_when_locating_is_unavailab
     assert [c.args[0]["id"] for c in processed.call_args_list] == ["first", "second", "fourth", "fifth"]
     incr.assert_not_called()
     recomputes.assert_called_once()  # the recompute lane still runs
+
+
+# ── ReliefWeb gx/router signals: dispatched by externalId, not source name (C-1661 / #1939) ──
+
+def _reliefweb_signal_row(**overrides) -> dict:
+    """A gx ReliefWeb signal as createSignal writes it: source.name is the
+    PUBLISHER (not "reliefweb"); the externalId carries the reliefweb mint; the
+    gx pipeline already resolved the location (generalLocation set)."""
+    row = {
+        "id": "sig-rw",
+        "externalId": "reliefweb:4241648#s3",
+        "source": {"id": "ds-ocha", "name": "OCHA"},
+        "title": "Floods displace thousands in Kassala",
+        "description": "OCHA situation report: heavy rains, widespread displacement",
+        "publishedAt": "2026-12-08T06:00:00Z",
+        "status": "NEW",
+        "rawS3Key": None,  # gx keeps its raw in its own lake, not the signal blob
+        "generalLocation": {"id": "loc-kassala", "name": "Kassala"},
+        "url": "https://reliefweb.int/node/4241648",
+    }
+    row.update(overrides)
+    return row
+
+
+def test_connector_for_dispatches_reliefweb_by_external_id():
+    # Publisher source name is unknown to the registry, but the reliefweb: mint
+    # routes it to the drain connector (not "unknown_source").
+    assert connector_for(_reliefweb_signal_row()) is RELIEFWEB_DRAIN_CONNECTOR
+
+
+def test_connector_for_unknown_source_without_reliefweb_mint_is_none():
+    assert connector_for(_reliefweb_signal_row(externalId=None)) is None
+    assert connector_for(_reliefweb_signal_row(externalId="acled:123")) is None
+
+
+def test_connector_for_known_source_still_dispatches_by_name():
+    assert isinstance(connector_for({"source": {"name": "dataminr"}, "externalId": "x"}),
+                      DataminrConnector)
+
+
+def test_reliefweb_drain_connector_is_not_in_the_polled_registry():
+    # It must not leak into CONNECTORS_BY_SOURCE / DRAINED_SOURCES (dispatch is by
+    # externalId), or a real publisher named "reliefweb" could collide.
+    assert "reliefweb" not in CONNECTORS_BY_SOURCE
+    assert "reliefweb" not in DRAINED_SOURCES
+
+
+def test_project_signal_reliefweb_builds_view_without_touching_s3():
+    with patch.object(lake, "s3_client") as s3:
+        connector, view = stages.project_signal(_reliefweb_signal_row())
+    s3.assert_not_called()
+    assert isinstance(connector, ReliefWebDrainConnector)
+    assert view.external_id == "reliefweb:4241648#s3"
+    assert view.title == "Floods displace thousands in Kassala"
+    assert view.location_name == "Kassala"
+    assert view.url == "https://reliefweb.int/node/4241648"
+
+
+def test_reliefweb_signals_do_not_need_locating():
+    # Not a LocatingSource — gx _geo already placed it, so the drain must not
+    # defer it to the "locating" lane when locating is unavailable.
+    assert not isinstance(RELIEFWEB_DRAIN_CONNECTOR, LocatingSource)
+    assert stages._needs_locating(_reliefweb_signal_row()) is False

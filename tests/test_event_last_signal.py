@@ -51,6 +51,7 @@ def grouping(monkeypatch):
     calls: list[tuple[str, dict]] = []
 
     monkeypatch.setattr(ev, "_get_active_events", lambda: [target])
+    monkeypatch.setattr(ev, "_open_by_event_date", lambda events: events)
     monkeypatch.setattr(ev, "_event_matches", lambda e, a, l: True)
     monkeypatch.setattr(ev, "update_event", lambda eid, data: calls.append((eid, data)) or target)
     monkeypatch.setattr(ev, "_rewrite_event", lambda *a: (None, []))

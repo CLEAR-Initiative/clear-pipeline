@@ -3,10 +3,16 @@ from pathlib import Path
 from dagster import Definitions, definitions, in_process_executor, load_from_defs_folder
 
 from clear_pipeline.providers.observability import init_sentry
+from clear_pipeline.run_storage import check_run_storage_writable
 
 # Initialise GlitchTip reporting as the code location loads — runs in the daemon,
 # the code server, and every run/step process (no-op without SENTRY_DSN).
 init_sentry()
+
+# Refuse to load when $DAGSTER_HOME/storage is not writable: the code server then
+# never serves, its healthcheck fails and the heartbeat pages (clear #1927).
+# Does nothing when DAGSTER_HOME is unset (tests, CI, a bare `dg dev`).
+check_run_storage_writable()
 
 
 @definitions

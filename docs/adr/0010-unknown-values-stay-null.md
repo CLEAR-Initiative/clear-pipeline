@@ -1,8 +1,12 @@
 ---
-status: accepted
+status: superseded by ADR-0018
 ---
 
 # Unknown values stay null — we never invent a default
+
+> **Superseded by [ADR-0018](0018-unknown-values-stay-null-event-severity-is-the-max.md).**
+> ADR-0018 keeps every rule below except the event-severity mean, which is now
+> the max of the signals' severities.
 
 ## Context
 

@@ -67,7 +67,7 @@ change:
 ## Why not relink on recompute
 
 - **Wrong period.** `group_signal` matches events active *now*
-  (`_get_active_events`, a 7-day window anchored on the current time), not at the
+  (`_get_active_events`, a 3-day window anchored on the current time), not at the
   signal's own time. A revised old signal would join whatever event is open
   today in that district and type.
 - **Noisy trigger.** Deciding a crossing by re-deriving the key re-runs Jev (an

@@ -35,6 +35,7 @@ def grouping(monkeypatch):
     target = {"id": "evt-1", "lastSignalCreatedAt": _iso(now), "types": ["FL"]}
 
     monkeypatch.setattr(ev, "_get_active_events", lambda: [target])
+    monkeypatch.setattr(ev, "_open_by_event_date", lambda events: events)
     monkeypatch.setattr(ev, "_event_matches", lambda e, a, l: True)
     monkeypatch.setattr(ev, "update_event", lambda eid, data: calls.append((eid, data)) or target)
     monkeypatch.setattr(ev, "_rewrite_event", lambda *a: (None, []))
