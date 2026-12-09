@@ -46,6 +46,7 @@ class Store:
         return {**self.events[eid], "rewriteMembersHash": None}
 
     def set_event_aggregates(self, eid, data, members):
+        self.events[eid].update(data)
         self.aggregates = data
         return {"id": eid}
 

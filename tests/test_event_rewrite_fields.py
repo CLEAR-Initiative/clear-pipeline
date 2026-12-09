@@ -95,15 +95,20 @@ def test_rewrite_figures_map_to_the_event_fields():
 
 @pytest.fixture
 def group():
-    def _group(*, members, target=None, llm=None):
+    def _group(*, members, target=None, llm=None, all_members=None, stored_rank=0.2, stale=False):
         update_event = MagicMock(side_effect=lambda eid, data: {"id": eid, **data})
         create_event = MagicMock(side_effect=lambda data: {"id": "new", **data})
+        stale_error = ev.ClearApiStaleMembers([{"message": "stale", "extensions": {"code": "STALE_EVENT_MEMBERS"}}])
+        set_aggregates = MagicMock(side_effect=stale_error if stale else None)
+        event_members = MagicMock(side_effect=lambda eid, first=None: members if first else (all_members or members))
         with (
             patch.object(ev, "_get_active_events", return_value=[target] if target else []),
             patch.object(ev, "_event_matches", return_value=True),
             patch.object(ev, "update_event", update_event),
             patch.object(ev, "create_event", create_event),
-            patch.object(ev.graphql, "event_members", return_value=members),
+            patch.object(ev.graphql, "event_members", event_members),
+            patch.object(ev.graphql, "set_event_aggregates", set_aggregates),
+            patch.object(ev.graphql, "get_event_recompute_state", return_value={"rank": stored_rank}),
             patch.object(ev, "make_llm_provider", return_value=llm or FakeLLM()),
             patch.object(ev, "_redis", MagicMock()),
         ):
@@ -113,7 +118,7 @@ def group():
                 glide_code="rc", ts="2026-09-03T00:00:00Z", location_name="El Fasher",
                 primary=None,
             )
-        return update_event, create_event
+        return update_event, create_event, set_aggregates
     return _group
 
 
@@ -122,30 +127,34 @@ def target(**over):
 
 
 def test_add_branch_with_rewrite_writes_text_severity_displacement_and_merged_stats(group):
-    update_event, _ = group(members=[m("a", severity=2), m("b", severity=4)], target=target())
+    members = [m("a", severity=2), m("b", severity=4)]
+    update_event, _, set_aggregates = group(members=members, target=target())
     final = update_event.call_args_list[-1].args[1]
     assert (final["title"], final["description"]) == ("New title", "New desc")
     assert (final["severity"], final["rank"]) == (3, pytest.approx(0.6))
-    assert final["populationDisplaced"] == "1200"
-    assert (final["casualties"], final["populationAffected"]) == (7, "100")
+    eid, figures, sent = set_aggregates.call_args.args
+    assert (eid, sent) == ("e1", members)
+    assert figures == {"casualties": 7, "populationAffected": "100", "populationDisplaced": "1200",
+                       "rank": pytest.approx(0.6)}
 
 
 def test_add_branch_failed_rewrite_keeps_stored_text_and_displacement(group):
-    update_event, _ = group(members=[m("a", severity=2)], target=target(), llm=FakeLLM(fail=True))
+    update_event, _, set_aggregates = group(members=[m("a", severity=2)], target=target(), llm=FakeLLM(fail=True))
     final = update_event.call_args_list[-1].args[1]
     for key in ("title", "description", "casualties", "populationAffected", "populationDisplaced"):
         assert key not in final
     assert final["severity"] == 2  # every member has one, so no LLM needed
+    set_aggregates.assert_not_called()
 
 
 def test_add_branch_failed_rewrite_without_member_severity_leaves_severity_alone(group):
-    update_event, _ = group(members=[m("a", severity=None)], target=target(), llm=FakeLLM(fail=True))
+    update_event, _, _ = group(members=[m("a", severity=None)], target=target(), llm=FakeLLM(fail=True))
     final = update_event.call_args_list[-1].args[1]
     assert "severity" not in final and "rank" not in final
 
 
 def test_create_branch_with_rewrite(group):
-    update_event, create_event = group(members=[m("s-new", severity=None)])
+    update_event, create_event, _ = group(members=[m("s-new", severity=None)])
     assert create_event.call_count == 1
     final = update_event.call_args.args[1]
     assert (final["title"], final["severity"], final["populationDisplaced"]) == ("New title", 4, "1200")
@@ -153,7 +162,7 @@ def test_create_branch_with_rewrite(group):
 
 def test_create_branch_failed_rewrite_writes_no_displacement(group):
     # ADR-0010: no rewrite figure, no invented default.
-    update_event, _ = group(members=[m("s-new", severity=None)], llm=FakeLLM(fail=True))
+    update_event, _, _ = group(members=[m("s-new", severity=None)], llm=FakeLLM(fail=True))
     assert all("populationDisplaced" not in c.args[1] for c in update_event.call_args_list)
 
 
@@ -199,20 +208,47 @@ class NoFigureLLM(FakeLLM):
 
 
 def test_add_branch_clears_stored_estimates_the_rewrite_does_not_give(group):
-    # The event carries historical estimates from before ADR-0019.
-    update_event, _ = group(members=[m("a")], target=target(populationDisplaced="900"), llm=NoFigureLLM())
+    # updateEvent ignores a null, so the clearing goes through setEventAggregates.
+    update_event, _, set_aggregates = group(members=[m("a")], target=target(populationDisplaced="900"),
+                                            llm=NoFigureLLM())
+    figures = set_aggregates.call_args.args[1]
+    assert (figures["casualties"], figures["populationAffected"], figures["populationDisplaced"]) == (None, None, None)
     final = update_event.call_args_list[-1].args[1]
-    assert (final["casualties"], final["populationAffected"], final["populationDisplaced"]) == (None, None, None)
+    assert not {"casualties", "populationAffected", "populationDisplaced"} & final.keys()
 
 
 def test_add_branch_keeps_connector_casualties_when_the_rewrite_gives_none(group):
-    update_event, _ = group(members=[m("a", casualties=3)], target=target(), llm=NoFigureLLM())
-    final = update_event.call_args_list[-1].args[1]
-    assert (final["casualties"], final["populationAffected"]) == (3, None)
+    _, _, set_aggregates = group(members=[m("a", casualties=3)], target=target(), llm=NoFigureLLM())
+    figures = set_aggregates.call_args.args[1]
+    assert (figures["casualties"], figures["populationAffected"]) == (3, None)
 
 
 def test_add_branch_failed_rewrite_keeps_the_stored_figures(group):
-    update_event, _ = group(members=[m("a")], target=target(), llm=NoFigureLLM(fail=True))
+    update_event, _, set_aggregates = group(members=[m("a")], target=target(), llm=NoFigureLLM(fail=True))
     final = update_event.call_args_list[-1].args[1]
     for figure in ("casualties", "populationAffected", "populationDisplaced"):
         assert figure not in final
+    set_aggregates.assert_not_called()
+
+
+def test_add_branch_without_a_severity_sends_the_stored_rank(group):
+    class NoSeverityLLM(NoFigureLLM):
+        def complete_structured(self, *, system, user, schema):
+            return rewrite(severity=None)
+
+    update_event, _, set_aggregates = group(members=[m("a", severity=None)], target=target(),
+                                            llm=NoSeverityLLM(), stored_rank=0.4)
+    assert set_aggregates.call_args.args[1]["rank"] == 0.4
+    assert "rank" not in update_event.call_args_list[-1].args[1]
+
+
+def test_add_branch_with_a_full_window_sends_every_live_member(group):
+    newest = [m(f"n{i}") for i in range(ev.REWRITE_MEMBERS)]
+    every = [*newest, m("old")]
+    _, _, set_aggregates = group(members=newest, all_members=every, target=target())
+    assert set_aggregates.call_args.args[2] == every
+
+
+def test_add_branch_stale_members_skip_the_figures_and_keep_the_rest(group):
+    update_event, _, _ = group(members=[m("a")], target=target(), stale=True)
+    assert update_event.call_args_list[-1].args[1]["title"] == "New title"

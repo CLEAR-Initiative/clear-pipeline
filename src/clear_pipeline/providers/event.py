@@ -22,6 +22,7 @@ from clear_pipeline.providers.classify import (
     code_to_level2_map,
 )
 from clear_pipeline.providers.clear_api import (
+    ClearApiStaleMembers,
     create_event,
     get_events,
     update_event,
@@ -482,6 +483,23 @@ def _rewrite_fields(
     return out
 
 
+def _set_event_figures(event_id: str, fields: dict, members: list[dict]) -> None:
+    aggregates = {figure: fields.pop(figure) for figure in EVENT_FIGURES}
+    if "rank" in fields:
+        aggregates["rank"] = fields["rank"]
+    else:
+        aggregates["rank"] = graphql.get_event_recompute_state(event_id)["rank"]
+    if len(members) >= REWRITE_MEMBERS:
+        members = graphql.event_members(event_id)
+    try:
+        graphql.set_event_aggregates(event_id, aggregates, members)
+    except ClearApiStaleMembers:
+        logger.info(
+            "[GROUPING] Event %s members changed since they were read; its recompute writes the figures",
+            event_id,
+        )
+
+
 def group_signal(
     signal_id: str,
     signal_title: str | None,
@@ -663,6 +681,8 @@ def _match_and_act(
         # cached `target` may be stale); a failed rewrite keeps stored text.
         rewrite, signals = _rewrite_event(target_id, location_name, level_2)
         final_update = _rewrite_fields(signals, rewrite, fallback_severity=None)
+        if rewrite:
+            _set_event_figures(target_id, final_update, signals)
         # Onset: keep the EARLIEST across the event's signals — the new signal's
         # parsed onset, the LLM's (it saw the full set), and the event's current
         # startedAt. Only write when it moves the value earlier.
