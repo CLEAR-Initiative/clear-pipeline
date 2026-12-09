@@ -439,13 +439,6 @@ def _execute(
             resp = httpx.post(url, json=payload, headers=headers, timeout=timeout)
 
             if 400 <= resp.status_code < 500:
-                # Surface the GraphQL error MESSAGES, not the raw body prefix. A
-                # variable-coercion failure echoes the whole input object first and
-                # puts the actual reason ("Field X is not defined…", "…required type
-                # …was not provided") LAST — a flat `resp.text[:500]` truncates the
-                # reason away every time, which masked two separate signal-push bugs
-                # (clear #1978). Pull the messages out of the JSON when we can, and
-                # keep a generous cap only as the fallback.
                 detail = (resp.text or "(empty)")[:4000]
                 try:
                     body = resp.json()
@@ -454,12 +447,6 @@ def _execute(
                             e.get("message", "") for e in body["errors"] if isinstance(e, dict)
                         )
                         if parsed:
-                            # The actual reason ("Field X is not defined", "required
-                            # type … not provided") comes LAST — after graphql-js has
-                            # echoed the whole input object — so a head-only cap would
-                            # drop it on a large signal. Truncate the MIDDLE, never the
-                            # tail: keep enough head to see the operation/variable and
-                            # the full tail where the reason lives.
                             detail = (
                                 parsed
                                 if len(parsed) <= 4000
