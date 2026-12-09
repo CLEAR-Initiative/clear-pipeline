@@ -1,7 +1,8 @@
-"""Grouping → recompute parity: for members that didn't change, `recompute_event`
-reproduces the casualties / populationAffected grouping wrote, because each
-member's stats fallback uses the glide grouping recorded for it. clear-api, the
-LLM and Redis are faked with one in-memory store shared by both paths."""
+"""Grouping → recompute parity: grouping records each member's glide, and for
+members that didn't change `recompute_event` reproduces the casualties /
+populationAffected grouping wrote: both read them from the rewrite of the same
+members' text. clear-api, the LLM and Redis are faked with one in-memory store
+shared by both paths."""
 
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
@@ -45,6 +46,7 @@ class Store:
         return {**self.events[eid], "rewriteMembersHash": None}
 
     def set_event_aggregates(self, eid, data, members):
+        self.events[eid].update(data)
         self.aggregates = data
         return {"id": eid}
 
@@ -56,7 +58,9 @@ def _lock(*_args, **_kwargs):
 
 def _llm():
     llm = MagicMock()
-    llm.complete_structured.side_effect = lambda **kw: kw["schema"](title="t", description="d")
+    llm.complete_structured.side_effect = lambda **kw: kw["schema"](
+        title="t", description="d", casualties=5, population_affected=2000,
+    )
     return llm
 
 
@@ -92,9 +96,9 @@ def _group(store: Store, sid: str, glides: list[str], *, casualties=None, day=1)
 
 
 def test_recompute_reproduces_grouping_for_unchanged_mixed_glide_members():
-    # Battles, mixed level_3: `bo` (q75 10 / pop 10 602) creates the event;
-    # `ba` (pop 23 532) joins with an actual casualty count; a third signal has
-    # no glide, so grouping defaults it to "ot" (no casualty stat / pop 19 281).
+    # Battles, mixed level_3: `bo` creates the event; `ba` joins with its own
+    # connector casualty count, which wins over the rewrite's; a third signal
+    # has no glide, so grouping records "ot".
     store = Store()
     fakes = _fakes(store)
     for f in fakes:
@@ -111,6 +115,6 @@ def test_recompute_reproduces_grouping_for_unchanged_mixed_glide_members():
             f.stop()
 
     assert [store.signals[s]["glideCode"] for s in ("s1", "s2", "s3")] == ["bo", "ba", "ot"]
-    assert (grouped["casualties"], grouped["populationAffected"]) == (15, "23532")
+    assert (grouped["casualties"], grouped["populationAffected"]) == (5, "2000")
     assert store.aggregates["casualties"] == grouped["casualties"]
     assert store.aggregates["populationAffected"] == grouped["populationAffected"]

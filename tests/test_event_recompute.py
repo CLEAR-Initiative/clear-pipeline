@@ -45,7 +45,8 @@ class FakeLLM:
         self.calls.append(user)
         if self.fail:
             raise RuntimeError("LLM down")
-        return schema(title="New title", description="New desc", severity=4, population_displaced=1200)
+        return schema(title="New title", description="New desc", severity=4, casualties=15,
+                      population_affected=900, population_displaced=1200)
 
 
 def m(mid, *, day=1, severity=3, casualties=None, title="Clash", description="details", revision=0,
@@ -86,24 +87,6 @@ def test_sum_max_max_rank(run):
     assert w["populationAffected"] is not None
 
 
-def test_casualties_null_when_nothing_resolves(run):
-    # flood glide has no historical fatality stats, and no member reports any
-    api = FakeApi([m("a", title="Flood in Nyala", description="rising water")], {"types": ["fl"]})
-    run(api)
-    assert "casualties" in api.writes[-1]
-    assert api.writes[-1]["casualties"] is None
-
-
-def test_defaults_use_the_event_type_and_never_classify(run):
-    api = FakeApi([m("a"), m("b", day=2)], {"types": ["fl"]})  # no figures in the text
-    with patch(
-        "clear_pipeline.providers.signal_classifier.classify_signal", side_effect=AssertionError
-    ):
-        run(api)
-    # ADR-0010: no figure and no flood stat -> null, not an invented default.
-    assert api.writes[-1]["populationAffected"] is None
-
-
 def test_retracted_member_is_not_counted(run):
     # eventMembers only returns live members: the retracted one is simply absent.
     api = FakeApi([m("a", casualties=10)])
@@ -132,17 +115,32 @@ def test_membership_change_runs_one_rewrite_and_stores_the_hash(run):
     assert w["rewriteMembersHash"] == ev.members_hash(api.event_members("e1"))
 
 
-def test_rewrite_without_a_displacement_figure_clears_it(run):
-    # Absolute write: the stored figure may have come from a now-retracted member.
+def test_rewrite_without_figures_clears_them(run):
+    # Absolute write: a stored figure may have come from a now-retracted member.
     class NoFigureLLM(FakeLLM):
         def complete_structured(self, *, system, user, schema):
             self.calls.append(user)
-            return schema(title="New title", description="New desc", severity=4, population_displaced=None)
+            return schema(title="New title", description="New desc", severity=4)
 
-    api = FakeApi([m("a")])
+    api = FakeApi([m("a")], {"types": ["ba"]})
     run(api, NoFigureLLM())
     w = api.writes[-1]
-    assert "populationDisplaced" in w and w["populationDisplaced"] is None
+    for figure in ("casualties", "populationAffected", "populationDisplaced"):
+        assert figure in w and w[figure] is None
+
+
+def test_figures_come_from_the_rewrite(run):
+    api = FakeApi([m("a"), m("b", day=2)])
+    run(api)
+    w = api.writes[-1]
+    assert (w["casualties"], w["populationAffected"], w["populationDisplaced"]) == (15, "900", "1200")
+
+
+def test_connector_casualties_win_over_the_rewrite(run):
+    # ACLED fatalities / INSO killed: the rewrite's 15 is not used.
+    api = FakeApi([m("a", casualties=4), m("b", day=2, casualties=None)])
+    run(api)
+    assert api.writes[-1]["casualties"] == 4
 
 
 def test_unchanged_membership_makes_no_llm_call_and_keeps_text(run):
@@ -152,7 +150,8 @@ def test_unchanged_membership_makes_no_llm_call_and_keeps_text(run):
     called, llm, _ = run(api)
     w = api.writes[-1]
     assert called is False and llm.calls == []
-    for key in ("title", "description", "rewriteMembersHash", "populationDisplaced"):
+    for key in ("title", "description", "rewriteMembersHash", "casualties", "populationAffected",
+                "populationDisplaced"):
         assert key not in w
     assert w["severity"] == 3  # ADR-0010: the max of the known severities; the null one is skipped
 
@@ -171,8 +170,10 @@ def test_idempotent(run):
     first = dict(api.writes[-1])
     called, llm, _ = run(api)
     assert called is False and llm.calls == []
-    for key in ("casualties", "populationAffected", "severity", "rank"):
+    for key in ("casualties", "severity", "rank"):
         assert api.writes[-1][key] == first[key]
+    for key in ("populationAffected", "populationDisplaced"):
+        assert key not in api.writes[-1]  # no rewrite: the stored figures stay
 
 
 def test_members_hash_changes_with_membership_and_revision():
@@ -232,8 +233,8 @@ def test_llm_failure_writes_deterministic_fields_only_then_raises(run):
     api.redis.delete.assert_called_with(ev.ACTIVE_EVENTS_CACHE_KEY)
     w = api.writes[-1]
     assert w["casualties"] == 7
-    for key in ("title", "description", "rewriteMembersHash"):
-        assert key not in w, "text kept and hash not advanced, so the next run retries"
+    for key in ("title", "description", "rewriteMembersHash", "populationAffected"):
+        assert key not in w, "text and figures kept, hash not advanced, so the next run retries"
     assert api.state["title"] == "Old title"
 
 
@@ -292,22 +293,6 @@ def test_grouping_rewrite_uses_the_50_newest_live_members_oldest_first():
 
 
 # ── Per-member glide (signals.glideCode) ────────────────────────────────────
-
-
-def test_member_glide_resolves_its_own_fallback(run):
-    # Battles: `ba` armed clash (q75 4 / pop 23 532) vs the event's `bo`
-    # non-state actor overtakes territory (q75 10 / pop 10 602).
-    api = FakeApi([m("a", glide="ba"), m("b", day=2, glide="bo")], {"types": ["bo"]})
-    run(api)
-    w = api.writes[-1]
-    assert w["casualties"] == 4 + 10
-    assert w["populationAffected"] == "23532"
-
-
-def test_member_without_glide_falls_back_to_the_event_type(run):
-    api = FakeApi([m("a", glide=None), m("b", day=2, glide="bo")], {"types": ["bo"]})
-    run(api)
-    assert api.writes[-1]["casualties"] == 10 + 10
 
 
 def test_only_the_aggregate_read_requests_glides(run):

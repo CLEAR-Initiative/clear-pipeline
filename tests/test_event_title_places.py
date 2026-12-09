@@ -26,7 +26,7 @@ VILLAGES = {
 
 
 def test_the_prompt_asks_for_the_places_the_signals_name_and_their_arabic_spelling():
-    assert rewrite.REWRITE_PROMPT_VERSION == "rewrite-v4"
+    assert rewrite.REWRITE_PROMPT_VERSION == "rewrite-v5"
     prompt = rewrite.build_rewrite_prompt("North Darfur", "battles", [VILLAGES])
     assert "name that place, then\n      the area" in prompt
     assert "Use Location alone when the signals name nothing more specific" in prompt

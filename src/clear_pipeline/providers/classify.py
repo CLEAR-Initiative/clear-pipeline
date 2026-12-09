@@ -92,8 +92,7 @@ def code_to_level1_map() -> dict[str, str]:
 
 def code_to_level3_map() -> dict[str, str]:
     """Glide code → level_3 sub-type name (e.g. 'ba' → 'armed clash',
-    'pp' → 'peaceful protest'). Used for the per-event-type stats lookup
-    (acled_event_type_stats.json), whose keys are the level_3 strings."""
+    'pp' → 'peaceful protest')."""
     taxonomy = _load_taxonomy()
     out: dict[str, str] = {}
     for row in taxonomy:

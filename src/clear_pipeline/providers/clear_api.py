@@ -1992,6 +1992,7 @@ query EventRecomputeState($id: String!) {
     title
     description
     severity
+    rank
     types
     rewriteMembersHash
     originLocation { name level }
@@ -2225,7 +2226,7 @@ def event_members(
 
 
 def get_event_recompute_state(event_id: str) -> dict | None:
-    """The event fields a recompute keeps or compares (text, severity,
+    """The event fields a recompute keeps or compares (text, severity, rank,
     types, location name, ``rewriteMembersHash``)."""
     result = _execute(EVENT_RECOMPUTE_STATE, {"id": event_id})
     return result.get("event")
