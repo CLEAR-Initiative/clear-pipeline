@@ -78,6 +78,16 @@ def test_due_poll_launches_when_nothing_is_waiting(instance):
     assert json.loads(cursor)["last_run"] == pytest.approx(time.time(), abs=5)
 
 
+def test_the_interval_comes_from_code_not_from_an_old_cursor(instance):
+    sensor = build_poll_sensor(name="drain_sensor", job=JOB, default_interval_minutes=60)
+    old = json.dumps({"interval_minutes": 1440, "last_run": time.time() - 2 * 3600})
+
+    requests, skip, cursor = _tick(sensor, instance, cursor=old)
+
+    assert len(requests) == 1 and skip is None
+    assert set(json.loads(cursor)) == {"last_run"}
+
+
 @pytest.mark.parametrize("status", ps._WAITING_STATUSES)
 def test_due_poll_is_skipped_while_a_run_of_the_job_waits(instance, status):
     run = create_run_for_test(instance, job_name="drain_job", status=status)
@@ -147,7 +157,7 @@ def test_not_due_is_reported_before_the_queue_is_looked_at(instance):
 
     requests, skip, cursor = _tick(_sensor(), instance, cursor=recent)
 
-    assert requests == [] and "until next poll (interval=5m)" in skip
+    assert requests == [] and "until next poll (interval=1m)" in skip
     assert cursor == recent
 
 

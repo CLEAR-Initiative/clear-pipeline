@@ -34,7 +34,7 @@ def build_poll_sensor(
             return
 
         state = json.loads(context.cursor) if context.cursor else {}
-        interval_minutes = int(state.get("interval_minutes", default_interval_minutes))
+        interval_minutes = default_interval_minutes
         last_run = float(state.get("last_run", 0.0))
 
         now = time.time()
@@ -57,9 +57,7 @@ def build_poll_sensor(
             )
             return
 
-        context.update_cursor(
-            json.dumps({"interval_minutes": interval_minutes, "last_run": now})
-        )
+        context.update_cursor(json.dumps({"last_run": now}))
         yield dg.RunRequest(run_key=str(int(now)))
 
     return _poll_sensor

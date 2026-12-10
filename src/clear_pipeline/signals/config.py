@@ -13,10 +13,6 @@ class Settings(BaseSettings):
     dataminr_auth_url: str = "https://api.dataminr.com/auth/v1/token"
     dataminr_alerts_url: str = "https://api.dataminr.com/firstalert/v1/alerts"
     dataminr_token_ttl: int = 12600  # 3.5 hours in seconds
-    # Default Dagster poll cadence in minutes (prod = 60). DATAMINR_POLL_INTERVAL_MINUTES
-    # sets the default; the live value is editable from the Dagster UI (poll sensor →
-    # Edit cursor → {"interval_minutes": N}) without a redeploy. NOTE: the legacy
-    # POLL_INTERVAL_SECONDS / *_POLL_INTERVAL_MINUTES fields are inert Celery-beat relics.
     dataminr_poll_interval_minutes: int = 60
 
     # Legacy API fallback (firstalert-api.dataminr.com)
@@ -125,7 +121,6 @@ class Settings(BaseSettings):
     # Require a DKIM (aligned with From) or DMARC pass in the receiving server's
     # Authentication-Results. Turn off only in a local .env, for self-sent mail.
     inso_require_dkim: bool = True
-    # Default cadence; editable live from the poll sensor's cursor.
     inso_poll_interval_minutes: int = 24 * 60
 
     # Manual — analyst-created signals (no poll, no lake blob). The drain reads
