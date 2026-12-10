@@ -20,6 +20,10 @@ Single-context: `CONTEXT.md` (domain terms) and `docs/adr/` (decisions). Before 
 
 `.claude/rules/`: before creating or editing a file, read every rule whose `paths:` matches it.
 
+### Data sources
+
+Before you add, remove or rewrite a data source, read "Adding a signal source" in `CONTRIBUTING.md`. A source is complete only when one real record reaches the detection page with a location, a severity and an event: the six conditions are in the [Release Standards, §6.2](https://www.exponential.im/w/clear/pages/cmvrxypy90005js08dekmnuzf). Green tests do not show a missing connector or a missing severity.
+
 ### Git flow
 
 `dev` → `prod`. Branch from `dev` and PR into `dev`; "Sync prod with dev" PRs ship `dev` to `prod`, which is production and the deploy trigger: a Ticket is `DONE` only once its commit is on `prod`. `master` is legacy; do not target it. See `docs/agents/git-flow.md`.

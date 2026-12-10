@@ -21,3 +21,13 @@ silver check blocks signals without a location.
 
 Source: `src/clear_pipeline/defs/gx_pipeline/reliefweb_source.py:67` (and
 `:195`)
+
+## Known gap (2026-12-08)
+
+This decision covers the data source row and says nothing about the drain. The
+drain finds a signal's connector by its source name
+(`signal-sources-plug-in-as-connectors.md`), and no connector matches a
+publisher name. Every ReliefWeb signal from the first prod run was marked
+`FAILED` ([clear #1939](https://www.exponential.im/w/clear/products/clear/tickets/1939)). Skipping the `data_sources` check also
+removed the only reminder to add a connector.
+

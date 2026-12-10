@@ -41,3 +41,17 @@ Source: origin/dev `defs/signals/assets.py:1-11`, `connectors.py:1-46` and
 `connectors.py:541` (`CONNECTORS`), `factory.py:13` (`build_source_assets`),
 `assets.py:4`, `stages.py:89-103` (`project_signal`) and `stages.py:234-249`
 (drain-time severity).
+
+## Known gaps (2026-12-08)
+
+Nothing checks the two rules above, and two sources break them:
+
+- ReliefWeb signals are stored under the report publisher's name. No connector
+  matches those names, so `project_signal` returns `unknown_source` and the
+  drain marks them `FAILED` ([clear #1939](https://www.exponential.im/w/clear/products/clear/tickets/1939)).
+- IOM DTM Flash Alerts set no severity at ingest and are not on the drain-time
+  severity list ([clear #1943](https://www.exponential.im/w/clear/products/clear/tickets/1943)).
+
+The checks are tracked in [clear #1940](https://www.exponential.im/w/clear/products/clear/tickets/1940). What a complete source is:
+[Release Standards, §6.2](https://www.exponential.im/w/clear/pages/cmvrxypy90005js08dekmnuzf).
+

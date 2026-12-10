@@ -38,6 +38,12 @@
 /src/clear_pipeline/providers/router.py                  @Azouu @Prajjawalk @CyrilFrancois
 /src/clear_pipeline/providers/guardrails.py              @pranman @Prajjawalk @CyrilFrancois
 
+# Pipeline core, part 3: the files that define a data source (Release Standards §2: adding,
+# removing or rewriting a source is a high-risk change). Owners proposed in clear #1940.
+/src/clear_pipeline/defs/signals/connectors.py           @Azouu @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/defs/gx_pipeline/sources.py          @Azouu @Prajjawalk @CyrilFrancois
+/src/clear_pipeline/defs/gx_pipeline/*_source.py         @Azouu @Prajjawalk @CyrilFrancois
+
 # Deployment config and the review system (workflows, reviewer config, this file)
 /Dockerfile                        @positonic @Prajjawalk @CyrilFrancois
 /deploy/                           @positonic @Prajjawalk @CyrilFrancois
