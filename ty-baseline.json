@@ -52,7 +52,6 @@
   "src/clear_pipeline/providers/dataminr.py error[invalid-return-type]": 2,
   "src/clear_pipeline/providers/embedding.py error[invalid-argument-type]": 1,
   "src/clear_pipeline/providers/embedding.py warning[possibly-missing-submodule]": 1,
-  "src/clear_pipeline/providers/event.py error[invalid-return-type]": 1,
   "src/clear_pipeline/providers/gdacs.py error[invalid-argument-type]": 1,
   "src/clear_pipeline/providers/hapi.py error[invalid-argument-type]": 2,
   "src/clear_pipeline/providers/idmc.py error[invalid-argument-type]": 1,
