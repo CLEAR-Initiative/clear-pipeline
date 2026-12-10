@@ -57,6 +57,7 @@ import time
 from typing import Any, Literal, Protocol, TypeVar
 
 import anthropic
+from anthropic.types import ToolChoiceParam
 import openai
 from pydantic import BaseModel, ValidationError
 from tenacity import (
@@ -498,12 +499,13 @@ class AnthropicProvider:
         # Vision transcription (infographic capture): `images` prepends the
         # cropped figure(s) as base64 blocks before the text instruction.
         tool = _pydantic_to_anthropic_tool(schema)
+        tool_choice: ToolChoiceParam
         if _forbids_forced_tool_choice(self.model):
             system_blocks.append({
                 "type": "text",
                 "text": f"Call the {tool['name']} tool exactly once; put your entire answer in its input.",
             })
-            tool_choice: dict[str, Any] = {"type": "auto", "disable_parallel_tool_use": True}
+            tool_choice = {"type": "auto", "disable_parallel_tool_use": True}
         else:
             tool_choice = {"type": "tool", "name": tool["name"]}
         response = self._client.messages.create(
