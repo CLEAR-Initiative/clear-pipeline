@@ -72,8 +72,7 @@ _BULLET = re.compile(r"^[*•\-]\s+")
 
 
 class InsoParseError(ValueError):
-    """The email isn't a report this parser can trust. The message is the
-    quarantine reason."""
+    ...
 
 
 @dataclass(frozen=True)
@@ -95,9 +94,6 @@ class InsoReport:
 
 
 class _HtmlText(HTMLParser):
-    """HTML → lines: block elements break lines, paragraphs leave a blank line
-    (as in the plain part), list items become `* ` bullets."""
-
     _BLOCKS = {"div", "td", "tr", "table", "tbody", "ul", "ol", "br", "h1", "h2", "h3", "h4"}
 
     def __init__(self):
@@ -139,7 +135,6 @@ def _body_lines(msg) -> list[str]:
 
 
 def _clean(lines: list[str]) -> str:
-    """Lines → text: paragraphs separated by one blank line, no edge blanks."""
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
@@ -171,8 +166,6 @@ def _severity_banner(preamble: list[str]) -> str | None:
 
 
 def _advice(lines: list[str]) -> list[str]:
-    """Bullet items, continuation lines joined; the intro sentence is dropped.
-    Without bullets, one item per paragraph."""
     items: list[str] = []
     in_item = False
     for line in lines:
@@ -189,8 +182,6 @@ def _advice(lines: list[str]) -> list[str]:
 
 
 def published_at(raw: bytes) -> str:
-    """The email's Date header as ISO-8601 UTC. Raises ``InsoParseError``
-    when it's missing, malformed or has no timezone."""
     return _published_at(BytesParser(policy=policy.default).parsebytes(raw, headersonly=True))
 
 
@@ -208,8 +199,6 @@ def _published_at(msg) -> str:
 
 
 def parse(raw: bytes) -> InsoReport:
-    """Parse one raw email into its report-level fields. Raises
-    ``InsoParseError`` on anything it can't parse unambiguously."""
     msg = BytesParser(policy=policy.default).parsebytes(raw)
     addresses = [addr.lower() for _name, addr in getaddresses([str(h) for h in msg.get_all("From", [])])]
     if len(addresses) != 1:
@@ -333,8 +322,6 @@ _YEAR_ROLLBACK_SLACK = timedelta(days=7)
 
 
 def extract_incidents(report: InsoReport) -> list[Incident]:
-    """Split INFORMATION into incidents (``extraction`` role). Raises on an
-    LLM failure; an empty list is a parse failure (a report always has one)."""
     result = make_llm_provider("extraction").complete_structured(
         system=EXTRACTION_SYSTEM_PROMPT,
         user=f"<information>\n{report.information}\n</information>",
@@ -352,12 +339,6 @@ def _squash(text: str) -> str:
 
 
 def check_extraction(report: InsoReport, incidents: list[Incident]) -> str:
-    """Raise ``InsoParseError`` when an incident's ``source_text`` isn't a
-    verbatim span of INFORMATION (whitespace aside): the model invented or
-    rewrote it; or when its date is impossible. Runs before the answer is
-    stored, so a bad one is never replayed. Returns what no incident covers,
-    for review only: INFORMATION may hold context sentences that aren't
-    incidents, so it doesn't fail."""
     uncovered = _squash(report.information)
     for ordinal, incident in enumerate(incidents, start=1):
         span = _squash(incident.source_text)
@@ -373,9 +354,6 @@ DateAccuracy = Literal["DAY", "MONTH"]
 
 @dataclass(frozen=True)
 class IncidentDates:
-    """Start and end with the year added. A month-only date is the 1st of
-    that month at ``MONTH`` accuracy (clear-api's ``DateAccuracy``)."""
-
     start: date | None
     start_accuracy: DateAccuracy | None
     end: date | None
@@ -396,12 +374,6 @@ def _partial(day: int | None, month: int | None, year: int, which: str) -> tuple
 
 
 def _year_of(day: int | None, month: int | None, published: date) -> int:
-    """The email's year, or the year before when that would put the date more
-    than a week after the email.
-
-    Compares (month, day) without building a date: 29 February in a
-    non-leap email year must roll back, not fail. ``_partial`` validates the
-    date afterwards in the chosen year."""
     cutoff = published + _YEAR_ROLLBACK_SLACK
     if month is None or cutoff.year > published.year:
         return published.year
@@ -410,10 +382,6 @@ def _year_of(day: int | None, month: int | None, published: date) -> int:
 
 
 def incident_dates(incident: Incident, published_at: str) -> IncidentDates:
-    """The incident's start and end, years taken from ``published_at``. The
-    end's year follows the start (a 30 December - 2 January incident ends the
-    year after). Raises ``InsoParseError`` on an impossible date (31
-    February), a day without a month, or an end before the start."""
     published = datetime.fromisoformat(published_at).date()
     start = _partial(
         incident.start_day, incident.start_month,
@@ -434,36 +402,23 @@ def incident_dates(incident: Incident, published_at: str) -> IncidentDates:
 
 
 def external_id(serial: str, ordinal: int) -> str:
-    """``inso:<serial verbatim>:<ordinal>``, 1-based."""
     return f"{ID_PREFIX}{serial}:{ordinal}"
 
 
 @dataclass(frozen=True)
 class Country:
-    """The report's country, resolved to its clear-api L0 location."""
-
     location_id: str
     name: str
     iso2: str | None
 
 
 def _normalise_country(name: str) -> str:
-    """Casefolded country name without its long form: `Republic of Sudan`,
-    `Sudan (Republic of the)` and `the Sudan` all give `sudan`, while
-    `Republic of South Sudan` gives `south sudan`, not `sudan`."""
     name = re.sub(r"\([^)]*\)", "", name).strip().casefold()
     name = re.sub(r"^.*\brepublic of\s+(the\s+)?", "", name)
     return re.sub(r"^the\s+", "", name).strip()
 
 
 def match_country(country_raw: str, l0s: list[dict]) -> Country | None:
-    """The L0 location the header's country names, or None. Shared by gx
-    (an unknown country quarantines the email) and the drain (which locates
-    each incident inside that country).
-
-    An exact (casefolded) name wins. Otherwise the long-form-stripped name
-    must match exactly one L0: stripping folds both Congos (and both Koreas)
-    to one key, and an ambiguous header is unknown rather than a guess."""
     named = [loc for loc in l0s if loc.get("name")]
     exact = country_raw.strip().casefold()
     matches = [loc for loc in named if loc["name"].strip().casefold() == exact]
@@ -570,9 +525,6 @@ def _date_text(incident: dict) -> str | None:
 
 
 def _classify_input(signal_input: dict) -> str:
-    """The incident as the model reads it: the report's verbatim sentences and
-    the extracted fields, not the generated title/description (a paraphrase
-    of a paraphrase would drift)."""
     incident = signal_input["rawData"]["incident"]
     fields = {
         "source_text": incident["source_text"],
@@ -597,10 +549,6 @@ def _level3_codes() -> dict[str, list[str]]:
 
 
 def classify_incident(signal_input: dict) -> SignalClassification:
-    """Classify one incident (``signal`` role). The answer must hold exactly
-    one event; its level-3 type must map to exactly one taxonomy code. Either
-    failing raises: the classify stage fails loudly rather than falling back
-    to "other" or fanning an incident out."""
     answer = make_llm_provider("signal").complete_structured(
         system=f"{INSO_CONTEXT_BLOCK}\n{SHARED_EVENT_CLASSIFICATION_PROMPT}",
         user=_classify_input(signal_input),
