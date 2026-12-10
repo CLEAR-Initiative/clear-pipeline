@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import dagster as dg
 import sentry_sdk
 import sentry_sdk.transport
+from dagster._core.events import RunFailureReason
 
 import clear_pipeline.definitions as definitions
 from clear_pipeline.defs import observability as observability_defs
@@ -224,13 +225,65 @@ def test_run_failure_alert_is_grouped_per_job():
     assert observability_defs.run_failure_alert(run, "a")["fingerprint"] == ["dagster-run-failed|", "idmc_gx"]
 
 
+def _fevent(reason=None, message=""):
+    data = SimpleNamespace(failure_reason=reason) if reason is not None else None
+    return SimpleNamespace(event_specific_data=data, message=message)
+
+
+def test_interrupted_failure_detected_by_reason():
+    # A redeploy/restart interrupting the daemon-forked run → UNEXPECTED_TERMINATION.
+    event = _fevent(RunFailureReason.UNEXPECTED_TERMINATION, "Execution was interrupted unexpectedly.")
+    assert observability_defs.is_interrupted_failure(event) is True
+
+
+def test_genuine_step_failure_is_not_interrupted():
+    event = _fevent(RunFailureReason.STEP_FAILURE, 'Execution of step "silver" failed.')
+    assert observability_defs.is_interrupted_failure(event) is False
+
+
+def test_run_monitoring_reap_still_pages():
+    # The OOM/stuck reap goes through report_run_failed with no failure_reason;
+    # it must stay a genuine failure so the orphaned-run page still fires.
+    event = _fevent(None, "Exceeded maximum runtime of 21600 seconds.")
+    assert observability_defs.is_interrupted_failure(event) is False
+
+
+def test_interrupted_failure_message_fallback():
+    # No structured reason, but the interrupt message is unmistakable.
+    event = _fevent(
+        None, "Execution was interrupted unexpectedly. No user initiated termination request was found, treating as failure."
+    )
+    assert observability_defs.is_interrupted_failure(event) is True
+
+
+def test_run_is_bad_excludes_an_interrupted_run():
+    tag = observability_defs.INTERRUPTED_TAG
+    failed = SimpleNamespace(status=dg.DagsterRunStatus.FAILURE, tags={})
+    interrupted = SimpleNamespace(status=dg.DagsterRunStatus.FAILURE, tags={tag: "1"})
+    assert observability_defs.run_is_bad(failed) is True
+    assert observability_defs.run_is_bad(interrupted) is False
+
+
+def test_an_interrupted_run_breaks_a_failure_streak():
+    # Without the exclusion this would be a streak of 3 and page "failing
+    # repeatedly"; the interrupt in the middle is infra churn and stops it.
+    records = [
+        _finished("r3", True),
+        _finished("r2", True, interrupted=True),
+        _finished("r1", True),
+    ]
+    assert observability_defs.failure_streak(records, "r3") == (1, "r3")
+
+
 DAY = "2026-11-26"
 DAY_TS = datetime(2026, 11, 26, 5, 38, tzinfo=UTC).timestamp()
 
 
-def _finished(run_id, failed, *, logged_errors=False, end_time=DAY_TS):
+def _finished(run_id, failed, *, logged_errors=False, interrupted=False, end_time=DAY_TS):
     status = dg.DagsterRunStatus.FAILURE if failed else dg.DagsterRunStatus.SUCCESS
     tags = {observability_defs.LOGGED_ERRORS_TAG: "1"} if logged_errors else {}
+    if interrupted:
+        tags[observability_defs.INTERRUPTED_TAG] = "1"
     return SimpleNamespace(dagster_run=SimpleNamespace(run_id=run_id, status=status, tags=tags), end_time=end_time)
 
 

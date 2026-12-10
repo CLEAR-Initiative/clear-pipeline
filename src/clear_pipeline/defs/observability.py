@@ -11,6 +11,7 @@ import logging
 from datetime import UTC, datetime
 
 import dagster as dg
+from dagster._core.events import RunFailureReason
 
 from clear_pipeline.defs.run_limits import MAX_RUNTIME_TAG
 from clear_pipeline.providers.metrics import CheckOutcome, push_heartbeat, push_run_metrics
@@ -126,6 +127,18 @@ FAILURE_STREAK_FETCH = FAILURE_STREAK_LOOKBACK + 20
 LOGGED_ERRORS_TAG = "clear/logged_errors"
 
 
+INTERRUPTED_TAG = "clear/interrupted"
+
+
+def is_interrupted_failure(failure_event) -> bool:
+    data = getattr(failure_event, "event_specific_data", None)
+    reason = getattr(data, "failure_reason", None)
+    if reason is not None:
+        return reason == RunFailureReason.UNEXPECTED_TERMINATION
+    message = getattr(failure_event, "message", "") or ""
+    return "No user initiated termination request was found" in message
+
+
 def logged_errors(entries) -> list[str]:
     """The ERROR-level log lines of a run, from its event-log entries.
 
@@ -144,10 +157,17 @@ def logged_errors(entries) -> list[str]:
 
 
 def run_is_bad(run) -> bool:
-    """True for a run that failed, or that succeeded with errors in its log."""
+    """True for a run that failed, or that succeeded with errors in its log.
+
+    A run interrupted by a redeploy/restart (tagged ``INTERRUPTED_TAG``) is not
+    bad: it must neither page on its own nor count toward a job's failure streak
+    and page a later, unrelated failure."""
+    tags = getattr(run, "tags", None) or {}
+    if INTERRUPTED_TAG in tags:
+        return False
     if run.status == dg.DagsterRunStatus.FAILURE:
         return True
-    return LOGGED_ERRORS_TAG in (getattr(run, "tags", None) or {})
+    return LOGGED_ERRORS_TAG in tags
 
 
 def alert_day(records, run_id: str | None, now_ts: float) -> str:
@@ -315,9 +335,16 @@ def stuck_run_monitor_sensor(context: dg.SensorEvaluationContext) -> dg.SkipReas
     default_status=dg.DefaultSensorStatus.RUNNING,
 )
 def run_failure_glitchtip_sensor(context: dg.RunFailureSensorContext) -> None:
-    """Report every run failure to GlitchTip with run id + job + reason, and
-    raise a fatal repeated-failure alert when the job's previous run failed too."""
+    """Report a run failure to GlitchTip with run id + job + reason, and raise a
+    fatal repeated-failure alert when the job's previous run failed too.
+
+    A run interrupted by a redeploy/restart (Dagster reports it as
+    ``UNEXPECTED_TERMINATION``) is tagged and skipped: that is infra churn, not a
+    code failure, and must not page."""
     run = context.dagster_run
+    if is_interrupted_failure(context.failure_event):
+        context.instance.add_run_tags(run.run_id, {INTERRUPTED_TAG: "1"})
+        return
     message = context.failure_event.message
     alert = run_failure_alert(run, message)
     capture_message(alert["message"], level="error", fingerprint=alert["fingerprint"], **alert["tags"])
