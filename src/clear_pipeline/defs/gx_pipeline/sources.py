@@ -370,8 +370,11 @@ class IOMDTMFlashAlertsGXSource:
 @dataclass
 class MailboxGXSource(ABC):
     raw_format: ClassVar[tuple[str, str]] = ("eml", "message/rfc822")
-    id_prefix: ClassVar[str]
     _pending_cursor: tuple[int, int] | None = field(default=None, init=False, repr=False)
+
+    @property
+    @abstractmethod
+    def id_prefix(self) -> str: ...
 
     @property
     @abstractmethod
