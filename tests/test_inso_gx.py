@@ -89,7 +89,7 @@ class Harness:
         self.llm = FakeLLM()
         self.created: list[dict] = []
         self.fail_s3_writes = False
-        self.fail_raw_for: bytes | None = None  # fail only this email's bronze write
+        self.fail_raw_for: bytes | None = None
         self.source = InsoGXSource()
         defs_list = build_gx_source_assets(self.source)
         self.assets = [d for d in defs_list if isinstance(d, dg.AssetsDefinition)]
@@ -155,9 +155,6 @@ def _signal(h, external_id) -> dict:
     return h.gold[external_id]["signalInput"]
 
 
-# ── one signal per incident ──────────────────────────────────────────────────
-
-
 def test_multi_and_single_incident_emails_become_one_signal_per_incident(h):
     h.folder.add("01_multi_incident", "02_single_incident")
     result = h.run()
@@ -188,10 +185,8 @@ def test_an_incident_signal_carries_its_own_place_date_and_casualties(h):
     assert market["countryIds"] == ["loc-sd"]
     assert market["rawData"]["incident"]["source_text"].endswith("nine injuries among civilians.")
     assert market["casualties"] == 4
-    # Report-level text stays on the report.
     assert market["rawData"]["report"]["analysis"].startswith("Mid-October confirmed")
     assert market["rawData"]["report"]["serial"] == "SDN/Darfur/IR/20262010/R1"
-    # The ANALYSIS-only Kutum strike never becomes a signal.
     assert not any("Kutum" in _signal(h, x)["description"] for x in h.gold)
 
 
@@ -274,9 +269,6 @@ def test_a_negative_casualty_count_fails_the_run_and_pushes_nothing(h, field):
     assert h.created == []
 
 
-# ── extract stage ────────────────────────────────────────────────────────────
-
-
 def _extracted(h) -> dict[str, dict]:
     return {k: json.loads(v) for k, v in h.s3.objects.items() if k.startswith("extracted/inso/")}
 
@@ -292,7 +284,7 @@ def test_the_extraction_is_stored_per_prompt_version_with_what_it_left_uncovered
 
 def test_a_rerun_reads_the_stored_extraction_instead_of_calling_the_model(h):
     h.folder.add("02_single_incident")
-    h.llm.classifications = {"On 14 October": {"events": []}}  # classify fails: the email is fetched again
+    h.llm.classifications = {"On 14 October": {"events": []}}
     assert not h.run().success
     h.llm.classifications = {}
     h.llm.calls.clear()
@@ -348,9 +340,6 @@ def test_bronze_keeps_the_email_verbatim_with_its_provenance(h):
     assert sidecar["imapUid"] == 1 and sidecar["uidValidity"] == 7 and sidecar["folder"] == "INSO-TEST"
     assert sidecar["authenticationResults"].startswith("mx.mailbox.example; dkim=pass")
     assert _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")["rawS3Key"] == key
-
-
-# ── classification ───────────────────────────────────────────────────────────
 
 
 def test_classification_maps_level3_to_level2_glide_relevance_and_severity(h):
@@ -413,9 +402,6 @@ def test_an_unusable_classification_fails_the_run_and_pushes_nothing(h, answer):
     assert h.created == []
 
 
-# ── quarantine ───────────────────────────────────────────────────────────────
-
-
 @pytest.mark.parametrize("name, stage, reason", [
     pytest.param("07_forged_sender", "bronze", "no Authentication-Results header", id="forged-sender"),
     pytest.param("05_missing_serial", "extract", "missing label(s): SERIAL #", id="missing-serial"),
@@ -433,7 +419,6 @@ def test_a_quarantined_email_turns_the_run_red_but_the_good_ones_go_through(h, n
     assert sidecar["stage"] == stage
     assert reason in sidecar["reason"]
     assert sidecar["imapUid"] == 2
-    # The good email still reached clear-api, and the cursor moved past both.
     assert [c["externalId"] for c in h.created] == ["inso:SDN/Khartoum/IR/20261410/R1:1"]
     assert h.cursor == "7:2"
 
@@ -471,9 +456,6 @@ def test_dkim_can_be_relaxed_by_configuration(h):
     assert set(h.gold) == {"inso:SDN/Khartoum/IR/20261410/R9:1"}
 
 
-# ── cursor ───────────────────────────────────────────────────────────────────
-
-
 def test_each_email_is_processed_once(h):
     h.folder.add("02_single_incident")
     h.run()
@@ -488,12 +470,12 @@ def test_each_email_is_processed_once(h):
 def test_a_uidvalidity_change_rescans_the_folder_without_duplicates(h):
     h.folder.add("01_multi_incident", "02_single_incident")
     h.run()
-    h.folder.uidvalidity = 8  # folder recreated: same mail, new UIDs space
+    h.folder.uidvalidity = 8
     result = h.run()
     assert result.success
     assert h.cursor == "8:2"
     assert len(h.gold) == 4
-    assert h.created == []  # already pushed rows aren't created again
+    assert h.created == []
 
 
 def test_the_cursor_does_not_advance_when_bronze_fails(h):
@@ -520,10 +502,10 @@ def test_an_email_that_fails_after_bronze_is_fetched_again(h):
 
 def test_a_cursor_staged_by_a_failed_run_is_not_committed_by_a_later_one(h):
     h.folder.add("01_multi_incident", "02_single_incident")
-    h.llm.classifications = {"": {"events": []}}  # every classify fails: 7:2 staged, never committed
+    h.llm.classifications = {"": {"events": []}}
     assert not h.run().success
     h.llm.classifications = {}
-    h.fail_raw_for = _eml("02_single_incident")  # UID 2 misses bronze; UID 1 reaches _push
+    h.fail_raw_for = _eml("02_single_incident")
     h.run()
     assert h.cursor is None
     h.fail_raw_for = None
@@ -542,9 +524,6 @@ def test_empty_credentials_refuse_to_poll(h):
         newsletter_mailbox.fetch_after("INSO-TEST", None, 0)
 
 
-# ── drain connector ──────────────────────────────────────────────────────────
-
-
 def test_the_drain_connector_projects_an_incident_from_its_clear_api_row(h):
     from clear_pipeline.defs.signals.connectors import CONNECTORS_BY_SOURCE
 
@@ -555,7 +534,6 @@ def test_the_drain_connector_projects_an_incident_from_its_clear_api_row(h):
         "generalLocation": {"id": "loc-sd", "name": "Sudan"},
     }
     view = connector.project(connector.parse(_eml("01_multi_incident")), created)
-    # The header's country as written; `locate` matches it to an L0.
     assert (view.external_id, view.title, view.location_name) == (
         created["externalId"], created["title"], "Republic of Sudan",
     )
