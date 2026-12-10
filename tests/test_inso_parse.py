@@ -1,7 +1,3 @@
-"""INSO report parser (seam 2): ``inso.parse(raw_bytes)`` against a hand-written
-golden ``*.report.json`` per fixture, compared field by field so a parsing
-regression names the field that broke. Fixtures: tests/golden/inso/."""
-
 import json
 from dataclasses import asdict
 from datetime import date
@@ -21,7 +17,6 @@ def _eml(name: str) -> bytes:
 
 
 def _replace(raw: bytes, old: str, new: str) -> bytes:
-    """Edit the decoded body of every text part, re-encoded: the fixtures are base64."""
     from email import policy
     from email.parser import BytesParser
 
@@ -46,7 +41,6 @@ def test_every_golden_report_has_the_same_fields():
 
 
 def test_html_and_plain_parts_parse_alike():
-    """The HTML part wins when both exist; the plain part alone gives the same report."""
     from email import policy
     from email.parser import BytesParser
 
