@@ -156,6 +156,7 @@ class Settings(BaseSettings):
     # How often a Worker extends its lease while a handler runs (clear-api's
     # lease is 15 minutes by default; three heartbeats fit comfortably).
     task_heartbeat_minutes: int = 5
+    analysis_automation_poll_interval_minutes: int = 60
 
     # sudan-war-x — X posts pushed by an external poller to clear-api's
     # `POST /api/x/ingest` (clear-api ADR 0005: one DataSource row per push

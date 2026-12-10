@@ -46,3 +46,22 @@ def test_fan_out_one_run_per_partition():
     # run_key is per-country-per-week (dedupes a re-tick in the same week)
     assert reqs[0].run_key == f"analysis-SDN-{reqs[0].run_key.split('-', 2)[2]}"
     assert build_run_requests([], at) == []
+
+
+def test_automation_sensor_checks_hourly_not_every_minute():
+    import json
+    import time
+
+    from clear_pipeline.defs.analysis.automation import analysis_automation_sensor
+    from clear_pipeline.signals.config import settings
+
+    assert settings.analysis_automation_poll_interval_minutes == 60
+
+    with dg.instance_for_test() as instance:
+        context = dg.build_sensor_context(
+            instance=instance, cursor=json.dumps({"last_run": time.time()}),
+        )
+        result = analysis_automation_sensor.evaluate_tick(context)
+
+    assert not result.run_requests
+    assert "interval=60m" in (result.skip_message or ""), result.skip_message

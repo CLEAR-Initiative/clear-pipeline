@@ -16,7 +16,7 @@ class ReliefWebGXSource:
     id_prefix: str = reliefweb.ID_PREFIX
     raw_format: tuple[str, str] = ("json", "application/json")
     lookback_days: int = 7
-    schedule_cron: str = "0 7 * * TUE"
+    schedule_cron: str = "0 7 * * *"
     # 6 h cap, overriding the factory's 60 min gx default: a document poll is heavy
     # (parse → classify → embed → KB write across every report), the work the
     # retiring weekly KB build did under the 6 h instance default.

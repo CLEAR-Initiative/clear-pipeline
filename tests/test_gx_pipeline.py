@@ -1285,10 +1285,7 @@ def test_real_router_honors_carried_routes_per_segment(tmp_path):
     assert [c["chunkText"] for c in up["chunks"]] == ["CARRIED chunk rep1 s1"]  # analysis-only
 
 
-def test_reliefweb_gx_has_a_stopped_weekly_schedule_not_a_poll_sensor():
-    # ReliefWeb's cadence is weekly, so the factory builds a cron ScheduleDefinition
-    # (default STOPPED) rather than a poll sensor — nothing auto-runs on deploy; the
-    # operator enables it for the dev validation, then the cutover.
+def test_reliefweb_gx_has_a_stopped_daily_schedule_not_a_poll_sensor():
     from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
 
     defs = build_gx_source_assets(ReliefWebGXSource())
@@ -1296,7 +1293,7 @@ def test_reliefweb_gx_has_a_stopped_weekly_schedule_not_a_poll_sensor():
     assert len(scheds) == 1
     (sched,) = scheds
     assert sched.name == "reliefweb_gx_schedule"
-    assert sched.cron_schedule == "0 7 * * TUE"
+    assert sched.cron_schedule == "0 7 * * *"
     assert sched.default_status == dg.DefaultScheduleStatus.STOPPED
     assert not [d for d in defs if isinstance(d, dg.SensorDefinition)]  # no poll sensor
     # A source without a schedule_cron (FakeSource) gets no schedule.
