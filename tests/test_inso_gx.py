@@ -175,7 +175,6 @@ def test_an_incident_signal_carries_its_own_place_date_and_casualties(h):
 
 
 def test_gx_sends_only_the_country_so_the_drain_locates_each_incident(h):
-    # A locationId or point here would stop the drain's `locate` running.
     h.folder.add("01_multi_incident")
     h.run()
     for external_id in h.gold:

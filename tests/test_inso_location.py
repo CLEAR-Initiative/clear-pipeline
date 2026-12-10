@@ -1,13 +1,3 @@
-"""INSO incidents get their location in the drain, from their own text.
-
-gx sends only the report's country. The drain's ``InsoConnector.locate`` then
-resolves the most specific state or district inside that country from the
-incident's title and description (``locate_in_country``, as for darfur24 and
-the DTM bulletins), falling back to the country. Until 2 Nov 2026 gx ran the
-geoparser over the extracted place fields instead, and every incident it
-couldn't resolve was pinned to the country L0, discarding the extracted admin1.
-"""
-
 from pathlib import Path
 from unittest.mock import patch
 

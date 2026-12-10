@@ -1,23 +1,3 @@
-"""INSO security newsletters — one email = one compound report.
-
-A report wraps several incidents (different places, dates, actors) in
-report-level labelled fields: LOCATION, INCIDENT TYPE, DATE & TIME,
-INFORMATION, ANALYSIS, ADVICE, ISSUED BY, SERIAL #. Ingestion is gx-only
-(``InsoGXSource``); the transport is ``providers/newsletter_mailbox.py``,
-which this module never imports.
-
-  - ``parse`` is pure code over the labelled fields: HTML part first, plain
-    text when there is none. Any missing label, malformed date or missing
-    serial raises ``InsoParseError`` (→ quarantine), so a template change
-    fails loudly instead of being guessed.
-  - ``extract_incidents`` splits INFORMATION into incidents with the
-    ``extraction`` LLM role. ANALYSIS never becomes incidents (it re-tells
-    past ones). The model returns day/month only; ``incident_dates`` adds the
-    year from ``published_at``.
-
-The serial is opaque: nothing is derived from its parts.
-"""
-
 import html
 import logging
 import re
@@ -45,9 +25,6 @@ from clear_pipeline.providers.prompts.event_classification import (
 
 logger = logging.getLogger(__name__)
 
-# externalId prefix. The Signal id is uuid5 of the prefixed externalId
-# (defs/gx_pipeline/signal_ids.py): never rename it, or the source is re-ided
-# and clear-api's (sourceId, externalId) dedupe breaks.
 ID_PREFIX = "inso:"
 
 __all__ = [
@@ -435,13 +412,6 @@ def match_country(country_raw: str, l0s: list[dict]) -> Country | None:
 def build_inso_signal_inputs(
     report: InsoReport, incidents: list[Incident], source_id: str, country: Country,
 ) -> list[dict]:
-    """One CreateSignalInput-shaped dict per incident, no clear-api write.
-
-    Location: only the country (``countryIds``). The drain's
-    ``InsoConnector.locate`` places each incident from its title and
-    description, as for darfur24 and the DTM bulletins; a ``locationId`` here
-    would stop it running. Severity is left to the classify hook. Dates, actors and countries are only sent when known,
-    as in ``event_extraction.extracted_signal_fields``."""
     inputs = []
     for ordinal, incident in enumerate(incidents, start=1):
         when = incident_dates(incident, report.published_at)
@@ -478,10 +448,6 @@ def build_inso_signal_inputs(
     return inputs
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Classify: the shared event-classification prompt, in place of Jev at gx
-# classify (shadow mode: the shared drain still groups with Jev)
-# ──────────────────────────────────────────────────────────────────────────────
 class EventClassification(BaseModel):
     """The shared prompt's output: classification only. Place, date, actors
     and casualties come from extraction, before the Signal is built.

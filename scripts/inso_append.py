@@ -37,7 +37,6 @@ args = parser.parse_args()
 
 raw = open(args.eml, "rb").read()
 
-# Only synthetic fixtures may go in (terms of use, pre-approval).
 subject = str(BytesHeaderParser(policy=policy.default).parsebytes(raw)["Subject"] or "")
 if "[SYNTHETIC]" not in subject:
     sys.exit(f"refusing: {args.eml} has no [SYNTHETIC] subject ({subject!r})")
