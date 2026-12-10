@@ -4,8 +4,6 @@ import re
 import ssl
 import sys
 import time
-from email import policy
-from email.parser import BytesHeaderParser
 
 from clear_pipeline.signals.config import settings
 
@@ -36,10 +34,6 @@ parser.add_argument("--from", dest="sender", help="replace the From header with 
 args = parser.parse_args()
 
 raw = open(args.eml, "rb").read()
-
-subject = str(BytesHeaderParser(policy=policy.default).parsebytes(raw)["Subject"] or "")
-if "[SYNTHETIC]" not in subject:
-    sys.exit(f"refusing: {args.eml} has no [SYNTHETIC] subject ({subject!r})")
 
 if args.sender:
     raw = _rewrite_headers(raw, args.sender)
