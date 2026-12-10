@@ -166,5 +166,5 @@ drain_analysis_automations_job = dg.define_asset_job(
 analysis_automation_sensor = build_poll_sensor(
     name="analysis_automation_sensor",
     job=drain_analysis_automations_job,
-    default_interval_minutes=settings.manual_poll_interval_minutes,
+    default_interval_minutes=settings.analysis_automation_poll_interval_minutes,
 )
