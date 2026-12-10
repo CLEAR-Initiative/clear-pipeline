@@ -1,11 +1,3 @@
-"""INSO through the real GX job (seam 1): fixture emails in at the mailbox,
-assertions on gold rows, clear-api creates, quarantine entries, check results
-and the cursor. Fake S3, a SQLite Iceberg catalog in a temp dir, the shared
-fake Redis. Replaced boundaries: the mailbox fetch, the LLM (extraction and
-classify answers); clear-api reads/creates
-are faked as in the other GX tests. No LLM call is made.
-"""
-
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,9 +31,6 @@ def _incidents(name: str) -> dict:
 
 @dataclass
 class FakeFolder:
-    """The mailbox folder: honours fetch_after's contract (UIDs above the
-    cursor, or everything when UIDVALIDITY differs)."""
-
     uidvalidity: int = 7
     messages: list | None = None
 
@@ -56,10 +45,6 @@ class FakeFolder:
 
 
 class FakeLLM:
-    """Answers by schema: extraction from the `*.incidents.json` matching the
-    INFORMATION it's given, classify from `classifications` (by a fragment
-    of the incident's source text) or a default RELEVANT attack."""
-
     def __init__(self):
         self.extractions = {inso.parse(_eml(n)).information: _incidents(n) for n in
                             ("01_multi_incident", "02_single_incident", "03_new_year", "04_html_only")}
@@ -137,7 +122,6 @@ class Harness:
         return self.redis.get("inso:last_synced")
 
     def quarantine(self) -> dict[str, dict]:
-        """Quarantine sidecars by key."""
         return {k: json.loads(v) for k, v in self.s3.objects.items()
                 if k.startswith("quarantine/inso/") and k.endswith(".meta.json")}
 
