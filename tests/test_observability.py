@@ -231,7 +231,6 @@ def _fevent(reason=None, message=""):
 
 
 def test_interrupted_failure_detected_by_reason():
-    # A redeploy/restart interrupting the daemon-forked run → UNEXPECTED_TERMINATION.
     event = _fevent(RunFailureReason.UNEXPECTED_TERMINATION, "Execution was interrupted unexpectedly.")
     assert observability_defs.is_interrupted_failure(event) is True
 
@@ -242,14 +241,11 @@ def test_genuine_step_failure_is_not_interrupted():
 
 
 def test_run_monitoring_reap_still_pages():
-    # The OOM/stuck reap goes through report_run_failed with no failure_reason;
-    # it must stay a genuine failure so the orphaned-run page still fires.
     event = _fevent(None, "Exceeded maximum runtime of 21600 seconds.")
     assert observability_defs.is_interrupted_failure(event) is False
 
 
 def test_interrupted_failure_message_fallback():
-    # No structured reason, but the interrupt message is unmistakable.
     event = _fevent(
         None, "Execution was interrupted unexpectedly. No user initiated termination request was found, treating as failure."
     )
@@ -258,21 +254,41 @@ def test_interrupted_failure_message_fallback():
 
 def test_run_is_bad_excludes_an_interrupted_run():
     tag = observability_defs.INTERRUPTED_TAG
-    failed = SimpleNamespace(status=dg.DagsterRunStatus.FAILURE, tags={})
-    interrupted = SimpleNamespace(status=dg.DagsterRunStatus.FAILURE, tags={tag: "1"})
+    failed = SimpleNamespace(run_id="f", status=dg.DagsterRunStatus.FAILURE, tags={})
+    interrupted = SimpleNamespace(run_id="i", status=dg.DagsterRunStatus.FAILURE, tags={tag: "1"})
     assert observability_defs.run_is_bad(failed) is True
     assert observability_defs.run_is_bad(interrupted) is False
+    assert observability_defs.run_is_bad(failed, {"f"}) is False
 
 
-def test_an_interrupted_run_breaks_a_failure_streak():
-    # Without the exclusion this would be a streak of 3 and page "failing
-    # repeatedly"; the interrupt in the middle is infra churn and stops it.
+def test_an_interrupted_run_breaks_a_failure_streak_via_tag():
     records = [
         _finished("r3", True),
         _finished("r2", True, interrupted=True),
         _finished("r1", True),
     ]
     assert observability_defs.failure_streak(records, "r3") == (1, "r3")
+
+
+def test_failure_streak_honors_the_interrupted_set():
+    records = [_finished("r3", True), _finished("r2", True), _finished("r1", True)]
+    assert observability_defs.failure_streak(records, "r3", interrupted_ids={"r2"}) == (1, "r3")
+    assert observability_defs.streak_head(records, "r1", interrupted_ids={"r2"}) == "r1"
+
+
+def test_interrupted_ids_reads_each_failure_event():
+    logs = {
+        "i": [SimpleNamespace(dagster_event=_fevent(RunFailureReason.UNEXPECTED_TERMINATION, "x"))],
+        "s": [SimpleNamespace(dagster_event=_fevent(RunFailureReason.STEP_FAILURE, "boom"))],
+    }
+    instance = SimpleNamespace(all_logs=lambda run_id, of_type=None: logs.get(run_id, []))
+    records = [
+        _finished("i", True),
+        _finished("s", True),
+        _finished("tagged", True, interrupted=True),
+        _finished("ok", False),
+    ]
+    assert observability_defs._interrupted_ids(instance, records) == {"i", "tagged"}
 
 
 DAY = "2026-11-26"
@@ -388,7 +404,7 @@ def test_run_failure_sensor_alerts_on_a_streak_a_later_success_came_after(monkey
     )
     run = SimpleNamespace(run_id="r3", job_name="idmc_gx")
     records = [_finished("r4", False), _finished("r3", True), _finished("r2", True), _finished("r1", False)]
-    instance = SimpleNamespace(get_run_records=lambda **kw: records)
+    instance = SimpleNamespace(get_run_records=lambda **kw: records, all_logs=lambda run_id, of_type=None: [])
     context = SimpleNamespace(dagster_run=run, failure_event=SimpleNamespace(message="boom"), instance=instance)
     observability_defs.run_failure_glitchtip_sensor._run_status_sensor_fn(context)
     assert [level for _, level, _ in sent] == ["error", "fatal"]
@@ -402,7 +418,7 @@ def test_run_failure_sensor_sends_the_repeated_alert_when_the_last_run_failed(mo
     )
     run = SimpleNamespace(run_id="r3", job_name="idmc_gx")
     records = [_finished("r3", True), _finished("r2", True), _finished("r1", False)]
-    instance = SimpleNamespace(get_run_records=lambda **kw: records)
+    instance = SimpleNamespace(get_run_records=lambda **kw: records, all_logs=lambda run_id, of_type=None: [])
     context = SimpleNamespace(dagster_run=run, failure_event=SimpleNamespace(message="boom"), instance=instance)
     observability_defs.run_failure_glitchtip_sensor._run_status_sensor_fn(context)
     assert [level for _, level, _ in sent] == ["error", "fatal"]
@@ -600,7 +616,7 @@ def test_run_failure_sensor_files_a_delayed_callback_on_a_cut_off_history_under_
     # The job has failed far longer than the query reaches; r70 is handled late.
     records = [_finished(f"r{i}", True) for i in range(fetch + 30, 30, -1)][:fetch]
     run = SimpleNamespace(run_id="r70", job_name="idmc_gx")
-    instance = SimpleNamespace(get_run_records=lambda **kw: records)
+    instance = SimpleNamespace(get_run_records=lambda **kw: records, all_logs=lambda run_id, of_type=None: [])
     context = SimpleNamespace(dagster_run=run, failure_event=SimpleNamespace(message="boom"), instance=instance)
     observability_defs.run_failure_glitchtip_sensor._run_status_sensor_fn(context)
     assert [level for _, level, _ in sent] == ["error", "fatal"]
@@ -684,7 +700,7 @@ def test_a_failure_handled_before_the_earlier_logged_error_run_still_alerts(monk
 
     instance = SimpleNamespace(
         get_run_records=lambda **kw: records,
-        all_logs=lambda run_id: [SimpleNamespace(dagster_event=None, level=40, user_message="429")],
+        all_logs=lambda run_id, of_type=None: [SimpleNamespace(dagster_event=None, level=40, user_message="429")],
         add_run_tags=add_run_tags,
     )
     failure_ctx = SimpleNamespace(dagster_run=r2.dagster_run, failure_event=SimpleNamespace(message="boom"), instance=instance)

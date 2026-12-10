@@ -156,14 +156,10 @@ def logged_errors(entries) -> list[str]:
     return messages
 
 
-def run_is_bad(run) -> bool:
-    """True for a run that failed, or that succeeded with errors in its log.
-
-    A run interrupted by a redeploy/restart (tagged ``INTERRUPTED_TAG``) is not
-    bad: it must neither page on its own nor count toward a job's failure streak
-    and page a later, unrelated failure."""
+def run_is_bad(run, interrupted_ids=()) -> bool:
+    """True for a run that failed, or that succeeded with errors in its log."""
     tags = getattr(run, "tags", None) or {}
-    if INTERRUPTED_TAG in tags:
+    if run.run_id in interrupted_ids or INTERRUPTED_TAG in tags:
         return False
     if run.status == dg.DagsterRunStatus.FAILURE:
         return True
@@ -183,7 +179,7 @@ def alert_day(records, run_id: str | None, now_ts: float) -> str:
     return datetime.fromtimestamp(ended or now_ts, UTC).date().isoformat()
 
 
-def streak_head(records, run_id: str) -> str:
+def streak_head(records, run_id: str, interrupted_ids=()) -> str:
     """The newest run of the unbroken block of bad runs that ``run_id`` is in.
 
     ``records`` are newest first. The success and failure sensors have their own
@@ -198,14 +194,14 @@ def streak_head(records, run_id: str) -> str:
     if run_id not in ids:
         return run_id
     head = ids.index(run_id)
-    if not run_is_bad(runs[head]):
+    if not run_is_bad(runs[head], interrupted_ids):
         return run_id
-    while head > 0 and run_is_bad(runs[head - 1]):
+    while head > 0 and run_is_bad(runs[head - 1], interrupted_ids):
         head -= 1
     return ids[head]
 
 
-def failure_streak(records, run_id: str | None = None, fetched: int | None = None) -> tuple[int, str | None]:
+def failure_streak(records, run_id: str | None = None, fetched: int | None = None, interrupted_ids=()) -> tuple[int, str | None]:
     """Consecutive bad runs of a job ending at the run ``run_id``, newest first.
 
     A bad run failed, or succeeded with errors in its log (:func:`run_is_bad`).
@@ -231,7 +227,7 @@ def failure_streak(records, run_id: str | None = None, fetched: int | None = Non
     count = 0
     first = None
     for rec in records[:FAILURE_STREAK_LOOKBACK]:
-        if not run_is_bad(rec.dagster_run):
+        if not run_is_bad(rec.dagster_run, interrupted_ids):
             return count, first
         count += 1
         first = rec.dagster_run.run_id
@@ -268,6 +264,22 @@ def repeated_failure_alert(
     }
 
 
+def _interrupted_ids(instance, records) -> set[str]:
+    ids: set[str] = set()
+    for rec in records:
+        run = rec.dagster_run
+        if run.status != dg.DagsterRunStatus.FAILURE:
+            continue
+        if INTERRUPTED_TAG in (getattr(run, "tags", None) or {}):
+            ids.add(run.run_id)
+            continue
+        events = instance.all_logs(run.run_id, of_type=dg.DagsterEventType.PIPELINE_FAILURE)
+        event = events[-1].dagster_event if events else None
+        if event is not None and is_interrupted_failure(event):
+            ids.add(run.run_id)
+    return ids
+
+
 def _send_repeated_alert(context, run, message: str, *, failed: bool) -> None:
     """Send the repeated-failure alert when ``run`` extends a streak of bad runs."""
     records = context.instance.get_run_records(
@@ -278,8 +290,9 @@ def _send_repeated_alert(context, run, message: str, *, failed: bool) -> None:
         limit=FAILURE_STREAK_FETCH,
         order_by="update_timestamp",
     )
-    head = streak_head(records, run.run_id)
-    streak, streak_start = failure_streak(records, head, FAILURE_STREAK_FETCH)
+    interrupted = _interrupted_ids(context.instance, records)
+    head = streak_head(records, run.run_id, interrupted)
+    streak, streak_start = failure_streak(records, head, FAILURE_STREAK_FETCH, interrupted)
     day = alert_day(records, head, datetime.now(UTC).timestamp())
     repeated = repeated_failure_alert(run, streak, streak_start, message, day, failed=failed)
     if repeated:
@@ -335,12 +348,8 @@ def stuck_run_monitor_sensor(context: dg.SensorEvaluationContext) -> dg.SkipReas
     default_status=dg.DefaultSensorStatus.RUNNING,
 )
 def run_failure_glitchtip_sensor(context: dg.RunFailureSensorContext) -> None:
-    """Report a run failure to GlitchTip with run id + job + reason, and raise a
-    fatal repeated-failure alert when the job's previous run failed too.
-
-    A run interrupted by a redeploy/restart (Dagster reports it as
-    ``UNEXPECTED_TERMINATION``) is tagged and skipped: that is infra churn, not a
-    code failure, and must not page."""
+    """Report every run failure to GlitchTip with run id + job + reason, and
+    raise a fatal repeated-failure alert when the job's previous run failed too."""
     run = context.dagster_run
     if is_interrupted_failure(context.failure_event):
         context.instance.add_run_tags(run.run_id, {INTERRUPTED_TAG: "1"})
