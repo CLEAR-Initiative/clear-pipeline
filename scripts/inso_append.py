@@ -1,13 +1,3 @@
-"""IMAP APPEND one synthetic .eml into the INSO test folder. No SMTP: the bytes
-land in the folder as-is. Credentials come from the pipeline's own settings
-(same keys and defaults as the poll), and are never printed. Run from the repo root:
-    uv run python scripts/inso_append.py tests/golden/inso/01_multi_incident.eml [--from ADDRESS]
-
---from replaces the From header and drops the fixture's Authentication-Results
-(it vouches for the fixture's sender, not yours). The poll then needs ADDRESS in
-INSO_ALLOWED_SENDERS and INSO_REQUIRE_DKIM=false. The body is left byte-for-byte.
-"""
-
 import argparse
 import imaplib
 import re
@@ -23,7 +13,6 @@ FOLDER = "INSO-TEST"
 
 
 def _rewrite_headers(raw: bytes, sender: str) -> bytes:
-    """Replace From, drop Authentication-Results; folded lines go with their header."""
     head, sep, body = re.split(rb"(\r?\n\r?\n)", raw, maxsplit=1)
     eol = b"\r\n" if sep.startswith(b"\r\n") else b"\n"
     fields: list[list[bytes]] = []
