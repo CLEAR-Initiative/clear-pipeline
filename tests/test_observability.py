@@ -103,12 +103,22 @@ def test_stuck_alerts_fire_only_past_the_threshold():
 
 def test_stuck_alert_respects_per_run_max_runtime():
     records = [
-        _record("heavy", started_min_ago=60, job="reliefweb_gx", tags={MAX_RUNTIME_TAG: "21600"}),
+        _record("heavy_under", started_min_ago=60, job="reliefweb_gx", tags={MAX_RUNTIME_TAG: "21600"}),
+        _record("heavy_over", started_min_ago=400, job="reliefweb_gx", tags={MAX_RUNTIME_TAG: "21600"}),
+        _record("short_tag", started_min_ago=20, job="idmc_gx", tags={MAX_RUNTIME_TAG: "600"}),
         _record("plain", started_min_ago=60),
     ]
     alerts, still_stuck = observability_defs.stuck_run_alerts(records, NOW, THRESHOLD_S, set())
-    assert still_stuck == ["plain"]
-    assert [a["tags"]["run_id"] for a in alerts] == ["plain"]
+    assert set(still_stuck) == {"heavy_over", "plain"}
+    assert {a["tags"]["run_id"] for a in alerts} == {"heavy_over", "plain"}
+
+
+def test_stuck_alert_starting_run_ignores_runtime_cap():
+    records = [
+        _record("stalled_launch", starting_min_ago=31, job="reliefweb_gx", tags={MAX_RUNTIME_TAG: "21600"}),
+    ]
+    alerts, still_stuck = observability_defs.stuck_run_alerts(records, NOW, THRESHOLD_S, set())
+    assert [a["tags"]["run_id"] for a in alerts] == ["stalled_launch"]
 
 
 def test_stuck_alerts_dedupe_on_repeated_ticks():

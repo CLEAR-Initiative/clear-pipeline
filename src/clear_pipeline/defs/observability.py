@@ -40,6 +40,8 @@ def _run_age_start(rec) -> float | None:
 
 
 def _run_threshold_s(run, default_s: int) -> int:
+    if getattr(run, "status", None) != dg.DagsterRunStatus.STARTED:
+        return default_s
     raw = (getattr(run, "tags", None) or {}).get(MAX_RUNTIME_TAG)
     if raw is None:
         return default_s

@@ -48,6 +48,7 @@ from clear_pipeline.defs.reliefweb_partitions import (
     list_pipeline_iso3s,
     reports_prefix,
 )
+from clear_pipeline.defs.run_limits import max_runtime_tags
 
 load_dotenv(dotenv_path=Path(__file__).resolve().parents[3] / ".env")
 
@@ -326,7 +327,7 @@ def reliefweb_fetch(context: dg.AssetExecutionContext) -> list[dict]:
 # `clear/weight: heavy` caps these against the run queue's tag_concurrency_limits
 # (deploy/dagster.yaml) so the per-country fan-out serialises to one heavy run at
 # a time instead of starving the in-process code server's heartbeat on Railway.
-_HEAVY_RUN_TAGS = {"clear/weight": "heavy"}
+_HEAVY_RUN_TAGS = max_runtime_tags(21600, {"clear/weight": "heavy"})
 
 # Per-source fetch. Each KB source (ReliefWeb today; manual upload + others next)
 # gets its OWN fetch job + schedule so a source polls — and fails — in isolation,
