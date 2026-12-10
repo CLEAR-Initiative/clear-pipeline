@@ -12,13 +12,14 @@ import sentry_sdk.transport
 
 import clear_pipeline.definitions as definitions
 from clear_pipeline.defs import observability as observability_defs
+from clear_pipeline.defs.run_limits import MAX_RUNTIME_TAG
 from clear_pipeline.providers import idmc, metrics, observability
 
 NOW = 1_000_000.0  # fixed "now" for deterministic ages
 THRESHOLD_S = 30 * 60
 
 
-def _record(run_id, *, started_min_ago=None, starting_min_ago=None, queued_min_ago=None, job="translate_job"):
+def _record(run_id, *, started_min_ago=None, starting_min_ago=None, queued_min_ago=None, job="translate_job", tags=None):
     """A fake RunRecord. `started_min_ago` sets start_time (an executing run);
     `starting_min_ago` sets update_timestamp with no start_time (a run still
     launching); `queued_min_ago` sets create_timestamp (the long queue wait the
@@ -31,7 +32,7 @@ def _record(run_id, *, started_min_ago=None, starting_min_ago=None, queued_min_a
         datetime.fromtimestamp(NOW - queued_min_ago * 60, UTC) if queued_min_ago is not None else None
     )
     status = dg.DagsterRunStatus.STARTED if started_min_ago is not None else dg.DagsterRunStatus.STARTING
-    run = SimpleNamespace(run_id=run_id, job_name=job, status=status)
+    run = SimpleNamespace(run_id=run_id, job_name=job, status=status, tags=tags or {})
     return SimpleNamespace(
         dagster_run=run, start_time=start_time, update_timestamp=update_ts, create_timestamp=create_ts
     )
@@ -98,6 +99,26 @@ def test_stuck_alerts_fire_only_past_the_threshold():
     tags = alerts[0]["tags"]
     assert tags == {"run_id": "stuck", "job": "translate_job", "status": "STARTED", "stuck_minutes": "31"}
     assert "stuck" in alerts[0]["message"] and "31m" in alerts[0]["message"]
+
+
+def test_stuck_alert_respects_per_run_max_runtime():
+    records = [
+        _record("heavy_under", started_min_ago=60, job="reliefweb_gx", tags={MAX_RUNTIME_TAG: "21600"}),
+        _record("heavy_over", started_min_ago=400, job="reliefweb_gx", tags={MAX_RUNTIME_TAG: "21600"}),
+        _record("short_tag", started_min_ago=20, job="idmc_gx", tags={MAX_RUNTIME_TAG: "600"}),
+        _record("plain", started_min_ago=60),
+    ]
+    alerts, still_stuck = observability_defs.stuck_run_alerts(records, NOW, THRESHOLD_S, set())
+    assert set(still_stuck) == {"heavy_over", "plain"}
+    assert {a["tags"]["run_id"] for a in alerts} == {"heavy_over", "plain"}
+
+
+def test_stuck_alert_starting_run_ignores_runtime_cap():
+    records = [
+        _record("stalled_launch", starting_min_ago=31, job="reliefweb_gx", tags={MAX_RUNTIME_TAG: "21600"}),
+    ]
+    alerts, still_stuck = observability_defs.stuck_run_alerts(records, NOW, THRESHOLD_S, set())
+    assert [a["tags"]["run_id"] for a in alerts] == ["stalled_launch"]
 
 
 def test_stuck_alerts_dedupe_on_repeated_ticks():

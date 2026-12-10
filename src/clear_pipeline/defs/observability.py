@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 
 import dagster as dg
 
+from clear_pipeline.defs.run_limits import MAX_RUNTIME_TAG
 from clear_pipeline.providers.metrics import CheckOutcome, push_heartbeat, push_run_metrics
 from clear_pipeline.providers.observability import capture_message, init_sentry
 from clear_pipeline.signals.config import settings
@@ -38,6 +39,18 @@ def _run_age_start(rec) -> float | None:
     return None
 
 
+def _run_threshold_s(run, default_s: int) -> int:
+    if getattr(run, "status", None) != dg.DagsterRunStatus.STARTED:
+        return default_s
+    raw = (getattr(run, "tags", None) or {}).get(MAX_RUNTIME_TAG)
+    if raw is None:
+        return default_s
+    try:
+        return max(int(float(raw)), default_s)
+    except (TypeError, ValueError):
+        return default_s
+
+
 def stuck_run_alerts(
     records, now_ts: float, threshold_s: int, already_alerted: set[str]
 ) -> tuple[list[dict], list[str]]:
@@ -58,7 +71,7 @@ def stuck_run_alerts(
         if start is None:
             continue
         age_min = int((now_ts - start) / 60)
-        if age_min * 60 < threshold_s:
+        if age_min * 60 < _run_threshold_s(run, threshold_s):
             continue
         still_stuck.append(run.run_id)
         if run.run_id in already_alerted:
