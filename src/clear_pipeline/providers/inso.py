@@ -64,11 +64,9 @@ __all__ = [
 ]
 
 _LABELS = ("LOCATION", "INCIDENT TYPE", "DATE & TIME", "INFORMATION", "ANALYSIS", "ADVICE", "ISSUED BY", "SERIAL #")
-# The serial label may carry the issuer's name ("INSO SERIAL #").
 _LABEL_LINE = re.compile(
     r"^(" + "|".join(r"(?:[A-Z]+ )?SERIAL #" if lbl == "SERIAL #" else re.escape(lbl) for lbl in _LABELS) + r")$"
 )
-# Values the report can't do without; the others may be empty but must be labelled.
 _REQUIRED_VALUES = ("LOCATION", "INCIDENT TYPE", "DATE & TIME", "INFORMATION", "SERIAL #")
 _BULLET = re.compile(r"^[*•\-]\s+")
 
@@ -83,13 +81,13 @@ class InsoReport:
     message_id: str | None
     sender: str
     subject: str
-    published_at: str  # the email's Date header, ISO-8601 UTC
-    severity_raw: str | None  # the banner under "REPORT", unmapped
+    published_at: str
+    severity_raw: str | None
     location_raw: str
-    country_raw: str  # first comma token of LOCATION
-    incident_type: str  # verbatim, never split on commas
-    report_datetime: str  # DATE & TIME, strict DD/MM/YYYY HH:MM, no timezone stated
-    serial: str  # opaque
+    country_raw: str
+    incident_type: str
+    report_datetime: str
+    serial: str
     issued_by: str
     information: str
     analysis: str
@@ -128,7 +126,7 @@ def _body_lines(msg) -> list[str]:
         raise InsoParseError("no text/html or text/plain part")
     try:
         text = part.get_content()
-    except LookupError as e:  # unknown or non-text charset; bad bytes are already replaced
+    except LookupError as e:
         raise InsoParseError(f"undecodable body: {e}") from e
     if part.get_content_type() == "text/html":
         parser = _HtmlText()
@@ -220,7 +218,6 @@ def parse(raw: bytes) -> InsoReport:
 
     preamble, sections = _sections(_body_lines(msg))
     values = {label: _clean(lines) for label, lines in sections.items()}
-    # One line; anything after it is the legal footer.
     values["SERIAL #"] = values["SERIAL #"].split("\n", 1)[0].strip()
     empty = [label for label in _REQUIRED_VALUES if not values[label]]
     if empty:
@@ -250,9 +247,6 @@ def parse(raw: bytes) -> InsoReport:
     )
 
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Silver: INFORMATION → incidents (LLM, extraction role)
-# ──────────────────────────────────────────────────────────────────────────────
 class Incident(BaseModel):
     """One incident as the model reads it. Day and month only: the year is
     added by code (``incident_dates``), never guessed by the model."""
@@ -335,8 +329,6 @@ Use only the text inside <information>. title and description restate it; they n
 a number or a cause it doesn't state.
 </rules>"""
 
-# Incidents dated more than this after the email are from the previous year
-# (a report sent on 2 January about "30 December").
 _YEAR_ROLLBACK_SLACK = timedelta(days=7)
 
 
@@ -396,7 +388,6 @@ def _partial(day: int | None, month: int | None, year: int, which: str) -> tuple
             raise InsoParseError(f"incident {which} day {day} has no month")
         return None
     try:
-        # `is None`, not `or`: a day of 0 must fail in date(), not become the 1st.
         if day is None:
             return date(year, month, 1), "MONTH"
         return date(year, month, day), "DAY"
@@ -453,7 +444,7 @@ class Country:
 
     location_id: str
     name: str
-    iso2: str | None  # from the L0 pCode; None skips the geocode in the drain
+    iso2: str | None
 
 
 def _normalise_country(name: str) -> str:
@@ -503,8 +494,6 @@ def build_inso_signal_inputs(
             "sourceId": source_id,
             "externalId": external_id(report.serial, ordinal),
             "publishedAt": report.published_at,
-            # Written by the extraction model; the structured fields stay in
-            # rawData and the columns, not repeated in the text.
             "title": incident.title,
             "description": incident.description,
             "severity": None,
@@ -525,7 +514,6 @@ def build_inso_signal_inputs(
             input_data["startDate"], input_data["startDateAccuracy"] = when.start.isoformat(), when.start_accuracy
         if when.end:
             input_data["endDate"], input_data["endDateAccuracy"] = when.end.isoformat(), when.end_accuracy
-        # "UNKNOWN" is the extraction's marker for an unidentified actor, not a name.
         actors = [a for a in incident.event_actors if a != "UNKNOWN"]
         if actors:
             input_data["actors"] = actors
@@ -561,8 +549,6 @@ class EventClassificationAnswer(BaseModel):
 
 
 CLASSIFY_PROMPT_VERSION = f"inso-classify-v3+{SHARED_PROMPT_VERSION}"
-# Added before the shared prompt. INSO's core content is crime and harm to aid
-# workers, which a generic prompt may discard as "ordinary crime".
 INSO_CONTEXT_BLOCK = """<source_context>
 INSO security newsletter. The incident comes from an NGO security report written for humanitarian organisations.
 - An incident that affects humanitarian staff, assets, premises or access is RELEVANT, crime included
@@ -600,9 +586,6 @@ def _classify_input(signal_input: dict) -> str:
     return "\n".join(["<incident>", *lines, "</incident>"])
 
 
-# "other" is the level-3 label of both `ot` (natural hazard > other) and `po`
-# (political violence > other). The prompt names them apart: "other political
-# violence" is `po`, plain "other" is `ot`.
 _PROMPT_LEVEL3 = {"other political violence": "po", "other": "ot"}
 
 
