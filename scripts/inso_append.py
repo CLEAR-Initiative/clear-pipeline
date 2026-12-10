@@ -19,7 +19,7 @@ from email.parser import BytesHeaderParser
 
 from clear_pipeline.signals.config import settings
 
-FOLDER = "INSO-TEST"  # hard-coded: never the real INSO folder
+FOLDER = "INSO-TEST"
 
 
 def _rewrite_headers(raw: bytes, sender: str) -> bytes:
@@ -59,19 +59,17 @@ if args.sender:
 if not (settings.clear_mailbox_imap_user and settings.clear_mailbox_imap_password):
     sys.exit("mailbox credentials not configured (CLEAR_MAILBOX_IMAP_USER / _PASSWORD)")
 
-# Without an explicit context, imaplib skips certificate verification.
 m = imaplib.IMAP4_SSL(
     settings.clear_mailbox_imap_host, settings.clear_mailbox_imap_port,
     ssl_context=ssl.create_default_context(),
 )
 try:
     m.login(settings.clear_mailbox_imap_user, settings.clear_mailbox_imap_password)
-    # Fail rather than let the server auto-create a misspelt folder.
     status, _ = m.select(f'"{FOLDER}"', readonly=True)
     if status != "OK":
         sys.exit(f"folder {FOLDER} not found")
     m.close()
     status, data = m.append(f'"{FOLDER}"', None, imaplib.Time2Internaldate(time.time()), raw)
-    print(status, data)  # servers with UIDPLUS answer [APPENDUID <uidvalidity> <uid>]
+    print(status, data)
 finally:
     m.logout()
