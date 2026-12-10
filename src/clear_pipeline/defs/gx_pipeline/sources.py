@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, ClassVar, Protocol, runtime_checkable
 
 from clear_pipeline.providers import (
     acled,
@@ -367,24 +368,41 @@ class IOMDTMFlashAlertsGXSource:
 
 
 @dataclass
-class InsoGXSource:
-    poll_interval_minutes: int = settings.inso_poll_interval_minutes
-    raw_format: tuple[str, str] = ("eml", "message/rfc822")
-    extraction_version: str = inso.EXTRACTION_PROMPT_VERSION
-    _pending_cursor: tuple[int, int] | None = None
-    _countries: list[dict] | None = field(default=None, repr=False)
-
-    id_prefix = inso.ID_PREFIX
+class MailboxGXSource(ABC):
+    raw_format: ClassVar[tuple[str, str]] = ("eml", "message/rfc822")
+    id_prefix: ClassVar[str]
+    _pending_cursor: tuple[int, int] | None = field(default=None, init=False, repr=False)
 
     @property
-    def source(self) -> str:
-        return settings.inso_source_name
+    @abstractmethod
+    def source(self) -> str: ...
+
+    @property
+    @abstractmethod
+    def folder(self) -> str: ...
+
+    @property
+    @abstractmethod
+    def allowed_senders(self) -> set[str]: ...
+
+    @property
+    @abstractmethod
+    def require_dkim(self) -> bool: ...
+
+    @abstractmethod
+    def published_at(self, record: Any) -> str: ...
+
+    @abstractmethod
+    def parse(self, raw: bytes) -> Any: ...
+
+    @abstractmethod
+    def api_source_id(self) -> str: ...
 
     def poll(self, since: datetime | None) -> list[Any]:
         self._pending_cursor = None
         newsletter_mailbox.stage_cursor(self.source, None)
         validity, last_uid = newsletter_mailbox.get_cursor(self.source)
-        folder = settings.inso_imap_folder
+        folder = self.folder
         batch = newsletter_mailbox.fetch_after(folder, validity, last_uid)
         fetched_at = datetime.now(UTC).isoformat()
         if batch.messages:
@@ -399,12 +417,6 @@ class InsoGXSource:
     def external_id(self, record: Any) -> str:
         return hashlib.sha256(record["raw"]).hexdigest()
 
-    def published_at(self, record: Any) -> str:
-        try:
-            return inso.published_at(record["raw"])
-        except inso.InsoParseError:
-            return ""
-
     def raw_bytes(self, record: Any) -> bytes:
         return record["raw"]
 
@@ -416,21 +428,11 @@ class InsoGXSource:
             "fetchedAt": record["fetched_at"],
             "sha256": self.external_id(record),
             "authenticationResults": newsletter_mailbox.authentication_results(record["raw"]),
-            "requireDkim": settings.inso_require_dkim,
+            "requireDkim": self.require_dkim,
         }
 
     def quarantine_reason(self, record: Any) -> str | None:
-        allowed = {s.strip().lower() for s in settings.inso_allowed_senders.split(",") if s.strip()}
-        return newsletter_mailbox.sender_rejection(record["raw"], allowed, require_auth=settings.inso_require_dkim)
-
-    def parse(self, raw: bytes) -> Any:
-        try:
-            return inso.parse(raw)
-        except inso.InsoParseError as e:
-            raise Quarantined(f"parse: {e}") from e
-
-    def api_source_id(self) -> str:
-        return get_source_id_by_name(settings.inso_source_name)
+        return newsletter_mailbox.sender_rejection(record["raw"], self.allowed_senders, require_auth=self.require_dkim)
 
     def last_synced(self) -> datetime | None:
         return None
@@ -440,6 +442,49 @@ class InsoGXSource:
 
     def commit_watermark(self) -> None:
         newsletter_mailbox.commit_cursor(self.source)
+
+    def mark_seen(self, external_id: str) -> None:
+        return None
+
+
+@dataclass
+class InsoGXSource(MailboxGXSource):
+    poll_interval_minutes: int = settings.inso_poll_interval_minutes
+    extraction_version: str = inso.EXTRACTION_PROMPT_VERSION
+    _countries: list[dict] | None = field(default=None, repr=False)
+
+    id_prefix = inso.ID_PREFIX
+
+    @property
+    def source(self) -> str:
+        return settings.inso_source_name
+
+    @property
+    def folder(self) -> str:
+        return settings.inso_imap_folder
+
+    @property
+    def allowed_senders(self) -> set[str]:
+        return {s.strip().lower() for s in settings.inso_allowed_senders.split(",") if s.strip()}
+
+    @property
+    def require_dkim(self) -> bool:
+        return settings.inso_require_dkim
+
+    def published_at(self, record: Any) -> str:
+        try:
+            return inso.published_at(record["raw"])
+        except inso.InsoParseError:
+            return ""
+
+    def parse(self, raw: bytes) -> Any:
+        try:
+            return inso.parse(raw)
+        except inso.InsoParseError as e:
+            raise Quarantined(f"parse: {e}") from e
+
+    def api_source_id(self) -> str:
+        return get_source_id_by_name(settings.inso_source_name)
 
     def _country(self, report: inso.InsoReport) -> inso.Country:
         if self._countries is None:
@@ -470,9 +515,6 @@ class InsoGXSource:
 
     def classify(self, row: dict) -> SignalClassification:
         return inso.classify_incident(row["signalInput"])
-
-    def mark_seen(self, external_id: str) -> None:
-        pass
 
 
 GX_SOURCES: list[GXSource] = [
