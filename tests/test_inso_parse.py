@@ -68,7 +68,6 @@ def test_missing_label_raises():
 
 
 def test_report_datetime_is_day_month_year_only():
-    # 10/14/2026 is a month/day order: month 14 doesn't exist.
     with pytest.raises(InsoParseError, match="DATE & TIME"):
         inso.parse(_replace(_eml("02_single_incident"), "14/10/2026 16:05", "10/14/2026 16:05"))
 
@@ -96,7 +95,6 @@ def _dates(published_at: str, **when) -> inso.IncidentDates:
 
 
 def test_a_leap_day_before_a_non_leap_report_rolls_back_to_the_leap_year():
-    # 29/2/2025 doesn't exist; the year must be chosen before the date is built.
     dates = _dates("2025-01-15T08:00:00+00:00", start_day=29, start_month=2)
     assert (dates.start, dates.start_accuracy) == (date(2024, 2, 29), "DAY")
 
@@ -106,6 +104,5 @@ def test_a_leap_day_end_without_a_start_rolls_back_too():
 
 
 def test_a_leap_day_in_a_non_leap_report_year_is_still_impossible():
-    # Within the slack of a 2025 report, so it stays in 2025, where it doesn't exist.
     with pytest.raises(InsoParseError, match="impossible incident date"):
         _dates("2025-02-25T08:00:00+00:00", start_day=29, start_month=2)
