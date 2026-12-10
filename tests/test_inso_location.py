@@ -21,7 +21,7 @@ from clear_pipeline.providers.llm import LLMUnavailableError
 from clear_pipeline.providers.location import LocationsUnavailableError, PlacedBy, Placement
 
 GOLDEN = Path(__file__).parent / "golden" / "inso"
-REPORT = inso.parse((GOLDEN / "01_multi_incident.eml").read_bytes())  # header: "Republic of Sudan, Darfur"
+REPORT = inso.parse((GOLDEN / "01_multi_incident.eml").read_bytes())
 L0 = [
     {"id": "loc-ss", "name": "South Sudan", "level": 0, "pCode": "SS"},
     {"id": "loc-sd", "name": "Sudan", "level": 0, "pCode": "SD"},
@@ -68,7 +68,6 @@ def test_locate_reads_the_incident_text_inside_the_report_country():
 
 
 def test_a_long_form_header_country_is_not_mistaken_for_its_neighbour():
-    # "Republic of Sudan" must resolve to Sudan, never South Sudan.
     assert inso.match_country("Republic of Sudan", L0).location_id == "loc-sd"
     assert inso.match_country("Republic of South Sudan", L0).location_id == "loc-ss"
 
@@ -124,7 +123,6 @@ def test_a_countries_outage_defers_the_incident():
 
 @pytest.mark.parametrize("error", [LocationsUnavailableError("down"), LLMUnavailableError("billing")])
 def test_locate_lets_an_outage_through(error):
-    # Pinning to the country would lose the district for good; the drain defers the incident instead.
     with (
         patch.object(connectors, "get_locations_by_level", return_value=L0),
         patch.object(connectors, "locate_from_text", side_effect=error),
