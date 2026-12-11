@@ -54,6 +54,7 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from typing import Any, Literal, Protocol, TypeVar
 
 import anthropic
@@ -62,6 +63,7 @@ import openai
 from pydantic import BaseModel, ValidationError
 from tenacity import (
     retry,
+    retry_if_exception,
     retry_if_exception_type,
     stop_after_attempt,
     wait_exponential,
@@ -80,9 +82,17 @@ DEFAULT_TIMEOUT_SECONDS = float(os.environ.get("LLM_TIMEOUT_SECONDS", "90"))
 
 MIN_OUTPUT_TOKENS_PER_SECOND = 25.0
 
+MAX_STRUCTURED_TIMEOUT_SECONDS = 600.0
 
-def structured_request_timeout(base_seconds: float, max_tokens: int) -> float:
-    return max(base_seconds, max_tokens / MIN_OUTPUT_TOKENS_PER_SECOND)
+STRUCTURED_LADDER: tuple[tuple[int, int], ...] = ((1, 1), (2, 2), (3, 4))
+
+
+def structured_attempts(max_tokens: int, base_seconds: float) -> list[tuple[int, float]]:
+    first = max(base_seconds, max_tokens / MIN_OUTPUT_TOKENS_PER_SECOND)
+    return [
+        (max_tokens * cap, max(base_seconds, min(MAX_STRUCTURED_TIMEOUT_SECONDS, first * wait)))
+        for cap, wait in STRUCTURED_LADDER
+    ]
 
 
 #: Normalised ``last_stop_reason`` for "the reply hit max_tokens and is cut
@@ -181,6 +191,55 @@ class UnusableResponseError(RuntimeError):
 
 class TruncatedResponseError(RuntimeError):
     """A structured reply hit max_tokens before its tool call was complete."""
+
+
+_TIMEOUT_ERRORS: tuple[type[BaseException], ...] = (anthropic.APITimeoutError, openai.APITimeoutError)
+
+_STRUCTURED_RETRY_ERRORS: tuple[type[BaseException], ...] = (
+    anthropic.RateLimitError,
+    anthropic.APIConnectionError,
+    anthropic.InternalServerError,
+    openai.RateLimitError,
+    openai.APIConnectionError,
+    openai.InternalServerError,
+)
+
+
+def _retry_structured_call(exc: BaseException) -> bool:
+    return isinstance(exc, _STRUCTURED_RETRY_ERRORS) and not isinstance(exc, _TIMEOUT_ERRORS)
+
+
+def run_structured_ladder(
+    provider: Any,
+    attempt: Callable[[int, float], TModel],
+    *,
+    max_tokens: int,
+    base_seconds: float,
+) -> TModel:
+    steps = structured_attempts(max_tokens, base_seconds)
+    spent: dict[str, int] | None = None
+    tried: list[int] = []
+    try:
+        for cap, timeout in steps:
+            tried.append(cap)
+            provider.last_usage = None
+            try:
+                return attempt(cap, timeout)
+            except TruncatedResponseError:
+                if len(tried) == len(steps):
+                    raise TruncatedResponseError(
+                        f"{provider.model} stopped at max_tokens={cap} before finishing the structured reply "
+                        f"(tried max_tokens={', '.join(str(c) for c in tried)})",
+                    ) from None
+                logger.warning(
+                    "[LLM] %s cut off at max_tokens=%d, retrying at max_tokens=%d",
+                    provider.model, cap, steps[len(tried)][0],
+                )
+            finally:
+                spent = _add_usage(spent, provider.last_usage)
+        raise TruncatedResponseError(f"{provider.model} has no structured attempt to make")
+    finally:
+        provider.last_usage = spent
 
 
 def _require_json(text: str, model: str, expects_json: bool, stop_reason: str | None) -> None:
@@ -465,18 +524,6 @@ class AnthropicProvider:
         }
         self.total_usage = _add_usage(self.total_usage, self.last_usage) or self.total_usage
 
-    @retry(
-        retry=retry_if_exception_type(
-            (
-                anthropic.RateLimitError,
-                anthropic.APIConnectionError,
-                anthropic.InternalServerError,
-            ),
-        ),
-        wait=wait_exponential(multiplier=2, min=2, max=60),
-        stop=stop_after_attempt(4),
-        reraise=True,
-    )
     def complete_structured(
         self,
         *,
@@ -486,6 +533,33 @@ class AnthropicProvider:
         max_tokens: int = DEFAULT_MAX_TOKENS,
         cache_key: str | None = None,
         images: list[tuple[str, bytes]] | None = None,
+    ) -> TModel:
+        return run_structured_ladder(
+            self,
+            lambda cap, timeout: self._structured_once(
+                system=system, user=user, schema=schema, max_tokens=cap, timeout=timeout,
+                cache_key=cache_key, images=images,
+            ),
+            max_tokens=max_tokens,
+            base_seconds=self._timeout,
+        )
+
+    @retry(
+        retry=retry_if_exception(_retry_structured_call),
+        wait=wait_exponential(multiplier=2, min=2, max=60),
+        stop=stop_after_attempt(4),
+        reraise=True,
+    )
+    def _structured_once(
+        self,
+        *,
+        system: str,
+        user: str,
+        schema: type[TModel],
+        max_tokens: int,
+        timeout: float,
+        cache_key: str | None,
+        images: list[tuple[str, bytes]] | None,
     ) -> TModel:
         # `system` accepts either a string or a list of content blocks;
         # the list form is what unlocks per-block cache_control. We
@@ -520,7 +594,7 @@ class AnthropicProvider:
         response = self._client.messages.create(
             model=self.model,
             max_tokens=max_tokens,
-            timeout=structured_request_timeout(self._timeout, max_tokens),
+            timeout=timeout,
             system=system_blocks,
             tools=[tool],
             tool_choice=tool_choice,
@@ -790,18 +864,6 @@ class OpenAICompatibleProvider:
             body["provider"] = {"require_parameters": True}
         return {"extra_body": body} if body else {}
 
-    @retry(
-        retry=retry_if_exception_type(
-            (
-                openai.RateLimitError,
-                openai.APIConnectionError,
-                openai.InternalServerError,
-            ),
-        ),
-        wait=wait_exponential(multiplier=2, min=2, max=60),
-        stop=stop_after_attempt(4),
-        reraise=True,
-    )
     def _raise_if_cut_off(self, choice: Any, max_tokens: int) -> None:
         self.last_stop_reason = _normalise_stop_reason(getattr(choice, "finish_reason", None))
         if self.last_stop_reason == STOP_LENGTH:
@@ -818,6 +880,33 @@ class OpenAICompatibleProvider:
         max_tokens: int = DEFAULT_MAX_TOKENS,
         cache_key: str | None = None,
         images: list[tuple[str, bytes]] | None = None,
+    ) -> TModel:
+        return run_structured_ladder(
+            self,
+            lambda cap, timeout: self._structured_once(
+                system=system, user=user, schema=schema, max_tokens=cap, timeout=timeout,
+                cache_key=cache_key, images=images,
+            ),
+            max_tokens=max_tokens,
+            base_seconds=self._timeout,
+        )
+
+    @retry(
+        retry=retry_if_exception(_retry_structured_call),
+        wait=wait_exponential(multiplier=2, min=2, max=60),
+        stop=stop_after_attempt(4),
+        reraise=True,
+    )
+    def _structured_once(
+        self,
+        *,
+        system: str,
+        user: str,
+        schema: type[TModel],
+        max_tokens: int,
+        timeout: float,
+        cache_key: str | None,
+        images: list[tuple[str, bytes]] | None,
     ) -> TModel:
         # cache_key is intentionally unused today — most OSS-hosted
         # providers don't expose caching yet. Kept in the signature so
@@ -847,7 +936,7 @@ class OpenAICompatibleProvider:
         raw = self._client.chat.completions.create(
             model=self.model,
             max_tokens=max_tokens,
-            timeout=structured_request_timeout(self._timeout, max_tokens),
+            timeout=timeout,
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
@@ -874,7 +963,7 @@ class OpenAICompatibleProvider:
             repair = self._client.chat.completions.create(
                 model=self.model,
                 max_tokens=max_tokens,
-                timeout=structured_request_timeout(self._timeout, max_tokens),
+                timeout=timeout,
                 messages=[
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
@@ -1064,14 +1153,13 @@ class FallbackProvider:
                 # TypeError/ValueError from our own code propagates instead of
                 # silently tripping the breaker and doubling spend on Claude.
                 if isinstance(exc, TruncatedResponseError):
-                    cap = kwargs.get("max_tokens", DEFAULT_MAX_TOKENS)
-                    kwargs = {**kwargs, "max_tokens": cap * 2}
+                    if self._fallback.model == self._primary.model:
+                        raise
                 else:
                     self._record(ok=False)
                 logger.warning(
-                    "[LLM] primary %s failed (%s) — falling back to %s at max_tokens=%s",
+                    "[LLM] primary %s failed (%s) — falling back to %s",
                     self._primary.model, exc, self._fallback.model,
-                    kwargs.get("max_tokens", DEFAULT_MAX_TOKENS),
                 )
         result = getattr(self._fallback, method)(**kwargs)
         with self._lock:
