@@ -121,7 +121,7 @@ class Settings(BaseSettings):
     # Require a DKIM (aligned with From) or DMARC pass in the receiving server's
     # Authentication-Results. Turn off only in a local .env, for self-sent mail.
     inso_require_dkim: bool = True
-    inso_poll_interval_minutes: int = 24 * 60
+    inso_poll_interval_minutes: int = 60
 
     # Manual — analyst-created signals (no poll, no lake blob). The drain reads
     # NEW signals with these source names straight from clear-api. No ingest
