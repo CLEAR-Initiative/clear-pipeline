@@ -55,6 +55,16 @@ genuine incidents (flood, attack, outbreak, aid-worker killing) are kept.
 
 ## Rollout
 
-- Takes effect only where `ROUTER_GATE_ACTIVE=true`; dev-first.
+- The **Signal filters** — `_reconcile` and `_push` gating on `occurrence ∧ ¬analysis`
+  (`routeAnalysis` is now persisted to gold so the push path enforces the same rule
+  on pending rows) — take effect only where `ROUTER_GATE_ACTIVE=true`.
+- The **classification change** (tightened occurrence instruction + `_ROUTER_PROMPT_VERSION`
+  v2) is **not** flag-gated: it applies on deploy, via `classify_text` at document
+  absorb. It changes only the *occurrence* label (the analysis prompt is unchanged),
+  so analysis-worthy chunks still reach the context branch; the one new shadow-mode
+  effect is that a genuinely-NEITHER chunk (no occurrence, no analysis — e.g. a bare
+  workshop blurb) is dropped before fan-out. Cached reliefweb labels refresh because
+  `_ROUTER_PROMPT_VERSION` is folded into the extraction cache key (forces a re-extract,
+  which also re-writes any pre-existing gold rows with the correct `routeAnalysis`).
 - Routing-policy change adjacent to D-0304 — needs Cyril's review and an accepted
-  Decision before prod.
+  Decision before prod. dev-first; spot-check dropped rows for recall.

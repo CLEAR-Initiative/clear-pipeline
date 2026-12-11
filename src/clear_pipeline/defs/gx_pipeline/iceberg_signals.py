@@ -15,7 +15,7 @@ _COLUMNS = [
     "matchOutcome", "severity", "populationAffectedContribution",
     "casualtiesContribution", "createdAt", "pushedAt", "signalInputJson",
     "groupKey", "retracted", "pushedState", "signalId", "routeOccurrence",
-    "glideCode",
+    "glideCode", "routeAnalysis",
 ]
 
 _SCHEMA = Schema(
@@ -37,6 +37,7 @@ _SCHEMA = Schema(
     NestedField(16, "signalId", StringType(), required=False),
     NestedField(17, "routeOccurrence", BooleanType(), required=False),
     NestedField(18, "glideCode", StringType(), required=False),
+    NestedField(19, "routeAnalysis", BooleanType(), required=False),
     identifier_field_ids=[1],
 )
 

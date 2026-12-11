@@ -760,6 +760,7 @@ def build_gx_source_assets(source: GXSource) -> list:
                 "retracted": row.retracted,
                 "signalInput": row.signalInput,
                 "routeOccurrence": getattr(row, "occurrence", None),
+                "routeAnalysis": getattr(row, "analysis", None),
             })
             casualties = (row.signalInput or {}).get("casualties")
             if casualties is not None:
@@ -881,11 +882,14 @@ def build_gx_source_assets(source: GXSource) -> list:
         todo = iceberg_signals.signals_to_sync(signals_table, can_update=content_update_input is not None)
 
         if settings.router_gate_active and todo.get("create"):
-            kept = [r for r in todo["create"] if r.get("routeOccurrence") is not False]
+            kept = [
+                r for r in todo["create"]
+                if r.get("routeOccurrence") is not False and r.get("routeAnalysis") is not True
+            ]
             dropped = len(todo["create"]) - len(kept)
             if dropped:
                 context.log.info(
-                    "[%s push] router gate ACTIVE — skipped %d analysis-only gold row(s) (no Signal)",
+                    "[%s push] router gate ACTIVE — skipped %d non-signal gold row(s) (non-occurrence or analysis-high)",
                     src, dropped,
                 )
             todo["create"] = kept

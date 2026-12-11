@@ -176,11 +176,12 @@ def test_extraction_version_busts_cache_when_figures_toggles(monkeypatch):
     src = ReliefWebGXSource()
     monkeypatch.setattr(
         "clear_pipeline.defs.knowledgebase.figure_capture.figures_enabled", lambda: False)
-    assert src.extraction_version == reliefweb.EXTRACTION_VERSION
+    off = src.extraction_version
     monkeypatch.setattr(
         "clear_pipeline.defs.knowledgebase.figure_capture.figures_enabled", lambda: True)
-    assert src.extraction_version == f"{reliefweb.EXTRACTION_VERSION}+fig"
-    assert src.extraction_version != reliefweb.EXTRACTION_VERSION  # distinct → re-extract
+    on = src.extraction_version
+    assert off.startswith(reliefweb.EXTRACTION_VERSION) and not off.endswith("+fig")
+    assert on == f"{off}+fig"
 
 
 def test_envelope_carries_doc_text_country_and_publisher():
