@@ -171,7 +171,7 @@ def resolve_group(members: list[dict]) -> dict[str, str]:
             for m in members
         }
     if roles and all(role == _ROLE_TRIANGULATION for role in roles):
-        most_recent = max(members, key=lambda m: m["createdAt"])
+        most_recent = max(members, key=lambda m: (m["createdAt"], m["externalId"]))
         return {
             m["externalId"]: (KEEP if m["externalId"] == most_recent["externalId"] else RETRACT)
             for m in members

@@ -448,32 +448,53 @@ def build_gx_source_assets(source: GXSource) -> list:
         ins={"silver_df": dg.AssetIn(key=f"{src}_route" if router_on else f"{src}_classify")},
         description=(
             "Resolve supersession groups against the whole gold table (not just this "
-            "batch); drop superseded rows and flag retractions. Pass-through if the "
+            "batch), including the group a batch row left; drop superseded rows and "
+            "flag retractions; then apply the router gate. Pass-through if the "
             "source defines no group hooks."
         ),
     )
     def _reconcile(context: dg.AssetExecutionContext, silver_df: pd.DataFrame) -> pd.DataFrame:
         df = silver_df.copy()
-        if "occurrence" in df.columns and not df.empty:
-            would_drop = int((~df["occurrence"]).sum())
-            if settings.router_gate_active:
-                if would_drop:
-                    context.log.info(
-                        "[%s reconcile] router gate ACTIVE — dropped %d non-occurrence row(s)",
-                        src, would_drop,
-                    )
-                df = df[df["occurrence"]].copy()
-            elif would_drop:
+        gate_on = settings.router_gate_active and "occurrence" in df.columns and not df.empty
+        gated = set(df.loc[~df["occurrence"], "externalId"]) if gate_on else set()
+        kept, metadata = _supersede(df, gated)
+        gated_new = (metadata or {}).pop("gated_new_rows", 0)
+        would_drop = int((~kept["occurrence"]).sum()) if "occurrence" in kept.columns and not kept.empty else 0
+        if settings.router_gate_active:
+            dropped = gated_new + would_drop
+            if would_drop:
+                kept = kept[kept["occurrence"]].reset_index(drop=True)
+            if dropped:
+                context.log.info(
+                    "[%s reconcile] router gate ACTIVE — dropped %d non-occurrence row(s)",
+                    src, dropped,
+                )
+        else:
+            dropped = 0
+            if would_drop:
                 context.log.info(
                     "[%s reconcile] router gate SHADOW — would drop %d non-occurrence row(s) (kept)",
                     src, would_drop,
                 )
+        if metadata is not None:
+            metadata["router_gate_dropped"] = dropped
+            metadata["rows_out"] = len(kept)
+            context.add_output_metadata(metadata)
+        return kept
+
+    def _supersede(df: pd.DataFrame, gated: set[str]) -> tuple[pd.DataFrame, dict | None]:
         hooks = _group_hooks()
         if df.empty or hooks is None:
             df["groupKey"] = [None] * len(df)
             df["retracted"] = [False] * len(df)
-            return df
+            return df, None
         group_member, resolve_group = hooks
+
+        signals_table = iceberg_signals.get_signals_table(src)
+        stored_keys = iceberg_signals.stored_group_keys(signals_table, list(df["externalId"]))
+        new_gated = gated - stored_keys.keys()
+        if new_gated:
+            df = df[~df["externalId"].isin(new_gated)].reset_index(drop=True)
 
         batch_members: dict[str, dict] = {}
         batch_signal_inputs: dict[str, Any] = {row.externalId: row.signalInput for row in df.itertuples()}
@@ -482,21 +503,26 @@ def build_gx_source_assets(source: GXSource) -> list:
             if member is not None:
                 batch_members[row.externalId] = member
 
-        if not batch_members:
+        touched = sorted(
+            {m["groupKey"] for m in batch_members.values()}
+            | {key for key in stored_keys.values() if key is not None}
+        )
+        if not touched:
             df["groupKey"] = [None] * len(df)
             df["retracted"] = [False] * len(df)
-            context.add_output_metadata({"rows_in": len(df), "rows_out": len(df), "groups": 0})
-            return df
-
-        signals_table = iceberg_signals.get_signals_table(src)
-        touched = sorted({m["groupKey"] for m in batch_members.values()})
-        gold_rows = iceberg_signals.signals_in_groups(signals_table, touched)
+            return df, {"rows_in": len(df) + len(new_gated), "rows_out": len(df), "groups": 0,
+                        "gated_new_rows": len(new_gated)}
+        gold_by_id = {r["externalId"]: r for r in iceberg_signals.signals_in_groups(signals_table, touched)}
+        in_gold_batch = [e for e in batch_signal_inputs if e in stored_keys and e not in gold_by_id]
+        for r in iceberg_signals.signals_by_external_ids(signals_table, in_gold_batch):
+            gold_by_id[r["externalId"]] = r
+        gold_rows = list(gold_by_id.values())
 
         members_by_group: dict[str, list[dict]] = {}
         for member in batch_members.values():
             members_by_group.setdefault(member["groupKey"], []).append(member)
         for gold_row in gold_rows:
-            if gold_row["externalId"] in batch_members:
+            if gold_row["externalId"] in batch_signal_inputs:
                 continue
             member = group_member(gold_row["externalId"], (gold_row["signalInput"] or {}).get("rawData"))
             if member is not None:
@@ -516,6 +542,8 @@ def build_gx_source_assets(source: GXSource) -> list:
                 continue
             if fresh_signal_input is not None:
                 gold_row["signalInput"] = fresh_signal_input
+                member = batch_members.get(ext_id)
+                gold_row["groupKey"] = member["groupKey"] if member is not None else None
             gold_row["retracted"] = should_retract
             changed.append(gold_row)
         if changed:
@@ -529,15 +557,15 @@ def build_gx_source_assets(source: GXSource) -> list:
         df["retracted"] = [False] * len(df)
         kept = df[keep_mask].reset_index(drop=True)
 
-        context.add_output_metadata({
-            "rows_in": len(df),
+        return kept, {
+            "rows_in": len(df) + len(new_gated),
             "rows_out": len(kept),
             "groups": len(members_by_group),
             "batch_rows_superseded": int(len(df) - len(kept)),
             "gold_rows_retracted": sum(1 for r in changed if r["retracted"]),
             "gold_rows_unretracted": sum(1 for r in changed if not r["retracted"]),
-        })
-        return kept
+            "gated_new_rows": len(new_gated),
+        }
 
     source_classify = getattr(source, "classify", None)
 

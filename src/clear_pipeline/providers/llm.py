@@ -57,6 +57,7 @@ import time
 from typing import Any, Literal, Protocol, TypeVar
 
 import anthropic
+from anthropic.types import ToolChoiceParam
 import openai
 from pydantic import BaseModel, ValidationError
 from tenacity import (
@@ -414,6 +415,15 @@ class LLMProvider(Protocol):
 # ────────────────────────────────────────────────────────────────────
 
 
+_MODELS_WITHOUT_FORCED_TOOL_CHOICE = (
+    "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5", "claude-mythos-5",
+)
+
+
+def _forbids_forced_tool_choice(model: str) -> bool:
+    return any(name in model for name in _MODELS_WITHOUT_FORCED_TOOL_CHOICE)
+
+
 class AnthropicProvider:
     """Native Anthropic implementation.
 
@@ -489,12 +499,21 @@ class AnthropicProvider:
         # Vision transcription (infographic capture): `images` prepends the
         # cropped figure(s) as base64 blocks before the text instruction.
         tool = _pydantic_to_anthropic_tool(schema)
+        tool_choice: ToolChoiceParam
+        if _forbids_forced_tool_choice(self.model):
+            system_blocks.append({
+                "type": "text",
+                "text": f"Call the {tool['name']} tool exactly once; put your entire answer in its input.",
+            })
+            tool_choice = {"type": "auto", "disable_parallel_tool_use": True}
+        else:
+            tool_choice = {"type": "tool", "name": tool["name"]}
         response = self._client.messages.create(
             model=self.model,
             max_tokens=max_tokens,
             system=system_blocks,
             tools=[tool],
-            tool_choice={"type": "tool", "name": tool["name"]},
+            tool_choice=tool_choice,
             messages=[{"role": "user", "content": _anthropic_user_content(user, images)}],
         )
         self._note_usage(response)

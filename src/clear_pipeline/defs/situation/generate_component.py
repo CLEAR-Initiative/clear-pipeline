@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+import anthropic
 from pydantic import BaseModel, Field
 
 from clear_pipeline.defs.situation.citations import merge_contributing, resolve_bullets
@@ -186,6 +187,12 @@ def run_bullet_component_from_rag(
         if spec.assemble is not None:
             return spec.assemble(result, rag)
         return assemble_bullet_result(spec, result, rag)
+    except anthropic.APIError:
+        logger.error(
+            "[situation:%s] LLM provider error — surfacing (not an empty component)",
+            spec.log_label,
+        )
+        raise
     except Exception:  # noqa: BLE001 — component-level isolation
         logger.exception(
             "[situation:%s] generation failed, returning empty component",
