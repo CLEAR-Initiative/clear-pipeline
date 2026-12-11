@@ -171,14 +171,17 @@ class _RouteLabels(BaseModel):
     )
 
 
-_ROUTER_PROMPT_VERSION = "router-occ-analysis-v1"
+_ROUTER_PROMPT_VERSION = "router-occ-analysis-v2"
 _ROUTER_SYSTEM = (
     "You route humanitarian items. Judge the two labels INDEPENDENTLY — a single "
     "item can be BOTH:\n"
-    "- occurrence=true if the item REPORTS A DISCRETE EVENT that happened at an "
-    "identifiable time and place (an attack, a flood, a displacement wave, an "
-    "outbreak), EVEN IF it also carries analysis. A bounded start ≈ end span is a "
-    "strong cue.\n"
+    "- occurrence=true if the item REPORTS A DISCRETE EVENT affecting the affected "
+    "population that happened at an identifiable time and place (an attack, a flood, "
+    "a displacement wave, an outbreak), EVEN IF it also carries analysis. A bounded "
+    "start ≈ end span is a strong cue. Set occurrence=false for an organisational or "
+    "response activity (a workshop, training, meeting, appeal launch, assessment or "
+    "aid distribution) and for a chronology/timeline recapping multiple past-period "
+    "events — those are not occurrences.\n"
     "- analysis=true if the item provides CONTEXT, a TREND, a CUMULATIVE/total-to-"
     "date figure, an explainer or a forecast, EVEN IF it also reports a discrete "
     "event. An open-ended / cumulative span is a strong cue.\n"
