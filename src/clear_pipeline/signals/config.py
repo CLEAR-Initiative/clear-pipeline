@@ -112,7 +112,6 @@ class Settings(BaseSettings):
     clear_mailbox_imap_user: str = ""
     clear_mailbox_imap_password: str = ""
 
-    # INSO security newsletter
     inso_source_name: str = "inso"
     inso_imap_folder: str = "INSO-TEST"
     inso_allowed_senders: str = "reports@sdn.ngosafety.org"
