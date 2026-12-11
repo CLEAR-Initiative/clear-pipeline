@@ -162,8 +162,7 @@ def group_member(external_id: str, raw_data: dict | None) -> dict | None:
 def resolve_group(members: list[dict]) -> dict[str, str]:
     """`KEEP`/`RETRACT` for every member of ONE `event_id` group: a Recommended
     figure retracts all Triangulation rows; an all-Triangulation group keeps only
-    the latest `created_at` (ties: the highest `externalId`); any other mix keeps
-    everything rather than guess.
+    the latest `created_at`; any other mix keeps everything rather than guess.
     Total, so a reversed verdict is detectable: callers must pass retracted rows too."""
     roles = [m["role"] for m in members]
     if _ROLE_RECOMMENDED in roles:
@@ -172,8 +171,6 @@ def resolve_group(members: list[dict]) -> dict[str, str]:
             for m in members
         }
     if roles and all(role == _ROLE_TRIANGULATION for role in roles):
-        # Ties on `created_at` broken by `externalId`, so the verdict never
-        # depends on the order rows arrive in (batch first, then gold).
         most_recent = max(members, key=lambda m: (m["createdAt"], m["externalId"]))
         return {
             m["externalId"]: (KEEP if m["externalId"] == most_recent["externalId"] else RETRACT)

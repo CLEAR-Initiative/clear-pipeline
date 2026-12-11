@@ -139,7 +139,6 @@ def signals_in_groups(table, group_keys: list[str]) -> list[dict]:
 
 
 def stored_group_keys(table, external_ids: list[str]) -> dict[str, str | None]:
-    """The `groupKey` gold last stored for each of `external_ids` (absent = not in gold)."""
     if not external_ids:
         return {}
     df = table.scan(

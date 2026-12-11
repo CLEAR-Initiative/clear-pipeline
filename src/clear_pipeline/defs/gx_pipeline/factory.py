@@ -454,11 +454,6 @@ def build_gx_source_assets(source: GXSource) -> list:
         ),
     )
     def _reconcile(context: dg.AssetExecutionContext, silver_df: pd.DataFrame) -> pd.DataFrame:
-        # Supersession first, router gate second: a revised row labelled
-        # « analysis » that is already in gold must still take part in its
-        # group's verdict (and refresh its gold content); the gate only stops it
-        # from becoming a new Signal. A gated row NOT in gold takes no part: it
-        # will never be a Signal, so it must not retract the figures that are.
         df = silver_df.copy()
         gate_on = settings.router_gate_active and "occurrence" in df.columns and not df.empty
         gated = set(df.loc[~df["occurrence"], "externalId"]) if gate_on else set()
@@ -466,9 +461,6 @@ def build_gx_source_assets(source: GXSource) -> list:
         gated_new = (metadata or {}).pop("gated_new_rows", 0)
         would_drop = int((~kept["occurrence"]).sum()) if "occurrence" in kept.columns and not kept.empty else 0
         if settings.router_gate_active:
-            # One count for the log and the metadata: gated rows left out before
-            # the verdict (new to gold) plus those dropped here. Gated rows that
-            # supersession retracted are counted in batch_rows_superseded.
             dropped = gated_new + would_drop
             if would_drop:
                 kept = kept[kept["occurrence"]].reset_index(drop=True)
@@ -491,9 +483,6 @@ def build_gx_source_assets(source: GXSource) -> list:
         return kept
 
     def _supersede(df: pd.DataFrame, gated: set[str]) -> tuple[pd.DataFrame, dict | None]:
-        """Supersession over batch ∪ gold. `gated` = batch rows the router gate
-        drops: those not yet in gold are left out of every verdict. Returns the
-        rows kept and the output metadata (None when the source has no hooks)."""
         hooks = _group_hooks()
         if df.empty or hooks is None:
             df["groupKey"] = [None] * len(df)
@@ -502,7 +491,6 @@ def build_gx_source_assets(source: GXSource) -> list:
         group_member, resolve_group = hooks
 
         signals_table = iceberg_signals.get_signals_table(src)
-        # The group gold last stored each batch row in (absent = not in gold).
         stored_keys = iceberg_signals.stored_group_keys(signals_table, list(df["externalId"]))
         new_gated = gated - stored_keys.keys()
         if new_gated:
@@ -515,9 +503,6 @@ def build_gx_source_assets(source: GXSource) -> list:
             if member is not None:
                 batch_members[row.externalId] = member
 
-        # Re-resolve the group each batch row is in now AND the group gold last
-        # stored it in: a row that leaves a group (its event moved, or it lost
-        # its event) changes the verdict of the group it left.
         touched = sorted(
             {m["groupKey"] for m in batch_members.values()}
             | {key for key in stored_keys.values() if key is not None}
@@ -527,9 +512,6 @@ def build_gx_source_assets(source: GXSource) -> list:
             df["retracted"] = [False] * len(df)
             return df, {"rows_in": len(df) + len(new_gated), "rows_out": len(df), "groups": 0,
                         "gated_new_rows": len(new_gated)}
-        # Gold rows of every touched group, plus every batch row already in gold
-        # (even one stored ungrouped), so each stored batch row is refreshed with
-        # the content its verdict was computed on.
         gold_by_id = {r["externalId"]: r for r in iceberg_signals.signals_in_groups(signals_table, touched)}
         in_gold_batch = [e for e in batch_signal_inputs if e in stored_keys and e not in gold_by_id]
         for r in iceberg_signals.signals_by_external_ids(signals_table, in_gold_batch):
@@ -540,8 +522,6 @@ def build_gx_source_assets(source: GXSource) -> list:
         for member in batch_members.values():
             members_by_group.setdefault(member["groupKey"], []).append(member)
         for gold_row in gold_rows:
-            # A batch row is judged on its fresh content only, never on the
-            # stale gold copy (which may still name the group it left).
             if gold_row["externalId"] in batch_signal_inputs:
                 continue
             member = group_member(gold_row["externalId"], (gold_row["signalInput"] or {}).get("rawData"))
