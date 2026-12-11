@@ -370,6 +370,7 @@ class IOMDTMFlashAlertsGXSource:
 @dataclass
 class MailboxGXSource(ABC):
     raw_format: ClassVar[tuple[str, str]] = ("eml", "message/rfc822")
+    poll_on_deploy: ClassVar[bool] = False
     _pending_cursor: tuple[int, int] | None = field(default=None, init=False, repr=False)
 
     @property

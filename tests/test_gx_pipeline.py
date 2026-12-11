@@ -59,10 +59,14 @@ def test_only_gx_only_jobs_are_polled():
         # auto-runs on deploy; the dev-run validation materializes it by hand.
         "reliefweb": 0,
     }
-    for src in ("idmc", "sudan_witness", "iom_dtm_flash_alerts", "inso", "iom_dtm_newsletter"):
+    for src in ("idmc", "sudan_witness", "iom_dtm_flash_alerts"):
         (sensor,) = sensors[src]
         assert sensor.job_name == f"{src}_gx"
         assert sensor.default_status == dg.DefaultSensorStatus.RUNNING
+    for src in ("inso", "iom_dtm_newsletter"):
+        (sensor,) = sensors[src]
+        assert sensor.job_name == f"{src}_gx"
+        assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
 
 
 def test_reliefweb_gx_job_gets_the_heavy_document_runtime_cap():
