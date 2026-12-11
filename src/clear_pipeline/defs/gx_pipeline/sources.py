@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
+import dagster as dg
+
 from clear_pipeline.providers import (
     acled,
     darfur24,
@@ -370,6 +372,7 @@ class IOMDTMFlashAlertsGXSource:
 @dataclass
 class MailboxGXSource(ABC):
     raw_format: ClassVar[tuple[str, str]] = ("eml", "message/rfc822")
+    poll_default_status: ClassVar[dg.DefaultSensorStatus] = dg.DefaultSensorStatus.STOPPED
     _pending_cursor: tuple[int, int] | None = field(default=None, init=False, repr=False)
 
     @property
