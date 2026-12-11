@@ -802,6 +802,13 @@ class OpenAICompatibleProvider:
         stop=stop_after_attempt(4),
         reraise=True,
     )
+    def _raise_if_cut_off(self, choice: Any, max_tokens: int) -> None:
+        self.last_stop_reason = _normalise_stop_reason(getattr(choice, "finish_reason", None))
+        if self.last_stop_reason == STOP_LENGTH:
+            raise TruncatedResponseError(
+                f"{self.model} stopped at max_tokens={max_tokens} before finishing the structured reply",
+            )
+
     def complete_structured(
         self,
         *,
@@ -852,11 +859,7 @@ class OpenAICompatibleProvider:
         self.total_usage = _add_usage(self.total_usage, self.last_usage) or self.total_usage
         if not raw.choices:
             raise EmptyResponseError(f"no choices from {self.model}")
-        self.last_stop_reason = _normalise_stop_reason(getattr(raw.choices[0], "finish_reason", None))
-        if self.last_stop_reason == STOP_LENGTH:
-            raise TruncatedResponseError(
-                f"{self.model} stopped at max_tokens={max_tokens} before finishing the structured reply",
-            )
+        self._raise_if_cut_off(raw.choices[0], max_tokens)
         text = _strip_code_fence(raw.choices[0].message.content or "")
         try:
             return schema.model_validate_json(text)
@@ -890,6 +893,7 @@ class OpenAICompatibleProvider:
             repair_usage = _openai_usage(repair)
             self.last_usage = _add_usage(self.last_usage, repair_usage)
             self.total_usage = _add_usage(self.total_usage, repair_usage) or self.total_usage
+            self._raise_if_cut_off(repair.choices[0], max_tokens)
             repaired_text = _strip_code_fence(repair.choices[0].message.content or "")
             return schema.model_validate_json(repaired_text)
 
