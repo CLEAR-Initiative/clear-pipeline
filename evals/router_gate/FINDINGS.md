@@ -63,8 +63,12 @@ genuine incidents (flood, attack, outbreak, aid-worker killing) are kept.
   absorb. It changes only the *occurrence* label (the analysis prompt is unchanged),
   so analysis-worthy chunks still reach the context branch; the one new shadow-mode
   effect is that a genuinely-NEITHER chunk (no occurrence, no analysis — e.g. a bare
-  workshop blurb) is dropped before fan-out. Cached reliefweb labels refresh because
-  `_ROUTER_PROMPT_VERSION` is folded into the extraction cache key (forces a re-extract,
-  which also re-writes any pre-existing gold rows with the correct `routeAnalysis`).
+  workshop blurb) is dropped before fan-out. **Existing cached reports are NOT force
+  re-extracted** to pick up the new labels: reliefweb segment IDs are positional
+  (`report_id#s<index>`), so re-segmenting an already-pushed report would renumber
+  segments and churn signal identity (there is no ReliefWeb update hook to reconcile).
+  The gate's `occ ∧ ¬analysis` on the STORED labels already removes the bulk (~72% are
+  "both"); cached occurrence-only responder activities refresh only as reports
+  naturally re-ingest. A reconciled re-label with stable segment IDs is a follow-up.
 - Routing-policy change adjacent to D-0304 — needs Cyril's review and an accepted
   Decision before prod. dev-first; spot-check dropped rows for recall.

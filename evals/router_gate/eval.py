@@ -91,6 +91,29 @@ def main() -> None:
         tp, fp, tn, fn, prec, rec = score(idx)
         print(f"\n{name}: TP={tp} FP={fp} TN={tn} FN={fn}  precision={prec:.2f} recall={rec:.2f}")
 
+    # The document path (reliefweb segments) is labelled by router.classify_text — the
+    # LLM running _ROUTER_SYSTEM, not Jev. Exercise it too so the eval covers the path
+    # the fix actually changes. Needs the `signal` provider (LLM_SIGNAL_API_KEY).
+    from clear_pipeline.providers.router import classify_text
+    print("\n--- document labeler (router.classify_text / _ROUTER_SYSTEM) ---")
+    doc = []
+    for cid, title, desc, _span, exp in CASES:
+        try:
+            d = classify_text(f"{title}\n{desc}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"  classify_text unavailable: {exc}")
+            break
+        new_s = d.occurrence and not d.analysis
+        doc.append((new_s, exp))
+        print(f"  {cid:22} occ={d.occurrence!s:5} ana={d.analysis!s:5} -> signal={new_s!s:5}  {'SIGNAL' if exp else 'drop'}")
+    if doc:
+        tp = sum(1 for s, e in doc if s and e)
+        fp = sum(1 for s, e in doc if s and not e)
+        fn = sum(1 for s, e in doc if not s and e)
+        prec = tp / (tp + fp) if (tp + fp) else float("nan")
+        rec = tp / (tp + fn) if (tp + fn) else float("nan")
+        print(f"\nNEW gate via classify_text: precision={prec:.2f} recall={rec:.2f}")
+
 
 if __name__ == "__main__":
     main()

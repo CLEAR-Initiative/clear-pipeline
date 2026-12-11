@@ -31,9 +31,8 @@ class ReliefWebGXSource:
     @property
     def extraction_version(self) -> str:
         from clear_pipeline.defs.knowledgebase.figure_capture import figures_enabled
-        from clear_pipeline.providers.router import _ROUTER_PROMPT_VERSION
 
-        base = f"{reliefweb.EXTRACTION_VERSION}+{_ROUTER_PROMPT_VERSION}"
+        base = reliefweb.EXTRACTION_VERSION
         return f"{base}+fig" if figures_enabled() else base
 
     def poll(self, since: datetime | None) -> list[Any]:
