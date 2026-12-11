@@ -112,14 +112,10 @@ class Settings(BaseSettings):
     clear_mailbox_imap_user: str = ""
     clear_mailbox_imap_password: str = ""
 
-    # INSO security newsletters (gx-only, providers/inso.py).
+    # INSO security newsletter
     inso_source_name: str = "inso"
-    # The mailbox folder this source reads; nothing else in the mailbox enters it.
     inso_imap_folder: str = "INSO-TEST"
-    # Comma-separated From addresses accepted; anything else is quarantined.
     inso_allowed_senders: str = "reports@sdn.ngosafety.org"
-    # Require a DKIM (aligned with From) or DMARC pass in the receiving server's
-    # Authentication-Results. Turn off only in a local .env, for self-sent mail.
     inso_require_dkim: bool = True
     inso_poll_interval_minutes: int = 60
 
