@@ -78,11 +78,19 @@ LLMRole = Literal["context", "extraction", "datapoints", "narrative", "signal", 
 # Tune with LLM_TIMEOUT_SECONDS.
 DEFAULT_TIMEOUT_SECONDS = float(os.environ.get("LLM_TIMEOUT_SECONDS", "90"))
 
+MIN_OUTPUT_TOKENS_PER_SECOND = 25.0
+
+
+def structured_request_timeout(base_seconds: float, max_tokens: int) -> float:
+    return max(base_seconds, max_tokens / MIN_OUTPUT_TOKENS_PER_SECOND)
+
 
 #: Normalised ``last_stop_reason`` for "the reply hit max_tokens and is cut
 #: off" — OpenAI-compatible ``finish_reason == "length"`` and Anthropic
 #: ``stop_reason == "max_tokens"`` both map to it.
 STOP_LENGTH = "length"
+
+DEFAULT_MAX_TOKENS = 1024
 
 
 def _normalise_stop_reason(reason: Any) -> str | None:
@@ -350,7 +358,7 @@ class LLMProvider(Protocol):
         system: str,
         user: str,
         schema: type[TModel],
-        max_tokens: int = 1024,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
         cache_key: str | None = None,
         images: list[tuple[str, bytes]] | None = None,
     ) -> TModel:
@@ -383,7 +391,7 @@ class LLMProvider(Protocol):
         *,
         system: str,
         user: str,
-        max_tokens: int = 1024,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
         cache_key: str | None = None,
         images: list[tuple[str, bytes]] | None = None,
         expects_json: bool = False,
@@ -444,6 +452,7 @@ class AnthropicProvider:
         self.last_usage: dict[str, int] | None = None
         self.total_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
         self.last_stop_reason: str | None = None
+        self._timeout = timeout
         self._client = anthropic.Anthropic(api_key=api_key, timeout=timeout)
 
     def _note_usage(self, response: Any) -> None:
@@ -474,7 +483,7 @@ class AnthropicProvider:
         system: str,
         user: str,
         schema: type[TModel],
-        max_tokens: int = 1024,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
         cache_key: str | None = None,
         images: list[tuple[str, bytes]] | None = None,
     ) -> TModel:
@@ -511,6 +520,7 @@ class AnthropicProvider:
         response = self._client.messages.create(
             model=self.model,
             max_tokens=max_tokens,
+            timeout=structured_request_timeout(self._timeout, max_tokens),
             system=system_blocks,
             tools=[tool],
             tool_choice=tool_choice,
@@ -551,7 +561,7 @@ class AnthropicProvider:
         *,
         system: str,
         user: str,
-        max_tokens: int = 1024,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
         cache_key: str | None = None,
         images: list[tuple[str, bytes]] | None = None,
         expects_json: bool = False,
@@ -731,6 +741,7 @@ class OpenAICompatibleProvider:
         self.total_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
         self.last_stop_reason: str | None = None
         self._json_schema_mode = json_schema_mode
+        self._timeout = timeout
         self._client = openai.OpenAI(base_url=base_url, api_key=api_key, timeout=timeout)
         # Non-standard request-body fields sent via the OpenAI `extra_body`:
         #  - think:false / reasoning.enabled:false — reasoning ("thinking") models
@@ -797,7 +808,7 @@ class OpenAICompatibleProvider:
         system: str,
         user: str,
         schema: type[TModel],
-        max_tokens: int = 1024,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
         cache_key: str | None = None,
         images: list[tuple[str, bytes]] | None = None,
     ) -> TModel:
@@ -829,6 +840,7 @@ class OpenAICompatibleProvider:
         raw = self._client.chat.completions.create(
             model=self.model,
             max_tokens=max_tokens,
+            timeout=structured_request_timeout(self._timeout, max_tokens),
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
@@ -840,6 +852,11 @@ class OpenAICompatibleProvider:
         self.total_usage = _add_usage(self.total_usage, self.last_usage) or self.total_usage
         if not raw.choices:
             raise EmptyResponseError(f"no choices from {self.model}")
+        self.last_stop_reason = _normalise_stop_reason(getattr(raw.choices[0], "finish_reason", None))
+        if self.last_stop_reason == STOP_LENGTH:
+            raise TruncatedResponseError(
+                f"{self.model} stopped at max_tokens={max_tokens} before finishing the structured reply",
+            )
         text = _strip_code_fence(raw.choices[0].message.content or "")
         try:
             return schema.model_validate_json(text)
@@ -854,6 +871,7 @@ class OpenAICompatibleProvider:
             repair = self._client.chat.completions.create(
                 model=self.model,
                 max_tokens=max_tokens,
+                timeout=structured_request_timeout(self._timeout, max_tokens),
                 messages=[
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
@@ -892,7 +910,7 @@ class OpenAICompatibleProvider:
         *,
         system: str,
         user: str,
-        max_tokens: int = 1024,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
         cache_key: str | None = None,
         images: list[tuple[str, bytes]] | None = None,
         expects_json: bool = False,
@@ -1041,10 +1059,15 @@ class FallbackProvider:
                 # Only provider/transport/parse/empty failures fall back. A
                 # TypeError/ValueError from our own code propagates instead of
                 # silently tripping the breaker and doubling spend on Claude.
-                self._record(ok=False)
+                if isinstance(exc, TruncatedResponseError):
+                    cap = kwargs.get("max_tokens", DEFAULT_MAX_TOKENS)
+                    kwargs = {**kwargs, "max_tokens": cap * 2}
+                else:
+                    self._record(ok=False)
                 logger.warning(
-                    "[LLM] primary %s failed (%s) — falling back to %s",
+                    "[LLM] primary %s failed (%s) — falling back to %s at max_tokens=%s",
                     self._primary.model, exc, self._fallback.model,
+                    kwargs.get("max_tokens", DEFAULT_MAX_TOKENS),
                 )
         result = getattr(self._fallback, method)(**kwargs)
         with self._lock:

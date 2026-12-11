@@ -219,7 +219,7 @@ def sector_from_rag(
             system_prompt=system,
             user_prompt=user,
             schema=_SectorLLM,
-            max_tokens=3000,
+            max_tokens=6000,
             cache_key=cache_key,
         )
     except Exception:  # noqa: BLE001 — per-sector isolation
