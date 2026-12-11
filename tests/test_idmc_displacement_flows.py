@@ -137,8 +137,8 @@ def test_revisions_stored_at_the_same_time_resolve_alike_in_any_listing_order():
     assert silver.latest_revisions([(STORED, b), (STORED, a)]) == latest
 
 
-def test_an_idu_without_an_event_is_never_latest():
-    assert silver.latest_revisions(_stored(_record(event_id=None))) == set()
+def test_an_idu_without_an_event_counts_on_its_own():
+    assert silver.latest_revisions(_stored(_record("1", "h1", event_id=None))) == {("1", "h1")}
 
 
 def test_silver_keeps_each_revision_once_even_when_stored_twice(tmp_path):

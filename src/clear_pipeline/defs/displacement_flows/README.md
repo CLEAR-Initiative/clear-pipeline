@@ -44,7 +44,7 @@ Gold holds the latest flows with the evidence behind each figure (`EXTRACTION_FI
 - **LLM answers:** extraction skips a flash alert that already has an answer under the current logic version. The logic version is a hash of the model, prompts, answer schema and `max_tokens`, so changing any of them re-asks every flash alert, in a new folder, with no deletion.
 - **Quarantined answers:** retried on every run; the quarantine folder is only a record.
 - **Old logic versions:** silver reads every version folder and flags the current one in `uses_latest_extractor`; only current rows can be `is_latest`, the flag gold keeps.
-- **IDU revisions:** IDMC silver reads every revision idmc_gx stored, minus the ones it quarantined, and sets `is_latest` by IDMC's rule: each IDU's last stored revision, then per `event_id` its Recommended figures, or without one the latest `created_at` of each (`locations_coordinates`, `locations_type`) pair. Nothing here deletes a revision.
+- **IDU revisions:** IDMC silver reads every revision idmc_gx stored, minus the ones it quarantined, and sets `is_latest` by IDMC's rule: each IDU's last stored revision, then `providers/idmc.py` `resolve_group` over its `event_id`, the same function the Signals use (Recommended figures if any, otherwise the latest `created_at` of each place; an IDU without an `event_id` counts on its own). Nothing here deletes a revision.
 
 ## Reset recipes
 

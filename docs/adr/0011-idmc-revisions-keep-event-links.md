@@ -143,6 +143,6 @@ key.
   group unresolved in `_reconcile` (tracked separately).
 - Revision blobs accumulate: one per revision, with no cleanup (no S3
   lifecycle rule yet). IDMC volume is small.
-- Supersession only retracts a Triangulation row beside a Recommended figure, or
-  a non-latest row in an all-Triangulation group. If a superseded row takes any
-  other role, both figures stay live: confirm IDMC's role vocabulary.
+- Supersession follows IDMC's documented rule (#1893): any role other than
+  Recommended figure counts as Triangulation, so a superseded row that takes
+  another role is still retracted beside a Recommended figure.

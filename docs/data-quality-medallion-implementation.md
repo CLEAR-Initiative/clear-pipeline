@@ -305,9 +305,16 @@ IDMC's IDU feed can carry several role-tagged rows per `event_id`
 `"Triangulation"`). No other source has this shape. Rules
 (`providers/idmc.py::resolve_group`):
 
-- A Recommended figure retracts every Triangulation row in its group.
-- An all-Triangulation group keeps only the latest `created_at`.
-- Any other mix keeps everything.
+IDMC's own rule (IDU API schema, « Prioritization of figures » and the
+Triangulation paragraphs), one function for Signals and displacement flows:
+
+- Any Recommended figure in the group: every Recommended figure is kept and
+  every other row is retracted.
+- No Recommended figure: rows of the same place (`locations_coordinates`,
+  `locations_type`) keep only the latest `created_at` (ties: the greatest
+  `externalId` compared as text, the same row on every run); rows of different places are all kept.
+- A row with an empty or other role counts as Triangulation.
+- A row with no `event_id` is a group of its own and is kept.
 
 The verdict depends on the whole group, **including rows earlier polls already
 wrote to gold**. A batch-only filter inside `_silver` would treat a row

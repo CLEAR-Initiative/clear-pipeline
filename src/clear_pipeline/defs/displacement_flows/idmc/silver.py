@@ -8,7 +8,7 @@ from clear_pipeline.defs.displacement_flows.schemas import SCHEMA, LocationList
 from clear_pipeline.defs.gx_pipeline.signal_ids import mint
 from clear_pipeline.defs.iceberg_catalog import ensure_table, overwrite
 from clear_pipeline.defs.signals import lake
-from clear_pipeline.providers.idmc import _ROLE_RECOMMENDED, ID_PREFIX, _parse_coordinate
+from clear_pipeline.providers.idmc import ID_PREFIX, KEEP, _parse_coordinate, group_member, resolve_group
 from clear_pipeline.signals.config import settings
 
 RAW_PREFIX = f"raw/{settings.idmc_source_name}/"
@@ -65,28 +65,20 @@ def stored_revisions(s3) -> list[tuple[datetime, dict]]:
 
 
 def latest_revisions(stored: list[tuple[datetime, dict]]) -> set[tuple[str, str]]:
-    """(idu_id, content_hash) of the revisions IDMC counts: each IDU's last stored revision, then per event_id
-    its Recommended figures, or without one the latest created_at of each (coordinates, types) pair."""
     # IDMC edits an IDU in place and keeps its created_at, so only the storing order tells revisions apart.
     # Two revisions stored at the same time are told apart by content_hash: arbitrary, but the same every run.
     newest = {r["idu_id"]: r for _, r in sorted(stored, key=lambda s: (s[0], s[1]["content_hash"]))}
-    events: dict[int, list[dict]] = defaultdict(list)
+    events: dict[str, list[dict]] = defaultdict(list)
+    kept: set[str] = set()
     for r in newest.values():
-        if r["raw"]["event_id"] is not None:
-            events[r["raw"]["event_id"]].append(r)
-    kept: list[dict] = []
-    for idus in events.values():
-        recommended = [r for r in idus if r["raw"]["role"] == _ROLE_RECOMMENDED]
-        if recommended:
-            kept += recommended
-            continue
-        pairs: dict[tuple[str, str], list[dict]] = defaultdict(list)
-        for r in idus:
-            pairs[(r["raw"]["locations_coordinates"], r["raw"]["locations_type"])].append(r)
-        for same_places in pairs.values():
-            last = max(datetime.fromisoformat(r["raw"]["created_at"]) for r in same_places)
-            kept += [r for r in same_places if datetime.fromisoformat(r["raw"]["created_at"]) == last]
-    return {(r["idu_id"], r["content_hash"]) for r in kept}
+        member = group_member(r["idu_id"], r["raw"])
+        if member is None:
+            kept.add(r["idu_id"])
+        else:
+            events[member["groupKey"]].append(member)
+    for members in events.values():
+        kept |= {idu_id for idu_id, verdict in resolve_group(members).items() if verdict == KEEP}
+    return {(r["idu_id"], r["content_hash"]) for r in newest.values() if r["idu_id"] in kept}
 
 
 def convert_idu_record_to_silver_row(record: dict) -> dict:

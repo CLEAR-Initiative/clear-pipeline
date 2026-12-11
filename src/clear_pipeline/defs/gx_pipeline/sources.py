@@ -227,10 +227,7 @@ class IDMCGXSource:
         return json.loads(raw)
 
     def parse(self, raw: bytes) -> Any:
-        record = json.loads(raw)
-        if record.get("event_id") is None:
-            raise Quarantined("no event_id")
-        return record
+        return json.loads(raw)
 
     def api_source_id(self) -> str:
         return get_source_id_by_name(settings.idmc_source_name)
