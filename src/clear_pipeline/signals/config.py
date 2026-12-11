@@ -118,6 +118,12 @@ class Settings(BaseSettings):
     inso_require_dkim: bool = True
     inso_poll_interval_minutes: int = 60
 
+    iom_dtm_newsletter_source_name: str = "iom-dtm-newsletter"
+    iom_dtm_newsletter_imap_folder: str = "IOM-DTM/IOM-DTM-TEST"
+    iom_dtm_newsletter_allowed_senders: str = "dtmsudan@iom.int"
+    iom_dtm_newsletter_require_dkim: bool = True
+    iom_dtm_newsletter_poll_interval_minutes: int = 60
+
     # Manual — analyst-created signals (no poll, no lake blob). The drain reads
     # NEW signals with these source names straight from clear-api. No ingest
     # asset; a drain sensor checks for pending manual signals every N minutes

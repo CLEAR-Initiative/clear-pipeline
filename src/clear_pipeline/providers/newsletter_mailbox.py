@@ -1,29 +1,11 @@
-"""Shared newsletter mailbox — IMAP over implicit TLS, read-only.
-
-Newsletters that only reach us by email land in one shared
-mailbox, one folder per source. This module is the transport only: it lists a
-folder's messages after a cursor and returns their raw bytes. Parsing lives in
-each source's provider and never imports this module.
-
-Deliberately not an abstract interface: IMAP is the only transport. A move to
-Microsoft Graph / an Outlook mailbox would replace this module, not add a
-second implementation behind it.
-
-Never changes mailbox state: the folder is opened with EXAMINE (read-only) and
-bodies are fetched with ``BODY.PEEK[]``, so no ``\\Seen`` flag is set and a
-person reading the newsletter in webmail can't make the pipeline skip it.
-
-Sender trust (``sender_rejection``) is here rather than in a source provider:
-it reads only the envelope headers, and every newsletter on the mailbox needs it.
-"""
-
 import imaplib
 import re
 import ssl
 from dataclasses import dataclass
+from datetime import UTC
 from email import policy
 from email.parser import BytesHeaderParser
-from email.utils import getaddresses
+from email.utils import getaddresses, parsedate_to_datetime
 from typing import cast
 
 import redis
@@ -36,6 +18,7 @@ __all__ = [
     "commit_cursor",
     "fetch_after",
     "get_cursor",
+    "received_at",
     "sender_rejection",
     "stage_cursor",
 ]
@@ -166,6 +149,15 @@ def authentication_results(raw: bytes) -> str | None:
     forged."""
     results = BytesHeaderParser(policy=policy.default).parsebytes(raw).get_all("Authentication-Results", [])
     return " ".join(str(results[0]).split()) if results else None
+
+
+def received_at(raw: bytes) -> str:
+    received = str(BytesHeaderParser(policy=policy.default).parsebytes(raw).get("Received", ""))
+    try:
+        at = parsedate_to_datetime(received.rsplit(";", 1)[-1])
+    except ValueError:
+        return ""
+    return at.astimezone(UTC).isoformat() if at.tzinfo else ""
 
 
 def sender_rejection(raw: bytes, allowed_senders: set[str], *, require_auth: bool) -> str | None:

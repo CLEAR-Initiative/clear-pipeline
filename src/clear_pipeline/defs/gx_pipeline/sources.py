@@ -520,6 +520,45 @@ class InsoGXSource(MailboxGXSource):
         return inso.classify_incident(row["signalInput"])
 
 
+@dataclass
+class IomDtmNewsletterGXSource(MailboxGXSource):
+    poll_interval_minutes: int = settings.iom_dtm_newsletter_poll_interval_minutes
+
+    id_prefix = "iom_dtm_newsletter:"
+
+    @property
+    def api_source_name(self) -> str:
+        return settings.iom_dtm_newsletter_source_name
+
+    @property
+    def source(self) -> str:
+        return self.api_source_name.replace("-", "_")
+
+    @property
+    def folder(self) -> str:
+        return settings.iom_dtm_newsletter_imap_folder
+
+    @property
+    def allowed_senders(self) -> set[str]:
+        return {s.strip().lower() for s in settings.iom_dtm_newsletter_allowed_senders.split(",") if s.strip()}
+
+    @property
+    def require_dkim(self) -> bool:
+        return settings.iom_dtm_newsletter_require_dkim
+
+    def published_at(self, record: Any) -> str:
+        return newsletter_mailbox.received_at(record["raw"])
+
+    def parse(self, raw: bytes) -> Any:
+        raise Quarantined("no parser yet")
+
+    def api_source_id(self) -> str:
+        return get_source_id_by_name(self.api_source_name)
+
+    def to_silver_input(self, record: Any, source_id: str) -> dict:
+        raise NotImplementedError("no parser yet")
+
+
 GX_SOURCES: list[GXSource] = [
     DataminrGXSource(),
     ACLEDGXSource(),
@@ -528,5 +567,6 @@ GX_SOURCES: list[GXSource] = [
     SudanWitnessGXSource(),
     IOMDTMFlashAlertsGXSource(),
     InsoGXSource(),
+    IomDtmNewsletterGXSource(),
     ReliefWebGXSource(),
 ]

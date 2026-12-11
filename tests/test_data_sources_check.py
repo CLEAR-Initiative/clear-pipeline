@@ -21,6 +21,7 @@ EXPECTED_REQUIRED = {
     "gdacs",
     "idmc",
     "inso",
+    "iom-dtm-newsletter",
     "iom_dtm_flash_alerts",
     "sudan_witness",
 }

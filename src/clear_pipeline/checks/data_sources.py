@@ -88,7 +88,7 @@ def required_source_names() -> frozenset[str]:
     from clear_pipeline.defs.signals.connectors import CONNECTORS
 
     return frozenset(
-        src.source
+        getattr(src, "api_source_name", src.source)
         for src in (*CONNECTORS, *GX_SOURCES)
         if hasattr(src, "api_source_id")
         # Skip a source that resolves its signal's data_sources row PER RECORD
