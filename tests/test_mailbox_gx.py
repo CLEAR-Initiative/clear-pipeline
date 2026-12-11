@@ -10,7 +10,7 @@ import dagster as dg
 import pytest
 
 from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets
-from clear_pipeline.defs.gx_pipeline.sources import MailboxGXSource
+from clear_pipeline.defs.gx_pipeline.sources import IomDtmNewsletterGXSource, MailboxGXSource, Quarantined
 from clear_pipeline.providers import newsletter_mailbox
 from tests.test_gx_pipeline import FakeS3
 from tests.test_inso_gx import SENDER, FakeFolder, _eml
@@ -230,3 +230,8 @@ def test_a_source_without_silver_hooks_gets_no_extract_asset(h):
 
     assert "fake_mailbox_bronze" in names
     assert "fake_mailbox_extract" not in names
+
+
+def test_the_iom_dtm_newsletter_quarantines_every_email_until_its_parser_ships():
+    with pytest.raises(Quarantined, match="no parser yet"):
+        IomDtmNewsletterGXSource().parse(b"")

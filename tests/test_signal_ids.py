@@ -44,5 +44,5 @@ def test_gx_source_prefixes_are_pinned():
         "dataminr": "dataminr:", "acled": "acled:", "darfur24": "darfur24:",
         "idmc": "idmc:", "sudan_witness": "suw:",
         "iom_dtm_flash_alerts": "iom_dtm_flash_alert:", "inso": "inso:",
-        "reliefweb": "reliefweb:",
+        "iom_dtm_newsletter": "iom_dtm_newsletter:", "reliefweb": "reliefweb:",
     }
