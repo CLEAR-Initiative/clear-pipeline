@@ -1088,11 +1088,7 @@ def build_gx_source_assets(source: GXSource) -> list:
             name=f"{src}_gx_poll_sensor",
             job=job,
             default_interval_minutes=poll_interval_minutes,
-            default_status=(
-                dg.DefaultSensorStatus.RUNNING
-                if getattr(source, "poll_on_deploy", True)
-                else dg.DefaultSensorStatus.STOPPED
-            ),
+            default_status=getattr(source, "poll_default_status", dg.DefaultSensorStatus.RUNNING),
         ))
     schedule_cron = getattr(source, "schedule_cron", None)
     if schedule_cron is not None:
