@@ -501,17 +501,12 @@ def test_router_context_active_ingests_analysis_rows(tmp_path):
     assert len(created) == 2
 
 
-def test_router_context_both_fans_to_both_branches(tmp_path):
-    # AC2: a `both` row lands in context AND events off the one record — even with
-    # the event gate ACTIVE (occurrence keeps it) and the context write ACTIVE.
+def test_router_context_both_is_context_only_gated_from_events(tmp_path):
     created, kb_upserts = _run_with_context(
         tmp_path, lambda *a, **k: _BOTH, context_active=True, gate_active=True,
     )
-    assert len(created) == 2          # occurrence → event branch
-    assert len(kb_upserts) == 2       # analysis → context branch
-    # Same records, no re-parse: the context report id (`<source>:<externalId>`)
-    # is exactly the event branch's Signal externalId, off the one intake record.
-    assert {u["report_id"] for u in kb_upserts} == {c["externalId"] for c in created}
+    assert len(created) == 0
+    assert len(kb_upserts) == 2
 
 
 def test_router_context_only_analysis_rows_ingested(tmp_path):
@@ -1257,15 +1252,12 @@ def test_document_envelope_reaches_context_as_carried_chunks(tmp_path):
 
 
 def test_document_envelope_never_leaks_into_pushed_signals(tmp_path):
-    # The envelope is OFF the clear-api/gold/push path: a `both` segment materializes
-    # a Signal whose signalInput carries no `_envelope` key.
     created, _ = _run_doc_with_context(
-        tmp_path, lambda *a, **k: _BOTH, context_active=True, gate_active=True,
+        tmp_path, lambda *a, **k: _OCCURRENCE, context_active=True, gate_active=True,
     )
-    assert len(created) == 2                         # both segments → event branch
+    assert len(created) == 2
     for sig in created:
         assert "_envelope" not in sig
-        # also not hidden one level down (the input dict itself is the signal row)
         assert not any(k == "_envelope" for k in sig)
 
 

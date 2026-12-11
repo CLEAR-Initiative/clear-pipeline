@@ -53,6 +53,13 @@ def _district_key(geoparsed: dict | None) -> str | None:
     return parts[1] if len(parts) > 1 else (parts[0] if parts else None)
 
 
+def _signal_keep(df: pd.DataFrame) -> pd.Series:
+    occ = df["occurrence"].fillna(False)
+    if "analysis" not in df.columns:
+        return occ
+    return occ & ~df["analysis"].fillna(False)
+
+
 def _has_location(signal_input: dict) -> bool:
     return bool(
         signal_input.get("locationId")
@@ -456,24 +463,24 @@ def build_gx_source_assets(source: GXSource) -> list:
     def _reconcile(context: dg.AssetExecutionContext, silver_df: pd.DataFrame) -> pd.DataFrame:
         df = silver_df.copy()
         gate_on = settings.router_gate_active and "occurrence" in df.columns and not df.empty
-        gated = set(df.loc[~df["occurrence"], "externalId"]) if gate_on else set()
+        gated = set(df.loc[~_signal_keep(df), "externalId"]) if gate_on else set()
         kept, metadata = _supersede(df, gated)
         gated_new = (metadata or {}).pop("gated_new_rows", 0)
-        would_drop = int((~kept["occurrence"]).sum()) if "occurrence" in kept.columns and not kept.empty else 0
+        would_drop = int((~_signal_keep(kept)).sum()) if "occurrence" in kept.columns and not kept.empty else 0
         if settings.router_gate_active:
             dropped = gated_new + would_drop
             if would_drop:
-                kept = kept[kept["occurrence"]].reset_index(drop=True)
+                kept = kept[_signal_keep(kept)].reset_index(drop=True)
             if dropped:
                 context.log.info(
-                    "[%s reconcile] router gate ACTIVE — dropped %d non-occurrence row(s)",
+                    "[%s reconcile] router gate ACTIVE — dropped %d non-signal row(s) (non-occurrence or analysis-high)",
                     src, dropped,
                 )
         else:
             dropped = 0
             if would_drop:
                 context.log.info(
-                    "[%s reconcile] router gate SHADOW — would drop %d non-occurrence row(s) (kept)",
+                    "[%s reconcile] router gate SHADOW — would drop %d non-signal row(s) (non-occurrence or analysis-high) (kept)",
                     src, would_drop,
                 )
         if metadata is not None:

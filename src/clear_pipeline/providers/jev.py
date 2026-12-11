@@ -328,15 +328,19 @@ def classify_with_jev(
 # score yes on both so the router sends it to BOTH pipelines (C-1445 §4.2). Each
 # instruction therefore tells Jev to ignore the other dimension when answering.
 _OCCURRENCE_INSTRUCTIONS = (
-    "Does `text` REPORT A DISCRETE OCCURRENCE — a specific event that happened or "
-    "is happening at an identifiable time and place (an attack, a flood, a "
-    "displacement wave, an outbreak, a specific incident)? Answer yes for a "
-    "firsthand or news report of such an incident — EVEN IF the same text also "
-    "contains analysis, context or cumulative figures; that is judged separately "
-    "and does not change this answer. A bounded span where `event_start` ≈ "
-    "`event_end` is a strong yes cue. Answer no ONLY when the text reports no "
-    "discrete event at all — it is purely commentary, trend analysis, cumulative "
-    "statistics, a forecast or background."
+    "Does `text` REPORT A DISCRETE HUMANITARIAN OCCURRENCE — a specific event that "
+    "happened or is happening at an identifiable time and place that AFFECTS THE "
+    "AFFECTED POPULATION (an attack, a flood, a displacement wave, an outbreak, a "
+    "specific incident)? Answer yes for a firsthand or news report of such an "
+    "incident — EVEN IF the same text also contains analysis, context or cumulative "
+    "figures; that is judged separately and does not change this answer. A bounded "
+    "span where `event_start` ≈ `event_end` is a strong yes cue. Answer NO when the "
+    "text is purely commentary, trend analysis, cumulative statistics, a forecast or "
+    "background. Also answer NO for an ORGANISATIONAL or RESPONSE ACTIVITY (a "
+    "workshop, training, meeting, coordination event, appeal launch, assessment, "
+    "programme output or aid distribution) — those are responder actions, not "
+    "occurrences affecting the population. Also answer NO for a CHRONOLOGY or "
+    "TIMELINE recapping multiple past-period events as background."
 )
 _ANALYSIS_INSTRUCTIONS = (
     "Does `text` provide ANALYSIS, CONTEXT or a CUMULATIVE assessment — a trend, a "
