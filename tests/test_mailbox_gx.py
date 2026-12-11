@@ -235,3 +235,23 @@ def test_a_source_without_silver_hooks_gets_no_extract_asset(h):
 def test_the_iom_dtm_newsletter_quarantines_every_email_until_its_parser_ships():
     with pytest.raises(Quarantined, match="no parser yet"):
         IomDtmNewsletterGXSource().parse(b"")
+
+
+def test_the_iom_dtm_newsletter_is_published_when_our_mailbox_received_it():
+    raw = (
+        b"Received: from smtp-4-9001.mail.infomaniak.ch by mda-3-0433.mail.infomaniak.ch; Thu, 10 Dec 2026 14:42:23 +0100\r\n"
+        b"Received: from out41a.electric.net by smtp-4-9001.mail.infomaniak.ch; Thu, 10 Dec 2026 14:42:20 +0100 (CET)\r\n"
+        b"Date: Thu, 10 Dec 2026 13:41:56 +0000\r\n\r\nbody"
+    )
+    record = {"raw": raw, "fetched_at": "2026-12-11T08:00:00+00:00"}
+    assert IomDtmNewsletterGXSource().published_at(record) == "2026-12-10T13:42:23+00:00"
+
+
+@pytest.mark.parametrize("headers", [
+    b"Date: Thu, 10 Dec 2026 13:41:56 +0000\r\n",
+    b"Received: by mda-3-0433.mail.infomaniak.ch\r\n",
+    b"Received: by mda-3-0433.mail.infomaniak.ch; Thu, 10 Dec 2026 13:42:23 -0000\r\n",
+])
+def test_the_iom_dtm_newsletter_has_no_publication_date_without_a_dated_received_header(headers):
+    record = {"raw": headers + b"\r\nbody", "fetched_at": "2026-12-11T08:00:00+00:00"}
+    assert IomDtmNewsletterGXSource().published_at(record) == ""

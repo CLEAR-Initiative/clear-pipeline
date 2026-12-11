@@ -547,7 +547,7 @@ class IomDtmNewsletterGXSource(MailboxGXSource):
         return settings.iom_dtm_newsletter_require_dkim
 
     def published_at(self, record: Any) -> str:
-        return record["fetched_at"]
+        return newsletter_mailbox.received_at(record["raw"])
 
     def parse(self, raw: bytes) -> Any:
         raise Quarantined("no parser yet")
