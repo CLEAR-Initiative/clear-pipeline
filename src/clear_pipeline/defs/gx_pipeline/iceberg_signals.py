@@ -138,6 +138,24 @@ def signals_in_groups(table, group_keys: list[str]) -> list[dict]:
     return [_from_column_dict(row) for row in df.to_dict("records")]
 
 
+def stored_group_keys(table, external_ids: list[str]) -> dict[str, str | None]:
+    """The `groupKey` gold last stored for each of `external_ids` (absent = not in gold)."""
+    if not external_ids:
+        return {}
+    df = table.scan(
+        row_filter=In("externalId", external_ids),
+        selected_fields=("externalId", "groupKey"),
+    ).to_pandas()
+    return {row["externalId"]: _na_to_none(row["groupKey"]) for row in df.to_dict("records")}
+
+
+def signals_by_external_ids(table, external_ids: list[str]) -> list[dict]:
+    if not external_ids:
+        return []
+    df = table.scan(row_filter=In("externalId", external_ids)).to_pandas()
+    return [_from_column_dict(row) for row in df.to_dict("records")]
+
+
 def grouping_keys(table, external_ids: list[str]) -> dict[str, tuple[str | None, str | None]]:
     if not external_ids:
         return {}
