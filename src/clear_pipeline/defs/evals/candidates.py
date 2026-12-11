@@ -74,12 +74,21 @@ CANDIDATES: list[Candidate] = [
     #           "google/gemma-4-26b-a4b-it is $0.14/$0.42 if the free tier throttles).",
     # ),
     Candidate(
+        key="nemotron3.5-lightning",
+        slug="nvidia/nemotron-3.5-lightning",
+        params_b=30.0, active_b=None, context=1_048_576, train_tokens_t=None,
+        json_schema_mode=True, free=False, in_price=0.025, out_price=0.10,
+        notes="NVIDIA Nemotron 3.5 Lightning — fast/cheap tier, 1M ctx, reasoning "
+              "model (run with NO_THINK). C-1816 context-role candidate. Cheapest in the "
+              "field. params_b APPROX (unpublished).",
+    ),
+    Candidate(
         key="nemotron3-nano-30b",
         slug="nvidia/nemotron-3-nano-30b-a3b",
         params_b=30.0, active_b=3.0, context=262_144, train_tokens_t=None,
         json_schema_mode=True, free=False, in_price=0.05, out_price=0.20,
         notes="NVIDIA Nemotron 3 Nano, MoE 30B/A3B. Non-reasoning variant "
-              "(supports structured outputs, unlike the :free reasoning one). Cheapest.",
+              "(supports structured outputs, unlike the :free reasoning one).",
     ),
     Candidate(
         key="qwen3-30b-a3b-2507",
