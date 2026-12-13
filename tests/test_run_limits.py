@@ -40,7 +40,7 @@ def test_rejects_non_positive_caps():
 @pytest.mark.parametrize(
     ("job", "cap"),
     [
-        (translate_job, 1800),
+        (translate_job, 7200),
         (classify_group_job, 10800),
         (ground_hotline_enrich_job, 900),
         (ground_transcribe_job, 900),
