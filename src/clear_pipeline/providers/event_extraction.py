@@ -40,6 +40,7 @@ _ACCURACY_MAP = {"Day": "DAY", "Week": "WEEK", "Month": "MONTH", "Year": "YEAR"}
 _PromptAccuracy = Literal["Day", "Week", "Month", "Year"]
 
 
+
 class ExtractedEvent(BaseModel):
     """One event object from the shared event-classification prompt."""
 
@@ -103,22 +104,32 @@ def extract_event(
     return event
 
 
-def extracted_signal_fields(event: ExtractedEvent) -> dict:
+def extracted_signal_fields(event: ExtractedEvent, reference_ts: str | None = None) -> dict:
     """Map an ``ExtractedEvent`` onto the clear-api signal/event input fields
     (``CreateSignalInput`` / ``CreateEventInput``). Resolves country names to
     admin-0 location ids and maps accuracy labels to the API enum. Only present
     fields are included so an absent value never clobbers a stored one."""
+    from clear_pipeline.providers.signal import iso_date_period, plausible_onset
+
     out: dict = {}
     if event.severity is not None:
         out["severity"] = event.severity
-    if event.start_date:
+    start_ok = event.start_date is not None and plausible_onset(
+        event.start_date, reference_ts
+    )
+    if start_ok:
         out["startDate"] = event.start_date
-    if event.start_date_accuracy:
-        out["startDateAccuracy"] = _ACCURACY_MAP[event.start_date_accuracy]
-    if event.end_date:
+        if event.start_date_accuracy:
+            out["startDateAccuracy"] = _ACCURACY_MAP[event.start_date_accuracy]
+    elif event.start_date is not None:
+        logger.info("[extract] dropping start_date %r (unreadable or implausible)", event.start_date)
+    end_ok = event.end_date is not None and iso_date_period(event.end_date) is not None
+    if end_ok:
         out["endDate"] = event.end_date
-    if event.end_date_accuracy:
-        out["endDateAccuracy"] = _ACCURACY_MAP[event.end_date_accuracy]
+        if event.end_date_accuracy:
+            out["endDateAccuracy"] = _ACCURACY_MAP[event.end_date_accuracy]
+    elif event.end_date is not None:
+        logger.info("[extract] dropping end_date %r (unreadable)", event.end_date)
     if event.event_magnitude is not None:
         out["magnitude"] = event.event_magnitude
     if event.magnitude_unit:

@@ -385,7 +385,9 @@ def build_idmc_signal_input(event: dict, source_id: str, *, promote: bool = True
         log_tag=f"idmc:{event.get('idu_id')}",
     )
     if extracted is not None:
-        input_data.update(extracted_signal_fields(extracted))
+        input_data.update(
+            extracted_signal_fields(extracted, reference_ts=input_data.get("publishedAt"))
+        )
 
     return input_data
 

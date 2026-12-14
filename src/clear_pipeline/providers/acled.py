@@ -465,6 +465,8 @@ def build_acled_signal_input(event: dict, source_id: str, *, promote: bool = Tru
         log_tag=f"acled:{event.get('acled_id')}",
     )
     if extracted is not None:
-        input_data.update(extracted_signal_fields(extracted))
+        input_data.update(
+            extracted_signal_fields(extracted, reference_ts=input_data.get("publishedAt"))
+        )
 
     return input_data
