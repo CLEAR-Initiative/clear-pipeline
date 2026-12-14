@@ -34,29 +34,18 @@ Run logs for both environments are readable from the CLI with `scripts/dagster-l
 
 ### Repo skills
 
-Skills that belong to this repo live as real directories in `.claude/skills/`, next to the symlinks of the installed ones:
+Skills owned by this repo:
 
-- `add-ruff-rule-set`: add one Ruff rule set to the lint in its own PR, with its fixes and no new `# noqa`. The open sets and their counts are in ticket 1857.
+- `add-ruff-rule-set` (`.claude/skills/`, a real directory): add one Ruff rule set to the lint in its own PR, with its fixes and no new `# noqa`. The open sets and their counts are in ticket 1857.
+- `dagster-expert` (`.agents/skills/`, pinned in `skills-lock.json`): the Dagster tool skill from `dagster-io/skills`. House rules are in [Tool skills](#tool-skills-third-party) below.
 
-### Installed skills
+### Shared skills (not vendored here)
 
-Configured via `/setup-matt-pocock-skills` on 2026-07-15. All are symlinked into `~/.claude/skills`, so they're available in every repo on this machine — not just this one.
+The generic Exponential workflow skills — `start-ticket`, `ship-ticket`, `ship-this`, `cleanup`, `code-review`, `to-expo`, `to-prd`, `to-robo-prd`, `to-tickets`, `implement`, `grill-with-docs`, `triage`, `ste`, `setup-git-flow`, `setup-merge-hook`, `setup-expo-skills` — are **no longer vendored in this repo**. They are installed **user-wide** from [`exponential-im/skills`](https://github.com/exponential-im/skills) (MIT) into `~/.agents/skills` + `~/.claude/skills`, so every CLEAR repo gets them without any one repo owning them. `clear-home` holds the canonical pointer — see its AGENTS.md "Shared skills".
 
-Source of truth is [`positonic/skills`](https://github.com/positonic/skills) (MIT), installed into `.agents/skills/` via `skills.sh` and pinned in `skills-lock.json`:
+Install or refresh (global scope): `npx skills@latest add exponential-im/skills -g --skill <name> -y`, then `skills ls -g` to check. Do **not** re-add them to this repo's `.agents/skills/`.
 
-| | |
-|---|---|
-| Ticket lifecycle | `setup-git-flow`, `start-ticket`, `ship-ticket`, `setup-merge-hook`, `to-expo`, `to-prd` |
-| Review | `review`, `pr-review`, `pr-fix-all` |
-| Process | `triage`, `grill-with-docs`, `setup-matt-pocock-skills` |
-
-Add more with `npx skills@latest add positonic/skills@<name> -y -p` — this keeps `skills-lock.json` correct. Don't copy skill directories by hand; the lock file is how vintages stay consistent.
-
-Two skills come from **upstream [`mattpocock/skills`](https://github.com/mattpocock/skills)** instead, vendored as real directories in `~/.claude/skills` with `PROVENANCE.md`: `domain-modeling` (byte-identical to positonic's) and `grilling` (positonic's is an older, thinner variant). Prefer positonic for anything new.
-
-**Not installed**, though available from `positonic/skills` if wanted: `improve-codebase-architecture` (needs `codebase-design`), `diagnosing-bugs`, `tdd`, `implement`, `to-tickets`, `to-issues`, and ~28 others.
-
-`positonic/skills` is a fork of Matt Pocock's set with Exponential support added — upstream has none, and has since renamed `to-prd` to `to-spec`. Expect drift if you mix the two.
+History: until 2026-12-14 these were vendored here in `.agents/skills/`, sourced from `positonic/skills`. They were moved to a managed global install to match clear-home's "shared skills live user-wide, this repo does not vendor them" design and to stop a product repo owning cross-cutting skills. In the move, `code-review` replaced the old `review` + `pr-review` + `pr-fix-all`, and `setup-matt-pocock-skills` became `setup-expo-skills`. `domain-modeling` and `grilling` stay as vendored real dirs in `~/.claude/skills` (`PROVENANCE.md`).
 
 ### Tool skills (third-party)
 
