@@ -1,5 +1,7 @@
 """Unit tests for the location-metadata resolution helpers (no network)."""
 
+import dagster as dg
+
 from clear_pipeline.defs.location_metadata import assets
 
 
@@ -80,10 +82,22 @@ def test_normalise_name_strips_prefixes_and_punct():
 
 
 def test_hapi_funding_is_defined_but_excluded_from_the_daily_job():
-    selected = {a.key.to_user_string() for a in assets._HAPI_ASSETS}
+    job = assets.location_metadata_daily_job
+    graph = dg.Definitions(
+        assets=[
+            assets.location_pcode_index,
+            assets.hapi_operational_presence,
+            assets.hapi_funding,
+            *assets._HAPI_ASSETS,
+        ],
+        jobs=[job],
+    ).resolve_asset_graph()
+    selected = {key.to_user_string() for key in job.selection.resolve(graph)}
     assert assets.hapi_funding.key.to_user_string() == "hapi_funding"
     assert "hapi_funding" not in selected
     assert selected == {
+        "location_pcode_index",
+        "ocha_3w",
         "hapi_refugees",
         "hapi_returnees",
         "hapi_humanitarian_needs",
