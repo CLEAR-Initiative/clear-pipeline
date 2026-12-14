@@ -209,7 +209,7 @@ hapi_food_prices = _make_hapi_asset(hapi.HAPI_ENDPOINTS[5])
 hapi_poverty_rate = _make_hapi_asset(hapi.HAPI_ENDPOINTS[6])
 
 _HAPI_ASSETS = [
-    hapi_refugees, hapi_returnees, hapi_humanitarian_needs, hapi_funding,
+    hapi_refugees, hapi_returnees, hapi_humanitarian_needs,
     hapi_food_security, hapi_food_prices, hapi_poverty_rate,
 ]
 
