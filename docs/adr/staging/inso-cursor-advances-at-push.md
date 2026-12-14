@@ -21,5 +21,21 @@ from `quarantine/`, not by rewinding the cursor.
 bronze that then fails does not stage again, and `_push` would otherwise commit
 that stale cursor past an email that never reached gold.
 
-Source: `src/clear_pipeline/defs/gx_pipeline/sources.py:478` (and `:505`,
-`:569`, `:573`)
+A replay run (bronze config `replay: true`) reads the newest copy of each
+record under `quarantine/<source>/` and never calls `poll` or
+`set_watermark`. Its `_push` does not call `commit_watermark`: a cursor that
+an earlier failed run staged stays uncommitted, and the next normal `poll`
+drops it. A replay therefore never moves the cursor.
+
+A copy leaves quarantine in `_push`, which deletes all of the record's
+copies, older revisions included. It does so only when every incident that
+silver produced from the record is in gold and none of them still waits to
+be pushed. One INSO email holds several incidents, and silver can drop one
+of them (for example an `externalId` without the source prefix). So silver
+lists every incident of a quarantined record under `incidents` in the
+copy's sidecar. An incident that never reaches gold keeps the copy, and
+each replay sends the record again.
+
+Source: `src/clear_pipeline/defs/gx_pipeline/sources.py:412` (and `:414`,
+`:445`, `:460`, `:463`); `src/clear_pipeline/defs/gx_pipeline/factory.py:156`
+(and `:130`, `:297-301`, `:923-948`, `:962-965`, `:1048`)

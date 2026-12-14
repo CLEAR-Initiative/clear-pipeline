@@ -54,6 +54,18 @@ class FakeMailboxGXSource(MailboxGXSource):
         }
 
 
+class FanOutMailboxGXSource(FakeMailboxGXSource):
+    def to_silver_inputs(self, record, source_id: str) -> list[dict]:
+        one = self.to_silver_input(record, source_id)
+        return [{**one, "externalId": f"{one['externalId']}#{n}"} for n in (1, 2)]
+
+
+class OneBadIncidentMailboxGXSource(FakeMailboxGXSource):
+    def to_silver_inputs(self, record, source_id: str) -> list[dict]:
+        one = self.to_silver_input(record, source_id)
+        return [{**one, "externalId": f"{one['externalId']}#1"}, {**one, "externalId": "no-prefix#2"}]
+
+
 class Harness:
     def __init__(self, tmp_path, fake_redis):
         self.warehouse = f"file://{tmp_path / 'warehouse'}"
@@ -66,8 +78,12 @@ class Harness:
         self.fail_raw_for: bytes | None = None
         self.fail_classify = False
         self.fetches: list[tuple] = []
+        self.fail_create_for: set[str] = set()
+        self.logs: list[str] = []
 
     def _create(self, data):
+        if data["externalId"] in self.fail_create_for:
+            raise RuntimeError("clear-api down")
         self.created.append(data)
         return {"id": f"sig-{len(self.created)}", **data, "generalLocation": {"id": "loc-1", "level": 2, "ancestorIds": []}}
 
@@ -82,7 +98,7 @@ class Harness:
         self.fetches.append((folder, uidvalidity, last_uid))
         return self.folder.fetch_after(folder, uidvalidity, last_uid)
 
-    def run(self, source: FakeMailboxGXSource) -> dg.ExecuteInProcessResult:
+    def run(self, source: FakeMailboxGXSource, replay: bool = False) -> dg.ExecuteInProcessResult:
         defs_list = build_gx_source_assets(source)
         assets = [d for d in defs_list if isinstance(d, dg.AssetsDefinition)]
         checks = [d for d in defs_list if isinstance(d, dg.AssetChecksDefinition)]
@@ -102,7 +118,11 @@ class Harness:
             classify.return_value.disaster_types = ["cv"]
             if self.fail_classify:
                 classify.side_effect = RuntimeError("classifier down")
-            return dg.materialize(assets + checks, raise_on_error=False)
+            run_config = {"ops": {f"{source.source}_bronze": {"config": {"replay": True}}}} if replay else None
+            instance = dg.DagsterInstance.ephemeral()
+            result = dg.materialize(assets + checks, run_config=run_config, instance=instance, raise_on_error=False)
+            self.logs = [entry.user_message for entry in instance.all_logs(result.run_id)]
+            return result
 
     def cursor(self, source: str = "fake_mailbox"):
         return self.redis.get(f"{source}:last_synced")
@@ -222,6 +242,89 @@ def test_a_cursor_staged_by_a_failed_run_is_not_committed_by_a_later_one(h):
     h.fail_raw_for = None
     assert h.run(source).success
     assert h.cursor() == "7:2"
+
+
+def test_a_replay_does_not_commit_a_cursor_staged_by_a_failed_run(h):
+    source = FakeMailboxGXSource()
+    h.folder.add("01_multi_incident", "02_single_incident")
+    h.fail_classify = True
+    assert not h.run(source).success
+
+    h.fail_classify = False
+    assert h.run(source, replay=True).success
+    assert h.cursor() is None
+
+    assert h.run(source).success
+    assert h.fetches[-1] == h.fetches[0]
+    assert h.created != []
+
+
+def test_a_replay_sends_a_quarantined_email_that_now_passes_once_and_leaves_the_cursor(h):
+    h.folder.add("02_single_incident")
+    h.run(FakeMailboxGXSource(senders=frozenset({"someone@elsewhere.example"})))
+    cursor = h.cursor()
+    h.folder.add("01_multi_incident")
+
+    assert h.run(FakeMailboxGXSource(), replay=True).success
+    assert h.run(FakeMailboxGXSource(), replay=True).success
+
+    assert [s["externalId"] for s in h.created] == [
+        "fake_mailbox:<synthetic-02_single_incident@security-reports.example>"
+    ]
+    assert [k for k in h.s3.objects if k.startswith("quarantine/")] == []
+    assert h.cursor() == cursor
+
+
+def test_a_quarantined_copy_without_its_sidecar_does_not_stop_the_replay_of_the_others(h):
+    h.folder.add("01_multi_incident", "02_single_incident")
+    h.run(FakeMailboxGXSource(senders=frozenset({"someone@elsewhere.example"})))
+    broken = hashlib.sha256(_eml("01_multi_incident")).hexdigest()
+    del h.s3.objects[next(k for k in h.s3.objects if k.startswith("quarantine/") and broken in k and k.endswith(".meta.json"))]
+
+    h.run(FakeMailboxGXSource(), replay=True)
+
+    assert [s["externalId"] for s in h.created] == [
+        "fake_mailbox:<synthetic-02_single_incident@security-reports.example>"
+    ]
+
+
+def test_a_replay_that_quarantines_an_email_again_logs_its_previous_reason(h):
+    h.folder.add("07_forged_sender")
+    h.run(FakeMailboxGXSource(senders=frozenset({"someone@elsewhere.example"})))
+
+    h.run(FakeMailboxGXSource(require_dkim=True), replay=True)
+
+    (sidecar,) = h.quarantine()
+    assert sidecar["reason"] == "no Authentication-Results header"
+    assert any("no Authentication-Results header" in line and "is not allowlisted" in line for line in h.logs)
+
+
+def test_a_replayed_email_stays_quarantined_until_every_signal_from_it_is_in_clear_api(h):
+    second = "fake_mailbox:<synthetic-02_single_incident@security-reports.example>#2"
+    h.folder.add("02_single_incident")
+    h.run(FanOutMailboxGXSource(senders=frozenset({"someone@elsewhere.example"})))
+
+    h.fail_create_for = {second}
+    h.run(FanOutMailboxGXSource(), replay=True)
+    assert len(h.created) == 1
+    assert len(h.quarantine()) == 1
+
+    h.fail_create_for = set()
+    assert h.run(FanOutMailboxGXSource()).success
+    assert len(h.created) == 2
+    assert [k for k in h.s3.objects if k.startswith("quarantine/")] == []
+
+
+def test_a_replayed_email_stays_quarantined_while_one_of_its_incidents_never_reaches_gold(h):
+    h.folder.add("02_single_incident")
+    h.run(OneBadIncidentMailboxGXSource(senders=frozenset({"someone@elsewhere.example"})))
+
+    h.run(OneBadIncidentMailboxGXSource(), replay=True)
+
+    assert [s["externalId"] for s in h.created] == [
+        "fake_mailbox:<synthetic-02_single_incident@security-reports.example>#1"
+    ]
+    assert len(h.quarantine()) == 1
 
 
 def test_a_source_without_silver_hooks_gets_no_extract_asset(h):

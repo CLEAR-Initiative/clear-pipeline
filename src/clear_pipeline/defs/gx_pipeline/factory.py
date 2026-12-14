@@ -1,9 +1,11 @@
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import dagster as dg
 import pandas as pd
+from pydantic import Field
 
 from clear_pipeline.defs.gx_pipeline import iceberg_events, iceberg_signals
 from clear_pipeline.defs.gx_pipeline.gx_utils import validate_dataframe
@@ -36,6 +38,16 @@ def gold_pool(source: str) -> str:
 GX_RETRY_POLICY = dg.RetryPolicy(max_retries=2, delay=30, backoff=dg.Backoff.EXPONENTIAL)
 
 _RETRACT = "retract"
+
+
+class BronzeConfig(dg.Config):
+    replay: bool = Field(
+        default=False,
+        description=(
+            "Read the records under quarantine/<source>/ instead of polling the source, "
+            "and leave the source's cursor where it is."
+        ),
+    )
 
 
 class _IdConflict(Exception):
@@ -89,23 +101,49 @@ def build_gx_source_assets(source: GXSource) -> list:
     raw_ext, raw_content_type = getattr(source, "raw_format", ("json", "application/json"))
     sidecar = getattr(source, "sidecar", None)
     quarantine_reason = getattr(source, "quarantine_reason", None)
+    replay_record = getattr(source, "replay_record", None)
     to_silver_inputs = getattr(source, "to_silver_inputs", None)
     extract = getattr(source, "extract", None)
     if extract is not None and to_silver_inputs is None:
         raise TypeError(f"{src}: `extract` needs `to_silver_inputs` to receive its answer")
 
-    def _quarantine(s3, bucket: str, key: str, body: bytes, meta: dict, reason: str, stage: str) -> str:
+    def _quarantine(s3, bucket: str, key: str, body: bytes, meta: dict, reason: str, stage: str) -> tuple[str, str | None]:
         q_key = key.replace("raw/", "quarantine/", 1)
+        previous = (lake.read_json(s3, bucket, lake.sidecar_key(q_key)) or {}).get("reason")
         lake.write_raw(s3, bucket, q_key, body, raw_content_type)
         lake.write_json(s3, bucket, lake.sidecar_key(q_key), {**meta, "reason": reason, "stage": stage})
-        return q_key
+        return q_key, previous
+
+    def _previously(reason: str | None) -> str:
+        return f" (previously: {reason})" if reason else ""
 
     def _quarantine_record(context, s3, bucket: str, bronze_row: dict, raw: bytes, e: Quarantined, stage: str) -> None:
         if quarantine_reason is None:
             raise e
         meta = lake.read_json(s3, bucket, lake.sidecar_key(bronze_row["s3Key"])) or {}
-        q_key = _quarantine(s3, bucket, bronze_row["s3Key"], raw, meta, str(e), stage)
-        context.log.warning("[%s %s] quarantined %s: %s", src, stage, q_key, e)
+        q_key, previous = _quarantine(s3, bucket, bronze_row["s3Key"], raw, meta, str(e), stage)
+        context.log.warning("[%s %s] quarantined %s: %s%s", src, stage, q_key, e, _previously(previous))
+
+    def _record_prefix(key: str) -> str:
+        return key.rsplit("/", 1)[0] + "/" if content_hash is not None else key.rsplit(".", 1)[0] + "."
+
+    def _replay(context, s3, bucket: str) -> list:
+        if replay_record is None:
+            raise TypeError(f"{src}: a replay needs a `replay_record` hook")
+        newest: dict[str, str] = {}
+        objects = lake.list_objects(s3, bucket, f"quarantine/{src}/")
+        for obj in sorted(objects, key=lambda o: (o["LastModified"], o["Key"])):
+            if not obj["Key"].endswith(".meta.json"):
+                newest[_record_prefix(obj["Key"])] = obj["Key"]
+        records = []
+        for key in newest.values():
+            try:
+                records.append(
+                    replay_record(lake.read_raw(s3, bucket, key), lake.read_json(s3, bucket, lake.sidecar_key(key)) or {})
+                )
+            except Exception:
+                context.log.exception("[%s bronze] cannot replay %s", src, key)
+        return records
 
     @dg.asset(
         name=f"{src}_bronze",
@@ -113,10 +151,12 @@ def build_gx_source_assets(source: GXSource) -> list:
         description=f"Poll {src}, write each raw record to S3 bronze (unchanged from production's raw_{src}).",
         retry_policy=GX_RETRY_POLICY,
     )
-    def _bronze(context: dg.AssetExecutionContext) -> pd.DataFrame:
+    def _bronze(context: dg.AssetExecutionContext, config: BronzeConfig) -> pd.DataFrame:
         poll_started = datetime.now(UTC)
-        since = source.last_synced()
-        records = source.poll(since)
+        if config.replay:
+            records = _replay(context, *_s3())
+        else:
+            records = source.poll(source.last_synced())
         context.log.info("[%s bronze] %d records fetched", src, len(records))
 
         if not records:
@@ -136,13 +176,14 @@ def build_gx_source_assets(source: GXSource) -> list:
                 meta = sidecar(record) if sidecar is not None else None
                 reason = quarantine_reason(record) if quarantine_reason is not None else None
                 if reason:
-                    q_key = _quarantine(s3, bucket, key, source.raw_bytes(record), meta or {}, reason, "bronze")
-                    context.log.warning("[%s bronze] quarantined %s: %s", src, q_key, reason)
+                    q_key, previous = _quarantine(s3, bucket, key, source.raw_bytes(record), meta or {}, reason, "bronze")
+                    context.log.warning("[%s bronze] quarantined %s: %s%s", src, q_key, reason, _previously(previous))
                     quarantined += 1
                     continue
-                lake.write_raw(s3, bucket, key, source.raw_bytes(record), raw_content_type)
-                if meta is not None:
-                    lake.write_json(s3, bucket, lake.sidecar_key(key), meta)
+                if not (config.replay and lake.exists(s3, bucket, key)):
+                    lake.write_raw(s3, bucket, key, source.raw_bytes(record), raw_content_type)
+                    if meta is not None:
+                        lake.write_json(s3, bucket, lake.sidecar_key(key), meta)
                 rows.append({"externalId": ext_id, "publishedAt": pub_at, "s3Key": key})
                 written += 1
             except Exception as exc:
@@ -170,10 +211,10 @@ def build_gx_source_assets(source: GXSource) -> list:
                     kept.append(row)
             rows = kept
 
-        if failed == 0:
-            source.set_watermark(poll_started)
-        else:
+        if failed:
             context.log.warning("[%s bronze] %d record(s) failed — watermark held for retry", src, failed)
+        elif not config.replay:
+            source.set_watermark(poll_started)
 
         context.add_output_metadata({
             "records_fetched": len(records), "written": written, "failed": failed,
@@ -236,6 +277,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         silver_inputs: list[tuple[dict, dict, str]] = []
         seen: set[str] = set()
         quarantined = 0
+        held = set(lake.list_keys(s3, bucket, f"quarantine/{src}/"))
         for bronze_row in bronze_df.to_dict("records"):
             raw = s3.get_object(Bucket=bucket, Key=bronze_row["s3Key"])["Body"].read()
             try:
@@ -253,6 +295,10 @@ def build_gx_source_assets(source: GXSource) -> list:
                 quarantined += 1
                 continue
             seen.update(ext_id for _, ext_id in batch)
+            q_sidecar = lake.sidecar_key(bronze_row["s3Key"].replace("raw/", "quarantine/", 1))
+            if q_sidecar in held:
+                q_meta = lake.read_json(s3, bucket, q_sidecar) or {}
+                lake.write_json(s3, bucket, q_sidecar, {**q_meta, "incidents": [ext_id for _, ext_id in batch]})
             silver_inputs.extend((bronze_row, signal_input, ext_id) for signal_input, ext_id in batch)
 
         rows: list[dict] = []
@@ -744,7 +790,10 @@ def build_gx_source_assets(source: GXSource) -> list:
             bundle["signalIds"] = list({*bundle["signalIds"], row.signalId})
             _sevs = [s for s in (bundle["severity"], row.severity) if s is not None]
             bundle["severity"] = max(_sevs) if _sevs else None
-            bundle["lastSignalCreatedAt"] = row.publishedAt
+            published = row.publishedAt
+            last = bundle.get("lastSignalCreatedAt")
+            if not last or pd.Timestamp(published) > pd.Timestamp(str(last)):
+                bundle["lastSignalCreatedAt"] = published
             bundle.setdefault("newSignalRows", []).append({
                 "externalId": row.externalId,
                 "signalId": row.signalId,
@@ -865,6 +914,41 @@ def build_gx_source_assets(source: GXSource) -> list:
             return None
         return {"signalId": row["signalId"], "externalId": row["signalInput"]["externalId"], "legacyId": postgres_id}
 
+    def _quarantine_prefixes(rows) -> set[str]:
+        return {
+            _record_prefix(key.replace("raw/", "quarantine/", 1))
+            for row in rows if (key := (row["signalInput"] or {}).get("rawS3Key"))
+        }
+
+    def _release_quarantine(context, signals_table, todo: dict[str, list[dict]], pushed: list[dict]) -> None:
+        if not pushed:
+            return
+        s3, bucket = _s3()
+        pushed_ids = {row["externalId"] for row in pushed}
+        waiting = [row for rows in todo.values() for row in rows if row["externalId"] not in pushed_ids]
+        waiting_ids = {row["externalId"] for row in waiting}
+        held = lake.list_keys(s3, bucket, f"quarantine/{src}/")
+        held_prefixes = {_record_prefix(key) for key in held if not key.endswith(".meta.json")}
+        landed = (_quarantine_prefixes(pushed) & held_prefixes) - _quarantine_prefixes(waiting)
+        copies = {
+            _record_prefix(q_key): q_key
+            for row in pushed if (key := (row["signalInput"] or {}).get("rawS3Key"))
+            for q_key in (key.replace("raw/", "quarantine/", 1),)
+        }
+        for prefix, q_key in copies.items():
+            if prefix not in landed:
+                continue
+            incidents = (lake.read_json(s3, bucket, lake.sidecar_key(q_key)) or {}).get("incidents") or []
+            in_gold = {row["externalId"] for row in iceberg_signals.signals_by_external_ids(signals_table, incidents)}
+            missing = [ext_id for ext_id in incidents if ext_id not in in_gold or ext_id in waiting_ids]
+            if missing:
+                landed.discard(prefix)
+                context.log.info("[%s push] keeps %s in quarantine: %s have no Signal yet", src, q_key, missing)
+        for key in held:
+            if key.startswith(tuple(landed)):
+                lake.delete(s3, bucket, key)
+                context.log.info("[%s push] released %s from quarantine", src, key)
+
     @dg.asset(
         name=f"{src}_push",
         pool=gold_pool(src),
@@ -877,7 +961,9 @@ def build_gx_source_assets(source: GXSource) -> list:
     )
     def _push(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
         signals_table = iceberg_signals.get_signals_table(src)
-        if commit_watermark is not None:
+        run_config: Mapping[str, Any] = context.run.run_config
+        bronze_config = BronzeConfig(**run_config.get("ops", {}).get(f"{src}_bronze", {}).get("config", {}))
+        if commit_watermark is not None and not bronze_config.replay:
             commit_watermark()
         todo = iceberg_signals.signals_to_sync(signals_table, can_update=content_update_input is not None)
 
@@ -961,6 +1047,7 @@ def build_gx_source_assets(source: GXSource) -> list:
 
         counts["aliased"] = iceberg_signals.upsert_aliases(aliases)
         iceberg_signals.upsert_signals(signals_table, to_upsert)
+        _release_quarantine(context, signals_table, todo, to_upsert)
 
         context.log.info("[%s push] %s", src, " ".join(f"{k}={v}" for k, v in counts.items()))
         return dg.MaterializeResult(metadata=counts)
