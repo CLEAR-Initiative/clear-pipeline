@@ -1,0 +1,3 @@
+interface:
+  display_name: "Setup Merge Hook"
+  short_description: "Scaffold the merge Action: promote Tickets and/or tick requirements"

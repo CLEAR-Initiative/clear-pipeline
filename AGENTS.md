@@ -40,23 +40,23 @@ Skills that belong to this repo live as real directories in `.claude/skills/`, n
 
 ### Installed skills
 
-Configured via `/setup-matt-pocock-skills` on 2026-07-15. All are symlinked into `~/.claude/skills`, so they're available in every repo on this machine — not just this one.
+Configured via `/setup-expo-skills` (originally set up 2026-07-15; re-pointed from `positonic/skills` to the official Exponential repo on 2026-12-14). All are symlinked into `~/.claude/skills`, so they're available in every repo on this machine — not just this one.
 
-Source of truth is [`positonic/skills`](https://github.com/positonic/skills) (MIT), installed into `.agents/skills/` via `skills.sh` and pinned in `skills-lock.json`:
+Source of truth is [`exponential-im/skills`](https://github.com/exponential-im/skills) (MIT), installed into `.agents/skills/` and pinned in `skills-lock.json`:
 
 | | |
 |---|---|
 | Ticket lifecycle | `setup-git-flow`, `start-ticket`, `ship-ticket`, `setup-merge-hook`, `to-expo`, `to-prd` |
-| Review | `review`, `pr-review`, `pr-fix-all` |
-| Process | `triage`, `grill-with-docs`, `setup-matt-pocock-skills` |
+| Review | `code-review` |
+| Process | `triage`, `grill-with-docs`, `setup-expo-skills` |
 
-Add more with `npx skills@latest add positonic/skills@<name> -y -p` — this keeps `skills-lock.json` correct. Don't copy skill directories by hand; the lock file is how vintages stay consistent.
+Add more with `npx skills@latest add exponential-im/skills --skill <name> -y` (project scope is the default; drop `--skill` for an interactive pick). This keeps `skills-lock.json` correct. Don't copy skill directories by hand; the lock file is how vintages stay consistent.
 
-Two skills come from **upstream [`mattpocock/skills`](https://github.com/mattpocock/skills)** instead, vendored as real directories in `~/.claude/skills` with `PROVENANCE.md`: `domain-modeling` (byte-identical to positonic's) and `grilling` (positonic's is an older, thinner variant). Prefer positonic for anything new.
+`exponential-im/skills` is the Exponential org's fork of [`mattpocock/skills`](https://github.com/mattpocock/skills) with the Exponential CLI workflow added; it supersedes `positonic/skills`, the earlier personal fork this repo used until 2026-12-14. In the move: `code-review` replaces the old `review` + `pr-review` + `pr-fix-all` trio, and `setup-matt-pocock-skills` is renamed `setup-expo-skills`.
 
-**Not installed**, though available from `positonic/skills` if wanted: `improve-codebase-architecture` (needs `codebase-design`), `diagnosing-bugs`, `tdd`, `implement`, `to-tickets`, `to-issues`, and ~28 others.
+`domain-modeling` and `grilling` are also vendored as real directories in `~/.claude/skills` with `PROVENANCE.md` (from upstream `mattpocock/skills`); they live outside this repo's `.agents/skills/` and are unchanged by the re-point.
 
-`positonic/skills` is a fork of Matt Pocock's set with Exponential support added — upstream has none, and has since renamed `to-prd` to `to-spec`. Expect drift if you mix the two.
+**Not installed**, though available from `exponential-im/skills` if wanted: `implement`, `tdd`, `diagnosing-bugs`, `to-tickets`, `to-robo-prd`, `blast-radius`, `interrogate`, `correct`, `reflect`, and ~25 others.
 
 ### Tool skills (third-party)
 

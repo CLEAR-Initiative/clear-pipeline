@@ -61,6 +61,36 @@ For each slice also decide:
 
 - **Ticket type**: `FEATURE` (default for new behaviour), `BUG`, `CHORE`, `IMPROVEMENT`, `SPIKE` (timeboxed investigation), `RESEARCH` (open-ended exploration).
 - **Initial status**: `READY_TO_PLAN` for AFK slices that are ready for an agent to grab, `NEEDS_REFINEMENT` for HITL slices that still need a human conversation.
+- **Labels**: the Pillar, repo and topic labels the slice gets (see below).
+
+#### Labels
+
+A ticket carries labels from the workspace's **label rubric**: one repo label for each repo it touches, the topic labels that fit, and a Pillar when one fits (or `Process`, if the rubric says so). A **Pillar** is a workspace tag with category `pillar`. The Pillar page lists every ticket that carries its tag, so a ticket without the tag is invisible there.
+
+Find the rubric. In `<root>/docs/agents/issue-tracker.md`, find the line that contains `Label rubric`. Its first backticked token is an Exponential page id or a path to a Markdown file:
+
+```
+- **Label rubric**: Exponential page `cmx1xdbcr000wl208qi4ft6ou` (https://…)
+```
+
+Read a page with `exponential pages get <id> --json` (the `body` field). Read it once per run. Each label table has the label first and its id in backticks in the last column.
+
+**With a rubric**, choose for each slice:
+
+- **Pillar**: each Pillar whose "Use when" area the work is in. Add more than one only if the work moves both areas. If no Pillar fits and the rubric says so, add `Process` for process or meta work. Do not stretch a Pillar to cover the work.
+- **Repo**: one repo label for each repo the change touches. None for research, design or process work.
+- **Type**: the type labels the rubric asks for (for example `bug` on a `BUG`).
+- **Topic**: each topic label that fits. Add the Pillar its "Implies" column names too.
+- Use the grouping as evidence: if the feature or epic belongs to a Pillar, its tickets usually do too.
+- Use the **ids** from the rubric. A slug can fail with "One or more tags are not available in this workspace".
+
+**Without a rubric**, choose Pillars only, and say "No label rubric in `docs/agents/issue-tracker.md`, so I set Pillars only" in the report:
+
+```bash
+exponential labels list --workspace <slug-or-cuid> --category pillar --json
+```
+
+Read each Pillar's description ("What it covers") and attach every Pillar whose area the work is in. Attach none if none fits. If the workspace has no Pillars, skip this step.
 
 ### 5. Quiz the user
 
@@ -70,6 +100,7 @@ Present the proposed breakdown as a numbered list. For each slice, show:
 - **Type**: HITL / AFK
 - **Ticket type**: FEATURE / BUG / CHORE / IMPROVEMENT / SPIKE / RESEARCH
 - **Blocked by**: which other slices (if any) must complete first
+- **Labels**: the label names you will attach, or "none"
 - **User stories covered**: which user stories this addresses (if the source material has them)
 
 Ask the user:
@@ -84,6 +115,8 @@ Iterate until the user approves the breakdown.
 
 ### 6. Publish the tickets
 
+Write each title and body with `/ste` before you create the ticket.
+
 Publish in **dependency order** (blockers first) so you can wire `--by <blocker-id>` to real CUIDs. Use `--json` on every `create` and capture `.id` from the response — that is the CUID you'll reference for dependencies and links.
 
 For each approved slice:
@@ -95,6 +128,7 @@ exponential tickets create \
   --status <READY_TO_PLAN|NEEDS_REFINEMENT> \
   --feature <feature-cuid>      # if grouping under a feature
   --epic <epic-cuid>            # if grouping under an epic
+  --label <label-id>            # only without the MCP, or Pillars without a rubric (repeatable)
   -t "<title>" \
   -b "$(cat <<'EOF'
 <body, per template below>
@@ -116,6 +150,18 @@ exponential tickets update --id <cuid> --branch "<shortId-lowercased>-<slug(titl
 ```
 
 The slug rules: lowercase, replace non-alphanumeric runs with `-`, trim leading/trailing `-`, cap at 50 chars. Example: shortId `EXPO-42`, title "Wire PR-URL filter into list endpoint" → `expo-42-wire-pr-url-filter-into-list-endpoint`.
+
+#### Set and check the labels
+
+Set the labels with one write, then read them back. Label rules in Exponential can add labels when the ticket is created, so start from what is already there:
+
+1. Read the ticket's tags: MCP `labels` `list_for_entity` with `{"entityType": "ticket", "entityId": "<cuid>"}`.
+2. Send **one** `labels` `set_for_entity` call with the tags already there plus every label you chose. It **replaces** the whole set, so a tag you leave out is removed.
+3. Read the tags back with `list_for_entity`. Every label you chose must be there. Report any that is missing.
+
+Without the Exponential MCP, pass every chosen id as `--label <id>` on `tickets create` instead (one call). Read the tags back with a GET to `<apiUrl>/api/trpc/tag.listForEntity?input=<URL-encoded {"json":{"entityType":"ticket","entityId":"<cuid>"}}>`, with the exponential's token as the Bearer token (`exponential-cli-nodejs/config.json` under `$HOME`).
+
+A body-only `tickets update` can reset the ticket type. If you update a body after create, read the type back with `tickets get` and fix it.
 
 If a slice already has implementation actions queued, link them with `exponential tickets link-action --id <ticket-id> --action <action-id>` — but only if those actions already exist.
 
@@ -143,7 +189,7 @@ Keep comments short and decision-focused. One comment per distinct point, not a 
 
 ### 7. Report back
 
-Print a summary to the user listing each created ticket with its CUID, shortId (if present), and any dependency edges added. If you created a feature or epic in step 3, include its CUID too. Future commands (`exponential tickets show <id>`, `exponential tickets update --id <id> ...`) operate on CUIDs.
+Print a summary to the user listing each created ticket with its CUID, shortId (if present), the labels read back, and any dependency edges added. Say so if there was no label rubric. If you created a feature or epic in step 3, include its CUID too. Future commands (`exponential tickets show <id>`, `exponential tickets update --id <id> ...`) operate on CUIDs.
 
 ### 8. Emit a clean-context execution prompt
 

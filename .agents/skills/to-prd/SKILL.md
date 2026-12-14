@@ -8,7 +8,7 @@ This skill takes the current conversation context and codebase understanding and
 
 A PRD page has two zones for two readers. This skill writes the top (human) zone. `/to-robo-prd` appends the bottom `## Agent PRD` zone with full implementation detail, and `/to-tickets` turns that into backlog work. A PRD is an optional origin - a feature may also carry only direct requirement rows - so run this skill when the feature needs an argued case, not for every change.
 
-The issue tracker configuration should have been provided to you - run `/setup-matt-pocock-skills` if not. You need a target **product** (slug or CUID); ask if the user hasn't said which.
+The issue tracker configuration should have been provided to you - run `/setup-expo-skills` if not. You need a target **product** (slug or CUID); ask if the user hasn't said which.
 
 ## Process
 
@@ -28,7 +28,7 @@ The issue tracker configuration should have been provided to you - run `/setup-m
 
 4. **Author the requirements as EARS statements** - one testable "shall" sentence each (ubiquitous / When / While / If-then patterns), e.g. "When a form is submitted, the system shall create exactly one Insight." Optionally tag each with a kind: `FUNCTIONAL`, `NON_FUNCTIONAL`, or `CONSTRAINT` (a constraint restricts allowed solutions, not behavior). These are published as **native, checkable rows** on the feature in step 6 - the rows are canonical; the page copy is the draft that ages into history. Do NOT write user stories - they are retired as a write path.
 
-5. **Write the human PRD** using the template below. Concise, present-tense, for a human deciding whether and what to build - implementation detail belongs in the Agent PRD (`/to-robo-prd`), not here.
+5. **Write the human PRD** using the template below. Concise, present-tense, for a human deciding whether and what to build - implementation detail belongs in the Agent PRD (`/to-robo-prd`), not here. Write it with `/ste`.
 
 6. **Publish to Exponential:**
 
