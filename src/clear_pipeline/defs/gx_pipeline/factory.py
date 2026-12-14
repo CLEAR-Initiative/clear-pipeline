@@ -927,7 +927,9 @@ def build_gx_source_assets(source: GXSource) -> list:
         pushed_ids = {row["externalId"] for row in pushed}
         waiting = [row for rows in todo.values() for row in rows if row["externalId"] not in pushed_ids]
         waiting_ids = {row["externalId"] for row in waiting}
-        landed = _quarantine_prefixes(pushed) - _quarantine_prefixes(waiting)
+        held = lake.list_keys(s3, bucket, f"quarantine/{src}/")
+        held_prefixes = {_record_prefix(key) for key in held if not key.endswith(".meta.json")}
+        landed = (_quarantine_prefixes(pushed) & held_prefixes) - _quarantine_prefixes(waiting)
         copies = {
             _record_prefix(q_key): q_key
             for row in pushed if (key := (row["signalInput"] or {}).get("rawS3Key"))
@@ -942,7 +944,7 @@ def build_gx_source_assets(source: GXSource) -> list:
             if missing:
                 landed.discard(prefix)
                 context.log.info("[%s push] keeps %s in quarantine: %s have no Signal yet", src, q_key, missing)
-        for key in lake.list_keys(s3, bucket, f"quarantine/{src}/"):
+        for key in held:
             if key.startswith(tuple(landed)):
                 lake.delete(s3, bucket, key)
                 context.log.info("[%s push] released %s from quarantine", src, key)
