@@ -283,7 +283,7 @@ query SourceScorecard($relevanceThreshold: Float) {
     measuredAt
     sources {
       source registered status cadenceDays signals daysMeasured daysWithoutSignal
-      onScheduleDays freshnessSeconds ingestLagMedianSeconds ingestLagP90Seconds negativeLagSignals
+      onScheduleDays freshnessSeconds silenceSeconds ingestLagMedianSeconds ingestLagP90Seconds negativeLagSignals
       scoredSignals relevantSignals
     }
     series { source day signals onSchedule }
