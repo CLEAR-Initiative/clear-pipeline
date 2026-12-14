@@ -245,7 +245,7 @@ def test_a_replay_does_not_commit_a_cursor_staged_by_a_failed_run(h):
     assert not h.run(source).success
 
     h.fail_classify = False
-    h.run(source, replay=True)
+    assert h.run(source, replay=True).success
     assert h.cursor() is None
 
     assert h.run(source).success
@@ -267,6 +267,19 @@ def test_a_replay_sends_a_quarantined_email_that_now_passes_once_and_leaves_the_
     ]
     assert [k for k in h.s3.objects if k.startswith("quarantine/")] == []
     assert h.cursor() == cursor
+
+
+def test_a_quarantined_copy_without_its_sidecar_does_not_stop_the_replay_of_the_others(h):
+    h.folder.add("01_multi_incident", "02_single_incident")
+    h.run(FakeMailboxGXSource(senders=frozenset({"someone@elsewhere.example"})))
+    broken = hashlib.sha256(_eml("01_multi_incident")).hexdigest()
+    del h.s3.objects[next(k for k in h.s3.objects if k.startswith("quarantine/") and broken in k and k.endswith(".meta.json"))]
+
+    h.run(FakeMailboxGXSource(), replay=True)
+
+    assert [s["externalId"] for s in h.created] == [
+        "fake_mailbox:<synthetic-02_single_incident@security-reports.example>"
+    ]
 
 
 def test_a_replay_that_quarantines_an_email_again_logs_its_previous_reason(h):

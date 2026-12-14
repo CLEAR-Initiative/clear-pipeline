@@ -114,17 +114,20 @@ def build_gx_source_assets(source: GXSource) -> list:
         lake.write_json(s3, bucket, lake.sidecar_key(q_key), {**meta, "reason": reason, "stage": stage})
         return q_key, previous
 
+    def _previously(reason: str | None) -> str:
+        return f" (previously: {reason})" if reason else ""
+
     def _quarantine_record(context, s3, bucket: str, bronze_row: dict, raw: bytes, e: Quarantined, stage: str) -> None:
         if quarantine_reason is None:
             raise e
         meta = lake.read_json(s3, bucket, lake.sidecar_key(bronze_row["s3Key"])) or {}
         q_key, previous = _quarantine(s3, bucket, bronze_row["s3Key"], raw, meta, str(e), stage)
-        context.log.warning("[%s %s] quarantined %s: %s (previously: %s)", src, stage, q_key, e, previous)
+        context.log.warning("[%s %s] quarantined %s: %s%s", src, stage, q_key, e, _previously(previous))
 
     def _record_prefix(key: str) -> str:
         return key.rsplit("/", 1)[0] + "/" if content_hash is not None else key.rsplit(".", 1)[0] + "."
 
-    def _replay(s3, bucket: str) -> list:
+    def _replay(context, s3, bucket: str) -> list:
         if replay_record is None:
             raise TypeError(f"{src}: a replay needs a `replay_record` hook")
         newest: dict[str, str] = {}
@@ -132,10 +135,15 @@ def build_gx_source_assets(source: GXSource) -> list:
         for obj in sorted(objects, key=lambda o: (o["LastModified"], o["Key"])):
             if not obj["Key"].endswith(".meta.json"):
                 newest[_record_prefix(obj["Key"])] = obj["Key"]
-        return [
-            replay_record(lake.read_raw(s3, bucket, key), lake.read_json(s3, bucket, lake.sidecar_key(key)) or {})
-            for key in newest.values()
-        ]
+        records = []
+        for key in newest.values():
+            try:
+                records.append(
+                    replay_record(lake.read_raw(s3, bucket, key), lake.read_json(s3, bucket, lake.sidecar_key(key)) or {})
+                )
+            except Exception:
+                context.log.exception("[%s bronze] cannot replay %s", src, key)
+        return records
 
     @dg.asset(
         name=f"{src}_bronze",
@@ -146,7 +154,7 @@ def build_gx_source_assets(source: GXSource) -> list:
     def _bronze(context: dg.AssetExecutionContext, config: BronzeConfig) -> pd.DataFrame:
         poll_started = datetime.now(UTC)
         if config.replay:
-            records = _replay(*_s3())
+            records = _replay(context, *_s3())
         else:
             records = source.poll(source.last_synced())
         context.log.info("[%s bronze] %d records fetched", src, len(records))
@@ -169,7 +177,7 @@ def build_gx_source_assets(source: GXSource) -> list:
                 reason = quarantine_reason(record) if quarantine_reason is not None else None
                 if reason:
                     q_key, previous = _quarantine(s3, bucket, key, source.raw_bytes(record), meta or {}, reason, "bronze")
-                    context.log.warning("[%s bronze] quarantined %s: %s (previously: %s)", src, q_key, reason, previous)
+                    context.log.warning("[%s bronze] quarantined %s: %s%s", src, q_key, reason, _previously(previous))
                     quarantined += 1
                     continue
                 if not (config.replay and lake.exists(s3, bucket, key)):
@@ -932,8 +940,8 @@ def build_gx_source_assets(source: GXSource) -> list:
     def _push(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
         signals_table = iceberg_signals.get_signals_table(src)
         run_config: Mapping[str, Any] = context.run.run_config
-        bronze_config = run_config.get("ops", {}).get(f"{src}_bronze", {}).get("config", {})
-        if commit_watermark is not None and not bronze_config.get("replay", False):
+        bronze_config = BronzeConfig(**run_config.get("ops", {}).get(f"{src}_bronze", {}).get("config", {}))
+        if commit_watermark is not None and not bronze_config.replay:
             commit_watermark()
         todo = iceberg_signals.signals_to_sync(signals_table, can_update=content_update_input is not None)
 

@@ -29,6 +29,6 @@ drops it. A replay therefore never moves the cursor. `_push` deletes a
 record's quarantine copies, older revisions included, only when every Signal
 from that record is in clear-api.
 
-Source: `src/clear_pipeline/defs/gx_pipeline/sources.py:407` (and `:409`,
-`:440`, `:455`, `:458`); `src/clear_pipeline/defs/gx_pipeline/factory.py:138`
-(and `:898`, `:922-924`)
+Source: `src/clear_pipeline/defs/gx_pipeline/sources.py:412` (and `:414`,
+`:445`, `:460`, `:463`); `src/clear_pipeline/defs/gx_pipeline/factory.py:156`
+(and `:130`, `:918`, `:942-945`, `:1028`)
