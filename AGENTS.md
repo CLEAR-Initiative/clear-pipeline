@@ -46,17 +46,22 @@ Source of truth is [`exponential-im/skills`](https://github.com/exponential-im/s
 
 | | |
 |---|---|
-| Ticket lifecycle | `setup-git-flow`, `start-ticket`, `ship-ticket`, `setup-merge-hook`, `to-expo`, `to-prd` |
+| Ticket lifecycle | `setup-git-flow`, `start-ticket`, `ship-ticket`, `ship-this`, `cleanup`, `setup-merge-hook`, `to-expo`, `to-prd`, `to-robo-prd`, `to-tickets` |
 | Review | `code-review` |
-| Process | `triage`, `grill-with-docs`, `setup-expo-skills` |
+| Build | `implement` |
+| Process | `triage`, `grill-with-docs`, `ste`, `setup-expo-skills` |
 
 Add more with `npx skills@latest add exponential-im/skills --skill <name> -y` (project scope is the default; drop `--skill` for an interactive pick). This keeps `skills-lock.json` correct. Don't copy skill directories by hand; the lock file is how vintages stay consistent.
 
 `exponential-im/skills` is the Exponential org's fork of [`mattpocock/skills`](https://github.com/mattpocock/skills) with the Exponential CLI workflow added; it supersedes `positonic/skills`, the earlier personal fork this repo used until 2026-12-14. In the move: `code-review` replaces the old `review` + `pr-review` + `pr-fix-all` trio, and `setup-matt-pocock-skills` is renamed `setup-expo-skills`.
 
-`domain-modeling` and `grilling` are also vendored as real directories in `~/.claude/skills` with `PROVENANCE.md` (from upstream `mattpocock/skills`); they live outside this repo's `.agents/skills/` and are unchanged by the re-point.
+**Dependency closure.** The new `ship-ticket` is more decomposed than positonic's: it delegates its review/autofix loop to `ship-this`, writes bodies with `ste`, and hands off teardown to `cleanup`; `to-prd`/`grill-with-docs` route into `to-robo-prd`/`to-tickets`/`implement`. Those sibling skills are installed too, so every reference inside an installed skill resolves. Two soft references are left dangling **on purpose**: `/pr-review` and `/pr-fix-all` (the bot-fallback reviewers `ship-this` names for repos with *no* PR bot — this repo has Greptile + CodeRabbit, so that path never runs, and `exponential-im` ships no such skills), and `/tdd` (a "where possible" suggestion inside `implement`). Install `tdd` if you want that path live.
 
-**Not installed**, though available from `exponential-im/skills` if wanted: `implement`, `tdd`, `diagnosing-bugs`, `to-tickets`, `to-robo-prd`, `blast-radius`, `interrogate`, `correct`, `reflect`, and ~25 others.
+`domain-modeling` and `grilling` are also vendored as real directories in `~/.claude/skills` with `PROVENANCE.md` (from upstream `mattpocock/skills`); they live outside this repo's `.agents/skills/` and satisfy the `/domain-modeling` and `/grilling` references via the global dir.
+
+**Not installed**, though available from `exponential-im/skills` if wanted: `tdd`, `diagnosing-bugs`, `blast-radius`, `interrogate`, `correct`, `reflect`, `prototype`, `research`, `codebase-design`, and ~20 others.
+
+**Upgrading on a machine that had the old global links.** The removed skills (`review`, `pr-review`, `pr-fix-all`, `setup-matt-pocock-skills`) leave dangling symlinks in `~/.claude/skills` from the 2026-07-15 setup. After pulling this change into your main checkout, clear them and refresh: `npx skills@latest update -g` (or remove the stale links by hand — `skills rm -g <name>`), then confirm with `skills ls -g`. The project-local `.claude/skills/` links are updated by this commit.
 
 ### Tool skills (third-party)
 

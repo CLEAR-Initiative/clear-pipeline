@@ -1,5 +1,12 @@
 {
   "skills": {
+    "cleanup": {
+      "commit": "ff0bddb1b278a2810490ebd11c0e964f42fb5792",
+      "computedHash": "1d6ba384cec64b4dd1835b945e8459b6fb4afdc4a45dbb559709209b4cdb37f4",
+      "skillPath": "skills/engineering/cleanup/SKILL.md",
+      "source": "exponential-im/skills",
+      "sourceType": "github"
+    },
     "code-review": {
       "commit": "ff0bddb1b278a2810490ebd11c0e964f42fb5792",
       "computedHash": "cf3f6207d01a252065d9be1771c776076cc41d884a6453f507654ba475b38ecc",
@@ -19,6 +26,13 @@
       "commit": "ff0bddb1b278a2810490ebd11c0e964f42fb5792",
       "computedHash": "783a6366e43e93455340e85439683b683869fd0dcfea5657c180f158bbb454c0",
       "skillPath": "skills/engineering/grill-with-docs/SKILL.md",
+      "source": "exponential-im/skills",
+      "sourceType": "github"
+    },
+    "implement": {
+      "commit": "ff0bddb1b278a2810490ebd11c0e964f42fb5792",
+      "computedHash": "125de9503b6d2aec4eb4b5bbcdeadf7b68edd305a367dc5a14e08c543babd2ab",
+      "skillPath": "skills/engineering/implement/SKILL.md",
       "source": "exponential-im/skills",
       "sourceType": "github"
     },
@@ -43,6 +57,13 @@
       "source": "exponential-im/skills",
       "sourceType": "github"
     },
+    "ship-this": {
+      "commit": "ff0bddb1b278a2810490ebd11c0e964f42fb5792",
+      "computedHash": "d0092603e11ca38c74e124452171892b485424b57aeb587a528e384e7812dd4a",
+      "skillPath": "skills/engineering/ship-this/SKILL.md",
+      "source": "exponential-im/skills",
+      "sourceType": "github"
+    },
     "ship-ticket": {
       "commit": "ff0bddb1b278a2810490ebd11c0e964f42fb5792",
       "computedHash": "963a6873b8da9291b65d15aa902d3f9c722b8016f746fae16d674466ca09efe4",
@@ -57,6 +78,13 @@
       "source": "exponential-im/skills",
       "sourceType": "github"
     },
+    "ste": {
+      "commit": "ff0bddb1b278a2810490ebd11c0e964f42fb5792",
+      "computedHash": "901043e077ff7e3176e820cb1e14540894114bc5540975d6c05fc2cfd32a16d3",
+      "skillPath": "skills/productivity/ste/SKILL.md",
+      "source": "exponential-im/skills",
+      "sourceType": "github"
+    },
     "to-expo": {
       "commit": "ff0bddb1b278a2810490ebd11c0e964f42fb5792",
       "computedHash": "48101efa67b22d3824b13727bc2315405299a0e1b512b4c1085b45a06b1cc1fa",
@@ -68,6 +96,20 @@
       "commit": "ff0bddb1b278a2810490ebd11c0e964f42fb5792",
       "computedHash": "6dd57681b786cbbefd72cba3b7c9cad10ccfc545843fc1aa1acefabdc55d4611",
       "skillPath": "skills/engineering/to-prd/SKILL.md",
+      "source": "exponential-im/skills",
+      "sourceType": "github"
+    },
+    "to-robo-prd": {
+      "commit": "ff0bddb1b278a2810490ebd11c0e964f42fb5792",
+      "computedHash": "2ace9a58e8423d65f60d00598f616d359ce103df7b4de42d99b9016945f73743",
+      "skillPath": "skills/engineering/to-robo-prd/SKILL.md",
+      "source": "exponential-im/skills",
+      "sourceType": "github"
+    },
+    "to-tickets": {
+      "commit": "ff0bddb1b278a2810490ebd11c0e964f42fb5792",
+      "computedHash": "cf0f7d4b7b33945189797d41d83409aa0c8c55b1420ee982346a84960d85ca79",
+      "skillPath": "skills/engineering/to-tickets/SKILL.md",
       "source": "exponential-im/skills",
       "sourceType": "github"
     },
