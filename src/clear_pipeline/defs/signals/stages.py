@@ -786,7 +786,7 @@ def _clear_translation_rows(entity_type: str, entity_id: str, locales: set[str])
 
 
 translate_job = dg.define_asset_job(
-    name="translate_job", selection=[translate], tags=max_runtime_tags(1800)
+    name="translate_job", selection=[translate], tags=max_runtime_tags(7200)
 )
 translate_drain_sensor = build_poll_sensor(
     name="translate_drain_sensor",
