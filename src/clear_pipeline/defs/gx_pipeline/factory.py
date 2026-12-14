@@ -277,6 +277,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         silver_inputs: list[tuple[dict, dict, str]] = []
         seen: set[str] = set()
         quarantined = 0
+        held = set(lake.list_keys(s3, bucket, f"quarantine/{src}/"))
         for bronze_row in bronze_df.to_dict("records"):
             raw = s3.get_object(Bucket=bucket, Key=bronze_row["s3Key"])["Body"].read()
             try:
@@ -294,6 +295,10 @@ def build_gx_source_assets(source: GXSource) -> list:
                 quarantined += 1
                 continue
             seen.update(ext_id for _, ext_id in batch)
+            q_sidecar = lake.sidecar_key(bronze_row["s3Key"].replace("raw/", "quarantine/", 1))
+            if q_sidecar in held:
+                q_meta = lake.read_json(s3, bucket, q_sidecar) or {}
+                lake.write_json(s3, bucket, q_sidecar, {**q_meta, "incidents": [ext_id for _, ext_id in batch]})
             silver_inputs.extend((bronze_row, signal_input, ext_id) for signal_input, ext_id in batch)
 
         rows: list[dict] = []
@@ -915,13 +920,28 @@ def build_gx_source_assets(source: GXSource) -> list:
             for row in rows if (key := (row["signalInput"] or {}).get("rawS3Key"))
         }
 
-    def _release_quarantine(context, todo: dict[str, list[dict]], pushed: list[dict]) -> None:
+    def _release_quarantine(context, signals_table, todo: dict[str, list[dict]], pushed: list[dict]) -> None:
         if not pushed:
             return
         s3, bucket = _s3()
         pushed_ids = {row["externalId"] for row in pushed}
         waiting = [row for rows in todo.values() for row in rows if row["externalId"] not in pushed_ids]
+        waiting_ids = {row["externalId"] for row in waiting}
         landed = _quarantine_prefixes(pushed) - _quarantine_prefixes(waiting)
+        copies = {
+            _record_prefix(q_key): q_key
+            for row in pushed if (key := (row["signalInput"] or {}).get("rawS3Key"))
+            for q_key in (key.replace("raw/", "quarantine/", 1),)
+        }
+        for prefix, q_key in copies.items():
+            if prefix not in landed:
+                continue
+            incidents = (lake.read_json(s3, bucket, lake.sidecar_key(q_key)) or {}).get("incidents") or []
+            in_gold = {row["externalId"] for row in iceberg_signals.signals_by_external_ids(signals_table, incidents)}
+            missing = [ext_id for ext_id in incidents if ext_id not in in_gold or ext_id in waiting_ids]
+            if missing:
+                landed.discard(prefix)
+                context.log.info("[%s push] keeps %s in quarantine: %s have no Signal yet", src, q_key, missing)
         for key in lake.list_keys(s3, bucket, f"quarantine/{src}/"):
             if key.startswith(tuple(landed)):
                 lake.delete(s3, bucket, key)
@@ -1025,7 +1045,7 @@ def build_gx_source_assets(source: GXSource) -> list:
 
         counts["aliased"] = iceberg_signals.upsert_aliases(aliases)
         iceberg_signals.upsert_signals(signals_table, to_upsert)
-        _release_quarantine(context, todo, to_upsert)
+        _release_quarantine(context, signals_table, todo, to_upsert)
 
         context.log.info("[%s push] %s", src, " ".join(f"{k}={v}" for k, v in counts.items()))
         return dg.MaterializeResult(metadata=counts)

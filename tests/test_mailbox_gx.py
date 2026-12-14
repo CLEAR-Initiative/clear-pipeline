@@ -60,6 +60,12 @@ class FanOutMailboxGXSource(FakeMailboxGXSource):
         return [{**one, "externalId": f"{one['externalId']}#{n}"} for n in (1, 2)]
 
 
+class OneBadIncidentMailboxGXSource(FakeMailboxGXSource):
+    def to_silver_inputs(self, record, source_id: str) -> list[dict]:
+        one = self.to_silver_input(record, source_id)
+        return [{**one, "externalId": f"{one['externalId']}#1"}, {**one, "externalId": "no-prefix#2"}]
+
+
 class Harness:
     def __init__(self, tmp_path, fake_redis):
         self.warehouse = f"file://{tmp_path / 'warehouse'}"
@@ -307,6 +313,18 @@ def test_a_replayed_email_stays_quarantined_until_every_signal_from_it_is_in_cle
     assert h.run(FanOutMailboxGXSource()).success
     assert len(h.created) == 2
     assert [k for k in h.s3.objects if k.startswith("quarantine/")] == []
+
+
+def test_a_replayed_email_stays_quarantined_while_one_of_its_incidents_never_reaches_gold(h):
+    h.folder.add("02_single_incident")
+    h.run(OneBadIncidentMailboxGXSource(senders=frozenset({"someone@elsewhere.example"})))
+
+    h.run(OneBadIncidentMailboxGXSource(), replay=True)
+
+    assert [s["externalId"] for s in h.created] == [
+        "fake_mailbox:<synthetic-02_single_incident@security-reports.example>#1"
+    ]
+    assert len(h.quarantine()) == 1
 
 
 def test_a_source_without_silver_hooks_gets_no_extract_asset(h):
