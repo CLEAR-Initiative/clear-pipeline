@@ -219,6 +219,9 @@ class IDMCGXSource:
     def raw_bytes(self, record: Any) -> bytes:
         return json.dumps(record).encode("utf-8")
 
+    def replay_record(self, raw: bytes, meta: dict) -> Any:
+        return json.loads(raw)
+
     def parse(self, raw: bytes) -> Any:
         record = json.loads(raw)
         if record.get("event_id") is None:
@@ -432,6 +435,15 @@ class MailboxGXSource(ABC):
             "sha256": self.external_id(record),
             "authenticationResults": newsletter_mailbox.authentication_results(record["raw"]),
             "requireDkim": self.require_dkim,
+        }
+
+    def replay_record(self, raw: bytes, meta: dict) -> dict:
+        return {
+            "uid": meta["imapUid"],
+            "uidvalidity": meta["uidValidity"],
+            "folder": meta["folder"],
+            "fetched_at": meta["fetchedAt"],
+            "raw": raw,
         }
 
     def quarantine_reason(self, record: Any) -> str | None:

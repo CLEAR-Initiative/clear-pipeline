@@ -43,6 +43,29 @@ def read_json(s3, bucket: str, key: str) -> dict | None:
     return json.loads(body)
 
 
+def read_raw(s3, bucket: str, key: str) -> bytes:
+    return s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+
+
+def exists(s3, bucket: str, key: str) -> bool:
+    try:
+        s3.head_object(Bucket=bucket, Key=key)
+    except ClientError as e:
+        if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404"):
+            return False
+        raise
+    return True
+
+
+def delete(s3, bucket: str, key: str) -> None:
+    s3.delete_object(Bucket=bucket, Key=key)
+
+
+def list_objects(s3, bucket: str, prefix: str) -> list[dict]:
+    paginator = s3.get_paginator("list_objects_v2")
+    return [obj for page in paginator.paginate(Bucket=bucket, Prefix=prefix) for obj in page.get("Contents", [])]
+
+
 def list_keys(s3, bucket: str, prefix: str) -> list[str]:
     keys: list[str] = []
     paginator = s3.get_paginator("list_objects_v2")

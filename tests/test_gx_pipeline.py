@@ -7,7 +7,7 @@ guards against) that a pure-function unit test would miss.
 """
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -146,9 +146,11 @@ class FakeS3:
 
     def __init__(self):
         self.objects: dict[str, bytes] = {}
+        self.modified: dict[str, datetime] = {}
 
     def put_object(self, Bucket, Key, Body, **_):
         self.objects[Key] = Body if isinstance(Body, bytes) else Body.encode("utf-8")
+        self.modified[Key] = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=len(self.modified) + 1)
 
     def get_object(self, Bucket, Key):
         import io
@@ -158,13 +160,23 @@ class FakeS3:
             raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "Not Found"}}, "GetObject")
         return {"Body": io.BytesIO(self.objects[Key])}
 
+    def head_object(self, Bucket, Key):
+        from botocore.exceptions import ClientError
+        if Key not in self.objects:
+            raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
+        return {"LastModified": self.modified[Key]}
+
+    def delete_object(self, Bucket, Key):
+        self.objects.pop(Key, None)
+
     def get_paginator(self, _op_name):
         objects = self.objects
+        self_ = self
 
         class _Paginator:
             def paginate(self, Bucket, Prefix):
                 keys = [k for k in objects if k.startswith(Prefix)]
-                yield {"Contents": [{"Key": k} for k in keys]}
+                yield {"Contents": [{"Key": k, "LastModified": self_.modified[k]} for k in keys]}
 
         return _Paginator()
 
@@ -1354,3 +1366,104 @@ def test_temporal_merges_into_an_open_gold_event_by_code():
     )
     assert list(out["eventId"]) == ["evt-rs"]
     assert list(out["matchOutcome"]) == ["merged"]
+
+
+class RevisedFakeSource(FakeSource):
+    def __init__(self, records, *, parses: bool):
+        super().__init__()
+        self._records = records
+        self.parses = parses
+
+    def content_hash(self, record):
+        return record["rev"]
+
+    def quarantine_reason(self, record):
+        return None
+
+    def parse(self, raw):
+        if not self.parses:
+            raise Quarantined("no parser yet")
+        return super().parse(raw)
+
+    def replay_record(self, raw, meta):
+        return json.loads(raw)
+
+
+def test_a_replay_sends_only_the_newest_revision_and_leaves_its_raw_copy_untouched(tmp_path):
+    s3, created = FakeS3(), []
+    record = {"id": "r1", "ts": "2026-09-01T00:00:00Z", "lat": 12.0, "lng": 30.0}
+
+    def run(source, replay=False):
+        defs_list = build_gx_source_assets(source)
+        assets = [d for d in defs_list if isinstance(d, dg.AssetsDefinition)]
+        checks = [d for d in defs_list if isinstance(d, dg.AssetChecksDefinition)]
+        with (
+            patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=s3),
+            patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
+            patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+            patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+            patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync",
+                  side_effect=lambda data: created.append(data) or {"id": f"sig-{len(created)}", **data}),
+            patch("clear_pipeline.defs.gx_pipeline.factory.classify_signal") as classify,
+        ):
+            classify.return_value.relevance = 0.9
+            classify.return_value.type_level_2 = "conflict"
+            classify.return_value.disaster_types = ["cv"]
+            run_config = {"ops": {"fakesrc_bronze": {"config": {"replay": True}}}} if replay else None
+            return dg.materialize(assets + checks, run_config=run_config, raise_on_error=False)
+
+    run(RevisedFakeSource([{**record, "rev": "a", "title": "First count"}], parses=False))
+    run(RevisedFakeSource([{**record, "rev": "b", "title": "Revised count"}], parses=False))
+    raw_written = {k: v for k, v in s3.modified.items() if k.startswith("raw/")}
+
+    assert run(RevisedFakeSource([], parses=True), replay=True).success
+
+    assert [s["title"] for s in created] == ["Revised count"]
+    assert [k for k in s3.objects if k.startswith("quarantine/")] == []
+    assert {k: v for k, v in s3.modified.items() if k.startswith("raw/")} == raw_written
+
+
+def test_an_idmc_replay_reads_its_quarantined_record_back_into_bronze(tmp_path):
+    s3, source = FakeS3(), IDMCGXSource()
+    src = source.source
+    record = {"idu_id": "1", "event_id": 81000, "created_at": "2026-09-01T00:00:00Z", "content_hash": "h1"}
+    s3.put_object("test-bucket", f"quarantine/{src}/2026-09-01/1/h1.json", json.dumps(record))
+    s3.put_object("test-bucket", f"quarantine/{src}/2026-09-01/1/h1.meta.json",
+                  json.dumps({"reason": "no event_id", "stage": "silver"}))
+    bronze = next(d for d in build_gx_source_assets(source)
+                  if isinstance(d, dg.AssetsDefinition) and d.key.path[-1] == f"{src}_bronze")
+
+    with (
+        patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=s3),
+        patch("clear_pipeline.defs.gx_pipeline.factory.settings.s3_bucket", "test-bucket"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", f"file://{tmp_path / 'warehouse'}"),
+        patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", f"sqlite:///{tmp_path / 'catalog.db'}"),
+    ):
+        result = dg.materialize(
+            [bronze], run_config={"ops": {f"{src}_bronze": {"config": {"replay": True}}}}, raise_on_error=False
+        )
+
+    assert result.success
+    assert result.output_for_node(f"{src}_bronze")["externalId"].tolist() == ["1"]
+
+
+def test_a_late_signal_merged_into_an_event_does_not_move_its_last_signal_back():
+    match = next(d for d in build_gx_source_assets(FakeSource())
+                 if isinstance(d, dg.AssetsDefinition) and d.key.path[-1] == "fakesrc_match")
+    event = {
+        "eventId": "e1", "districtKey": "Test State", "eventType": "conflict", "glideCode": "cv",
+        "title": "Clashes", "description": "d", "severity": 3, "casualties": None, "signalIds": ["s0"],
+        "startedAt": "2026-09-05T00:00:00Z", "firstSignalCreatedAt": "2026-09-05T00:00:00Z",
+        "lastSignalCreatedAt": "2026-09-10T00:00:00Z",
+    }
+    replayed = pd.DataFrame([{
+        "eventId": "e1", "matchOutcome": "merged", "districtKey": "Test State", "eventType": "conflict",
+        "glideCode": "cv", "title": "Clashes", "description": "d", "severity": 3, "signalId": "s1",
+        "externalId": "fakesrc:r1", "publishedAt": "2026-09-01T00:00:00Z", "relevanceScore": 0.9,
+        "groupKey": None, "retracted": False, "signalInput": {},
+    }])
+
+    with patch("clear_pipeline.defs.gx_pipeline.factory.iceberg_events.current_event", return_value=event):
+        (bundle,) = match(context=dg.build_asset_context(), temporal_df=replayed)
+
+    assert bundle["lastSignalCreatedAt"] == "2026-09-10T00:00:00Z"

@@ -21,5 +21,14 @@ from `quarantine/`, not by rewinding the cursor.
 bronze that then fails does not stage again, and `_push` would otherwise commit
 that stale cursor past an email that never reached gold.
 
-Source: `src/clear_pipeline/defs/gx_pipeline/sources.py:478` (and `:505`,
-`:569`, `:573`)
+A replay run (bronze config `replay: true`) reads the newest copy of each
+record under `quarantine/<source>/` and never calls `poll` or
+`set_watermark`. Its `_push` does not call `commit_watermark`: a cursor that
+an earlier failed run staged stays uncommitted, and the next normal `poll`
+drops it. A replay therefore never moves the cursor. `_push` deletes a
+record's quarantine copies, older revisions included, only when every Signal
+from that record is in clear-api.
+
+Source: `src/clear_pipeline/defs/gx_pipeline/sources.py:407` (and `:409`,
+`:440`, `:455`, `:458`); `src/clear_pipeline/defs/gx_pipeline/factory.py:138`
+(and `:898`, `:922-924`)
