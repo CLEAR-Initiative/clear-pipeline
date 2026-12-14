@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -124,6 +125,8 @@ def build_gx_source_assets(source: GXSource) -> list:
         return key.rsplit("/", 1)[0] + "/" if content_hash is not None else key.rsplit(".", 1)[0] + "."
 
     def _replay(s3, bucket: str) -> list:
+        if replay_record is None:
+            raise TypeError(f"{src}: a replay needs a `replay_record` hook")
         newest: dict[str, str] = {}
         objects = lake.list_objects(s3, bucket, f"quarantine/{src}/")
         for obj in sorted(objects, key=lambda o: (o["LastModified"], o["Key"])):
@@ -774,9 +777,10 @@ def build_gx_source_assets(source: GXSource) -> list:
             bundle["signalIds"] = list({*bundle["signalIds"], row.signalId})
             _sevs = [s for s in (bundle["severity"], row.severity) if s is not None]
             bundle["severity"] = max(_sevs) if _sevs else None
-            bundle["lastSignalCreatedAt"] = max(
-                filter(None, (bundle.get("lastSignalCreatedAt"), row.publishedAt)), key=pd.Timestamp
-            )
+            published = row.publishedAt
+            last = bundle.get("lastSignalCreatedAt")
+            if not last or pd.Timestamp(published) > pd.Timestamp(str(last)):
+                bundle["lastSignalCreatedAt"] = published
             bundle.setdefault("newSignalRows", []).append({
                 "externalId": row.externalId,
                 "signalId": row.signalId,
@@ -927,7 +931,8 @@ def build_gx_source_assets(source: GXSource) -> list:
     )
     def _push(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
         signals_table = iceberg_signals.get_signals_table(src)
-        bronze_config = context.run.run_config.get("ops", {}).get(f"{src}_bronze", {}).get("config", {})
+        run_config: Mapping[str, Any] = context.run.run_config
+        bronze_config = run_config.get("ops", {}).get(f"{src}_bronze", {}).get("config", {})
         if commit_watermark is not None and not bronze_config.get("replay", False):
             commit_watermark()
         todo = iceberg_signals.signals_to_sync(signals_table, can_update=content_update_input is not None)

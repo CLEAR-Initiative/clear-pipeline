@@ -42,7 +42,9 @@ class GXSource(Protocol):
     def poll(self, since: datetime | None) -> list[Any]:
         ...
 
-    id_prefix: str
+    @property
+    def id_prefix(self) -> str:
+        ...
 
     def external_id(self, record: Any) -> str:
         ...
