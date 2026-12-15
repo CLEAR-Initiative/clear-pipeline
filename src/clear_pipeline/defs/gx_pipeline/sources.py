@@ -452,7 +452,7 @@ class MailboxGXSource(ABC):
             "raw": raw,
         }
 
-    def rejection_reason(self, record: Any) -> newsletter_mailbox.Rejection | None:
+    def rejection_reason(self, record: Any) -> str | None:
         return newsletter_mailbox.sender_rejection(record["raw"], self.allowed_senders, require_auth=self.require_dkim)
 
     def files(self, record: Any) -> list[mailbox_files.MessageFile]:

@@ -225,8 +225,7 @@ def test_a_sender_off_the_sources_allowlist_is_stored_nowhere_and_turns_the_run_
     digest = hashlib.sha256(h.folder.messages[0][1]).hexdigest()
     assert not result.success
     assert h.s3.objects == {}
-    assert any(digest in line and "not_allowlisted" in line for line in h.logs)
-    assert not any(SENDER in line for line in h.logs)
+    assert any(digest in line and f"sender {SENDER} is not allowlisted" in line for line in h.logs)
     assert h.bronze(result)["rejected"] == 1
     assert h.bronze(result)["quarantined"] == 0
     assert h.created == []
@@ -319,9 +318,24 @@ def test_a_named_file_without_a_disposition_is_stored(h):
     assert h.stored() == ["map.pdf"]
 
 
-def test_an_inline_part_that_is_not_an_image_is_not_stored(h):
+def test_a_named_inline_file_is_stored_like_an_attachment(h):
     msg = email.message_from_bytes(_email(), policy=policy.default)
     msg.add_attachment(b"%PDF", maintype="application", subtype="pdf", disposition="inline", filename="map.pdf")
+    raw = msg.as_bytes()
+    h.folder.messages = [(1, raw)]
+    result = h.run(FakeMailboxGXSource(require_dkim=False))
+
+    (meta,) = [json.loads(v) for k, v in h.files().items() if k.endswith(".meta.json")]
+    assert meta == {
+        "filename": "map.pdf", "contentType": "application/pdf", "size": 4,
+        "sha256": hashlib.sha256(b"%PDF").hexdigest(), "emailSha256": hashlib.sha256(raw).hexdigest(),
+    }
+    assert h.bronze(result)["files_stored"] == 1
+
+
+def test_a_named_inline_text_part_is_not_stored(h):
+    msg = email.message_from_bytes(_email(), policy=policy.default)
+    msg.add_attachment("report", subtype="plain", disposition="inline", filename="body.txt")
     h.folder.messages = [(1, msg.as_bytes())]
     h.run(FakeMailboxGXSource(require_dkim=False))
 
@@ -580,12 +594,12 @@ def test_a_replay_deletes_the_quarantined_copy_of_an_email_it_rejects(h):
 
 
 @pytest.mark.parametrize("raw, reason", [
-    (b"From: a@x.example, b@x.example\r\n\r\n", "multiple_from"),
-    (b"From: spoof@x.example\r\n\r\n", "not_allowlisted"),
-    (f"From: {SENDER}\r\n\r\n".encode(), "no_auth"),
-    (f"Authentication-Results: mx; dkim=fail\r\nFrom: {SENDER}\r\n\r\n".encode(), "auth_fail"),
+    (b"From: a@x.example, b@x.example\r\n\r\n", "expected exactly one From address, got ['a@x.example', 'b@x.example']"),
+    (b"From: spoof@x.example\r\n\r\n", "sender spoof@x.example is not allowlisted"),
+    (f"From: {SENDER}\r\n\r\n".encode(), "no Authentication-Results header"),
+    (f"Authentication-Results: mx; dkim=fail\r\nFrom: {SENDER}\r\n\r\n".encode(), "no aligned DKIM or DMARC pass in Authentication-Results"),
 ])
-def test_a_rejection_is_a_reason_code(raw, reason):
+def test_a_rejection_says_why_in_readable_text(raw, reason):
     assert newsletter_mailbox.sender_rejection(raw, {SENDER}, require_auth=True) == reason
 
 

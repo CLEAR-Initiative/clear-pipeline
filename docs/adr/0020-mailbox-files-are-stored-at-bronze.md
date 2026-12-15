@@ -29,9 +29,10 @@ rejected when it is not on the allowlist, or when DKIM and DMARC do not pass.
 The rules apply to every source built on `MailboxGXSource`.
 
 1. **Attachments.** Store every part that the email marks as `attachment`,
-   whatever its type. Also store a part that has a filename, has no
-   `Content-Disposition` and is not an image. An email inside the email is stored
-   whole, as one `.eml` file, whatever its disposition.
+   whatever its type. Also store a part that has a filename and is not an image,
+   when it has no `Content-Disposition`, or when the email marks it as `inline`
+   and it is not text. An email inside the email is stored whole, as one `.eml`
+   file, whatever its disposition.
 2. **Inline images.** Drop an inline image when its longest side is 300 pixels or
    less. Store every other inline image. Store an image when its size cannot be
    read.
@@ -50,10 +51,11 @@ The rules apply to every source built on `MailboxGXSource`.
 4. **Wrong format.** When the pipeline cannot read a trusted email, the email goes
    to `quarantine/` and its files are copied to the same path there. A replay
    reads only the emails. The release from quarantine deletes the files too.
-5. **Rejected sender.** Store no email and no file. Log the email's sha256 and a
-   reason code: `multiple_from`, `not_allowlisted`, `no_auth` or `auth_fail`. The
-   log does not hold the sender's address. When a replay rejects an email, bronze
-   deletes its copy and its files from `quarantine/`. The run still turns red:
+5. **Rejected sender.** Store no email and no file. Log the email's sha256 and the
+   reason in readable text. When the sender is not on the allowlist, or when the
+   email does not have exactly one `From` address, the reason holds the address or
+   addresses. When a replay rejects an email, bronze deletes its copy and its files
+   from `quarantine/`. The run still turns red:
    `quarantine_empty` fails, and its metadata counts `rejected` apart from
    `quarantined`.
 6. **Failed write.** When a file cannot be stored or copied, log the email's
@@ -69,6 +71,11 @@ The rules apply to every source built on `MailboxGXSource`.
 - The image rule drops all 78 decoration images of the samples and keeps the
   `.xlsx`. It does not use the filename or the alt text: the sender controls
   both, and 20 of the 78 images have no alt text.
+- A mail program can mark a real file, such as a PDF, as `inline`. The
+  first version of this rule dropped such a file with no log and no count. A named
+  inline text part is more likely a part of the body.
+- A rejected email is stored nowhere, so the log is the only place that shows which
+  address to add when the allowlist is wrong.
 - A wrong drop loses no data, because the `.eml` still holds every part.
 - A rejected email has no proven sender, so its content has no use.
 - The run stays red for a rejected sender because a wrong allowlist or a DKIM
@@ -92,6 +99,6 @@ The rules apply to every source built on `MailboxGXSource`.
   the decoration side only.
 - No IOM DTM newsletter was available to measure. A banner over 300 pixels in that
   newsletter would be stored.
-- A part that is not an image and that the sender marks as `inline` is not
-  stored, unless it is an email. A mail program could send a PDF this way. No
-  sample does.
+- Two kinds of inline part are still dropped with no log: a text part with a
+  filename, and a part that has no filename and is not an image or an email. No
+  sample has a named inline part that is not an image.

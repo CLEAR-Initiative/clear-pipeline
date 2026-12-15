@@ -6,7 +6,7 @@ from datetime import UTC
 from email import policy
 from email.parser import BytesHeaderParser
 from email.utils import getaddresses, parsedate_to_datetime
-from typing import Literal, cast
+from typing import cast
 
 import redis
 
@@ -14,7 +14,6 @@ from clear_pipeline.signals.config import settings
 
 __all__ = [
     "FolderBatch",
-    "Rejection",
     "authentication_results",
     "commit_cursor",
     "fetch_after",
@@ -28,7 +27,6 @@ _redis = redis.from_url(settings.redis_url, decode_responses=True)
 
 _FETCHED_UID = re.compile(rb"UID (\d+)")
 _COMMENT = re.compile(r"\([^)]*\)")
-Rejection = Literal["multiple_from", "not_allowlisted", "no_auth", "auth_fail"]
 
 
 @dataclass(frozen=True)
@@ -162,22 +160,22 @@ def received_at(raw: bytes) -> str:
     return at.astimezone(UTC).isoformat() if at.tzinfo else ""
 
 
-def sender_rejection(raw: bytes, allowed_senders: set[str], *, require_auth: bool) -> Rejection | None:
+def sender_rejection(raw: bytes, allowed_senders: set[str], *, require_auth: bool) -> str | None:
     """Why this message can't be trusted, or None when it can: exactly one From
     address, on ``allowed_senders`` (lowercased), and — unless ``require_auth``
     is off — a passing DKIM/DMARC result in ``authentication_results``."""
     headers = BytesHeaderParser(policy=policy.default).parsebytes(raw)
     addresses = [addr.lower() for _name, addr in getaddresses([str(h) for h in headers.get_all("From", [])])]
     if len(addresses) != 1 or "@" not in addresses[0]:
-        return "multiple_from"
+        return f"expected exactly one From address, got {addresses!r}"
     sender = addresses[0]
     if sender not in allowed_senders:
-        return "not_allowlisted"
+        return f"sender {sender} is not allowlisted"
     if not require_auth:
         return None
     auth_results = authentication_results(raw)
     if auth_results is None:
-        return "no_auth"
+        return "no Authentication-Results header"
     if not _auth_passes(auth_results, sender.rsplit("@", 1)[1]):
-        return "auth_fail"
+        return "no aligned DKIM or DMARC pass in Authentication-Results"
     return None

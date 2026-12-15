@@ -67,7 +67,9 @@ def _is_attachment(part: EmailMessage) -> bool:
     disposition = part.get_content_disposition()
     if disposition == "attachment" or part.get_content_type() == "message/rfc822":
         return True
-    return disposition is None and part.get_filename() is not None and part.get_content_maintype() != "image"
+    if part.get_filename() is None or part.get_content_maintype() == "image":
+        return False
+    return disposition is None or (disposition == "inline" and part.get_content_maintype() != "text")
 
 
 def _is_decoration(image: bytes) -> bool:

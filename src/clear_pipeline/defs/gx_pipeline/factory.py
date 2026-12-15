@@ -139,8 +139,8 @@ def build_gx_source_assets(source: GXSource) -> list:
             )
         return len(failures)
 
-    def _files_failed(count: int) -> dict[str, int]:
-        return {"files_failed": count} if files is not None else {}
+    def _file_counts(**counts: int) -> dict[str, int]:
+        return counts if files is not None else {}
 
     def _store_files(context, s3, bucket: str, key: str, ext_id: str, record) -> tuple[int, int]:
         if files is None:
@@ -271,7 +271,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         context.add_output_metadata({
             "records_fetched": len(records), "written": written, "failed": failed,
             "skipped_unchanged": skipped, "quarantined": quarantined, "rejected": rejected,
-            **({"files_stored": files_stored} if files is not None else {}), **_files_failed(files_failed),
+            **_file_counts(files_stored=files_stored, files_failed=files_failed),
         })
         return pd.DataFrame(rows, columns=_BRONZE_COLUMNS)
 
@@ -310,7 +310,8 @@ def build_gx_source_assets(source: GXSource) -> list:
                     extracted += 1
                 rows.append({**bronze_row, "extractionKey": key})
             context.add_output_metadata({
-                "extracted": extracted, "reused": reused, "quarantined": quarantined, **_files_failed(files_failed),
+                "extracted": extracted, "reused": reused, "quarantined": quarantined,
+                **_file_counts(files_failed=files_failed),
             })
             return pd.DataFrame(rows, columns=columns)
 
@@ -390,7 +391,8 @@ def build_gx_source_assets(source: GXSource) -> list:
             })
 
         context.add_output_metadata({
-            "rows": len(rows), "quarantined": quarantined, "id_failed": id_failed, **_files_failed(files_failed),
+            "rows": len(rows), "quarantined": quarantined, "id_failed": id_failed,
+            **_file_counts(files_failed=files_failed),
         })
         if not rows:
             return pd.DataFrame(columns=_SILVER_COLUMNS)
