@@ -12,6 +12,7 @@ import dagster as dg
 import pytest
 from PIL import Image
 
+from clear_pipeline.defs.gx_pipeline import mailbox_files
 from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets
 from clear_pipeline.defs.gx_pipeline.sources import IomDtmNewsletterGXSource, MailboxGXSource, Quarantined
 from clear_pipeline.providers import newsletter_mailbox
@@ -85,7 +86,7 @@ class Harness:
         self.created: list[dict] = []
         self.fail_s3_writes = False
         self.fail_raw_for: bytes | None = None
-        self.fail_copies = False
+        self.fail_copies_of: str | None = None
         self.fail_classify = False
         self.fetches: list[tuple] = []
         self.fail_create_for: set[str] = set()
@@ -105,7 +106,7 @@ class Harness:
         FakeS3.put_object(self.s3, Bucket, Key, Body, **kw)
 
     def _copy(self, Bucket, Key, CopySource):
-        if self.fail_copies:
+        if self.fail_copies_of is not None and Key.endswith(self.fail_copies_of):
             raise OSError("S3 down")
         FakeS3.copy_object(self.s3, Bucket, Key, CopySource)
 
@@ -154,7 +155,10 @@ class Harness:
         return [json.loads(v)["filename"] for k, v in self.files().items() if k.endswith(".meta.json")]
 
     def bronze(self, result) -> dict:
-        (event,) = result.asset_materializations_for_node("fake_mailbox_bronze")
+        return self.metadata(result, "bronze")
+
+    def metadata(self, result, stage: str) -> dict:
+        (event,) = result.asset_materializations_for_node(f"fake_mailbox_{stage}")
         return {k: v.value for k, v in event.metadata.items()}
 
 
@@ -213,7 +217,8 @@ def test_a_sender_off_the_sources_allowlist_is_stored_nowhere_and_turns_the_run_
     digest = hashlib.sha256(h.folder.messages[0][1]).hexdigest()
     assert not result.success
     assert h.s3.objects == {}
-    assert any(digest in line and "not allowlisted" in line for line in h.logs)
+    assert any(digest in line and "not_allowlisted" in line for line in h.logs)
+    assert not any(SENDER in line for line in h.logs)
     assert h.bronze(result)["rejected"] == 1
     assert h.bronze(result)["quarantined"] == 0
     assert h.created == []
@@ -292,10 +297,43 @@ def test_a_text_attachment_is_stored(h):
     assert h.stored() == ["figures.csv"]
 
 
-def test_an_email_attached_to_an_email_is_stored_whole(h):
+def test_a_named_file_without_a_disposition_is_stored(h):
+    msg = email.message_from_bytes(_email(attachments=[("map.pdf", "application/pdf", b"%PDF")]), policy=policy.default)
+    (part,) = msg.iter_attachments()
+    del part["Content-Disposition"]
+    part.set_param("name", "map.pdf")
+    h.folder.messages = [(1, msg.as_bytes())]
+    h.run(FakeMailboxGXSource(require_dkim=False))
+
+    assert h.stored() == ["map.pdf"]
+
+
+def test_an_inline_part_that_is_not_an_image_is_not_stored(h):
+    msg = email.message_from_bytes(_email(), policy=policy.default)
+    msg.add_attachment(b"%PDF", maintype="application", subtype="pdf", disposition="inline", filename="map.pdf")
+    h.folder.messages = [(1, msg.as_bytes())]
+    h.run(FakeMailboxGXSource(require_dkim=False))
+
+    assert h.files() == {}
+
+
+def test_the_same_file_twice_in_an_email_is_stored_and_counted_once(h):
+    h.folder.messages = [(1, _email(attachments=[("first.xlsx", XLSX, b"PK"), ("second.xlsx", XLSX, b"PK")]))]
+    result = h.run(FakeMailboxGXSource(require_dkim=False))
+
+    assert h.stored() == ["first.xlsx"]
+    assert h.bronze(result)["files_stored"] == 1
+
+
+@pytest.mark.parametrize("disposition", ["attachment", "inline", None])
+def test_an_email_inside_an_email_is_stored_whole(h, disposition):
     inner = email.message_from_bytes(_email(attachments=[("in.xlsx", XLSX, b"PK")]), policy=policy.default)
     msg = email.message_from_bytes(_email(), policy=policy.default)
-    msg.add_attachment(inner, filename="forwarded.eml")
+    msg.add_attachment(inner)
+    (part,) = msg.iter_attachments()
+    del part["Content-Disposition"]
+    if disposition:
+        part["Content-Disposition"] = disposition
     h.folder.messages = [(1, msg.as_bytes())]
     h.run(FakeMailboxGXSource(require_dkim=False))
 
@@ -337,7 +375,7 @@ def test_a_failed_file_write_is_logged_with_the_emails_hash_and_keeps_the_email(
 
 def test_files_that_cannot_be_read_from_the_email_do_not_drop_it(h):
     h.folder.messages = [(1, _email(attachments=[("list.xlsx", XLSX, b"PK")]))]
-    with patch.object(newsletter_mailbox, "message_files", side_effect=ValueError("broken MIME")):
+    with patch.object(mailbox_files, "message_files", side_effect=ValueError("broken MIME")):
         result = h.run(FakeMailboxGXSource(require_dkim=False))
 
     assert result.success
@@ -354,14 +392,15 @@ def test_an_email_quarantined_for_its_format_has_its_files_copied_with_it(h):
     assert len(h.files("quarantine")) == 2
 
 
-def test_a_failed_file_copy_keeps_the_email_in_quarantine(h):
-    raw = _email(attachments=[("list.xlsx", XLSX, b"PK-sheet")])
+def test_a_failed_file_copy_is_counted_and_does_not_stop_the_other_copies(h):
+    raw = _email(attachments=[("a.xlsx", XLSX, b"PK-a"), ("b.pdf", "application/pdf", b"%PDF"), ("c.xlsx", XLSX, b"PK-c")])
     h.folder.messages = [(1, raw)]
-    h.fail_copies = True
-    h.run(FakeMailboxGXSource(require_dkim=False, parse_error="no parser yet"))
+    h.fail_copies_of = ".pdf"
+    result = h.run(FakeMailboxGXSource(require_dkim=False, parse_error="no parser yet"))
 
     assert len(h.quarantine()) == 1
-    assert h.files("quarantine") == {}
+    assert sorted(k.rsplit(".", 1)[1] for k in h.files("quarantine")) == ["json", "json", "json", "xlsx", "xlsx"]
+    assert h.metadata(result, "silver")["files_failed"] == 1
     assert any("file" in line and hashlib.sha256(raw).hexdigest() in line for line in h.logs)
     assert h.cursor() == "7:1"
 
@@ -503,16 +542,31 @@ def test_a_replay_that_quarantines_an_email_again_logs_its_previous_reason(h):
     assert any("missing serial" in line and "no parser yet" in line for line in h.logs)
 
 
-def test_a_replayed_email_whose_sender_is_now_rejected_keeps_its_quarantined_copy(h):
-    h.folder.add("02_single_incident")
-    h.run(FakeMailboxGXSource(parse_error="no parser yet"))
-    before = dict(h.s3.objects)
+def test_a_replay_deletes_the_quarantined_copy_of_an_email_it_rejects(h):
+    kept = _eml("02_single_incident")
+    h.folder.messages = [(1, _email(attachments=[("list.xlsx", XLSX, b"PK-sheet")])), (2, kept)]
+    h.run(FakeMailboxGXSource(require_dkim=False, parse_error="no parser yet"))
+    raw_before = {k: v for k, v in h.s3.objects.items() if k.startswith("raw/")}
 
-    result = h.run(FakeMailboxGXSource(senders=OFF_ALLOWLIST), replay=True)
+    first = h.run(FakeMailboxGXSource(parse_error="no parser yet"), replay=True)
+    second = h.run(FakeMailboxGXSource(), replay=True)
 
-    assert not result.success
-    assert h.bronze(result)["rejected"] == 1
-    assert h.s3.objects == before
+    assert not first.success
+    assert (h.bronze(first)["rejected"], h.bronze(first)["quarantined"]) == (1, 0)
+    assert second.success
+    assert h.bronze(second)["records_fetched"] == 1
+    assert [k for k in h.s3.objects if k.startswith("quarantine/")] == []
+    assert {k: v for k, v in h.s3.objects.items() if k in raw_before} == raw_before
+
+
+@pytest.mark.parametrize("raw, reason", [
+    (b"From: a@x.example, b@x.example\r\n\r\n", "multiple_from"),
+    (b"From: spoof@x.example\r\n\r\n", "not_allowlisted"),
+    (f"From: {SENDER}\r\n\r\n".encode(), "no_auth"),
+    (f"Authentication-Results: mx; dkim=fail\r\nFrom: {SENDER}\r\n\r\n".encode(), "auth_fail"),
+])
+def test_a_rejection_is_a_reason_code(raw, reason):
+    assert newsletter_mailbox.sender_rejection(raw, {SENDER}, require_auth=True) == reason
 
 
 def test_a_replayed_email_stays_quarantined_until_every_signal_from_it_is_in_clear_api(h):

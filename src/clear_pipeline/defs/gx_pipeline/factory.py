@@ -1,4 +1,3 @@
-import hashlib
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -103,6 +102,7 @@ def build_gx_source_assets(source: GXSource) -> list:
     sidecar = getattr(source, "sidecar", None)
     quarantine_reason = getattr(source, "quarantine_reason", None)
     rejection_reason = getattr(source, "rejection_reason", None)
+    can_quarantine = quarantine_reason is not None or rejection_reason is not None
     files = getattr(source, "files", None)
     replay_record = getattr(source, "replay_record", None)
     to_silver_inputs = getattr(source, "to_silver_inputs", None)
@@ -120,14 +120,27 @@ def build_gx_source_assets(source: GXSource) -> list:
     def _previously(reason: str | None) -> str:
         return f" (previously: {reason})" if reason else ""
 
-    def _quarantine_record(context, s3, bucket: str, bronze_row: dict, raw: bytes, e: Quarantined, stage: str) -> None:
-        if quarantine_reason is None:
+    def _quarantine_record(context, s3, bucket: str, bronze_row: dict, raw: bytes, e: Quarantined, stage: str) -> int:
+        if not can_quarantine:
             raise e
         meta = lake.read_json(s3, bucket, lake.sidecar_key(bronze_row["s3Key"])) or {}
         q_key, previous = _quarantine(s3, bucket, bronze_row["s3Key"], raw, meta, str(e), stage)
         context.log.warning("[%s %s] quarantined %s: %s%s", src, stage, q_key, e, _previously(previous))
-        if files is not None:
-            _copy_files(context, s3, bucket, bronze_row)
+        if files is None:
+            return 0
+        try:
+            failures = lake.copy_files(s3, bucket, bronze_row["s3Key"], q_key)
+        except Exception as exc:
+            failures = {lake.files_prefix(bronze_row["s3Key"]): exc}
+        for key, exc in failures.items():
+            context.log.error(
+                "[%s %s] failed to copy a file of email %s to quarantine (%s)",
+                src, stage, bronze_row["externalId"], key, exc_info=exc,
+            )
+        return len(failures)
+
+    def _files_failed(count: int) -> dict[str, int]:
+        return {"files_failed": count} if files is not None else {}
 
     def _store_files(context, s3, bucket: str, key: str, ext_id: str, record) -> tuple[int, int]:
         if files is None:
@@ -140,35 +153,20 @@ def build_gx_source_assets(source: GXSource) -> list:
             return 0, 1
         for file in found:
             try:
-                file_key = lake.file_key(key, file.content, file.filename, file.content_type)
-                lake.write_raw(s3, bucket, file_key, file.content, file.content_type)
-                lake.write_json(s3, bucket, lake.sidecar_key(file_key), {
-                    "filename": file.filename,
-                    "contentType": file.content_type,
-                    "size": len(file.content),
-                    "sha256": hashlib.sha256(file.content).hexdigest(),
-                    "emailSha256": ext_id,
-                    **({"contentId": file.content_id, "altText": file.alt_text} if file.inline else {}),
-                })
+                lake.write_file(
+                    s3, bucket, key, file.content, sha256=file.sha256, filename=file.filename, content_type=file.content_type,
+                    meta={"emailSha256": ext_id, **file.inline_meta},
+                )
                 stored += 1
             except Exception:
                 context.log.exception("[%s bronze] failed to store a file of email %s", src, ext_id)
                 failed += 1
         return stored, failed
 
-    def _copy_files(context, s3, bucket: str, bronze_row: dict) -> None:
-        try:
-            for key in lake.list_keys(s3, bucket, lake.files_prefix(bronze_row["s3Key"])):
-                lake.copy(s3, bucket, key, key.replace("raw/", "quarantine/", 1))
-        except Exception:
-            context.log.exception(
-                "[%s] failed to copy the files of email %s to quarantine", src, bronze_row["externalId"],
-            )
-
     def _record_prefix(key: str) -> str:
         return key.rsplit("/", 1)[0] + "/" if content_hash is not None else key.rsplit(".", 1)[0] + "."
 
-    def _replay(context, s3, bucket: str) -> list:
+    def _replay(context, s3, bucket: str) -> dict[str, Any]:
         if replay_record is None:
             raise TypeError(f"{src}: a replay needs a `replay_record` hook")
         newest: dict[str, str] = {}
@@ -176,11 +174,11 @@ def build_gx_source_assets(source: GXSource) -> list:
         for obj in sorted(objects, key=lambda o: (o["LastModified"], o["Key"])):
             if not obj["Key"].endswith(".meta.json") and not lake.is_file_key(obj["Key"]):
                 newest[_record_prefix(obj["Key"])] = obj["Key"]
-        records = []
+        records = {}
         for key in newest.values():
             try:
-                records.append(
-                    replay_record(lake.read_raw(s3, bucket, key), lake.read_json(s3, bucket, lake.sidecar_key(key)) or {})
+                records[key] = replay_record(
+                    lake.read_raw(s3, bucket, key), lake.read_json(s3, bucket, lake.sidecar_key(key)) or {}
                 )
             except Exception:
                 context.log.exception("[%s bronze] cannot replay %s", src, key)
@@ -195,9 +193,11 @@ def build_gx_source_assets(source: GXSource) -> list:
     def _bronze(context: dg.AssetExecutionContext, config: BronzeConfig) -> pd.DataFrame:
         poll_started = datetime.now(UTC)
         if config.replay:
-            records = _replay(context, *_s3())
+            replayed = _replay(context, *_s3())
+            records, quarantine_keys = list(replayed.values()), list(replayed)
         else:
             records = source.poll(source.last_synced())
+            quarantine_keys = [None] * len(records)
         context.log.info("[%s bronze] %d records fetched", src, len(records))
 
         if not records:
@@ -207,7 +207,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         s3, bucket = _s3()
         rows: list[dict] = []
         written = failed = quarantined = rejected = files_stored = files_failed = 0
-        for record in records:
+        for record, quarantine_key in zip(records, quarantine_keys, strict=True):
             ext_id = key = None
             try:
                 ext_id = source.external_id(record)
@@ -215,6 +215,9 @@ def build_gx_source_assets(source: GXSource) -> list:
                 if rejection:
                     context.log.warning("[%s bronze] rejected email %s, not stored: %s", src, ext_id, rejection)
                     rejected += 1
+                    if quarantine_key is not None:
+                        lake.delete_record(s3, bucket, quarantine_key)
+                        context.log.info("[%s bronze] deleted %s from quarantine", src, quarantine_key)
                     continue
                 pub_at = source.published_at(record)
                 revision = content_hash(record) if content_hash is not None else None
@@ -268,7 +271,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         context.add_output_metadata({
             "records_fetched": len(records), "written": written, "failed": failed,
             "skipped_unchanged": skipped, "quarantined": quarantined, "rejected": rejected,
-            **({"files_stored": files_stored, "files_failed": files_failed} if files is not None else {}),
+            **({"files_stored": files_stored} if files is not None else {}), **_files_failed(files_failed),
         })
         return pd.DataFrame(rows, columns=_BRONZE_COLUMNS)
 
@@ -287,7 +290,7 @@ def build_gx_source_assets(source: GXSource) -> list:
                 return pd.DataFrame(columns=columns)
             s3, bucket = _s3()
             rows: list[dict] = []
-            extracted = reused = quarantined = 0
+            extracted = reused = quarantined = files_failed = 0
             for bronze_row in bronze_df.to_dict("records"):
                 key = lake.raw_key(
                     src, bronze_row["publishedAt"], bronze_row["externalId"],
@@ -300,13 +303,15 @@ def build_gx_source_assets(source: GXSource) -> list:
                     try:
                         answer = extract(source.parse(raw))
                     except Quarantined as e:
-                        _quarantine_record(context, s3, bucket, bronze_row, raw, e, "extract")
+                        files_failed += _quarantine_record(context, s3, bucket, bronze_row, raw, e, "extract")
                         quarantined += 1
                         continue
                     lake.write_json(s3, bucket, key, answer)
                     extracted += 1
                 rows.append({**bronze_row, "extractionKey": key})
-            context.add_output_metadata({"extracted": extracted, "reused": reused, "quarantined": quarantined})
+            context.add_output_metadata({
+                "extracted": extracted, "reused": reused, "quarantined": quarantined, **_files_failed(files_failed),
+            })
             return pd.DataFrame(rows, columns=columns)
 
         extract_assets.append(_extract)
@@ -326,7 +331,7 @@ def build_gx_source_assets(source: GXSource) -> list:
 
         silver_inputs: list[tuple[dict, dict, str]] = []
         seen: set[str] = set()
-        quarantined = 0
+        quarantined = files_failed = 0
         held = set(lake.list_keys(s3, bucket, f"quarantine/{src}/"))
         for bronze_row in bronze_df.to_dict("records"):
             raw = s3.get_object(Bucket=bucket, Key=bronze_row["s3Key"])["Body"].read()
@@ -341,7 +346,7 @@ def build_gx_source_assets(source: GXSource) -> list:
                     if duplicates:
                         raise Quarantined(f"externalId(s) {duplicates} already produced in this batch")
             except Quarantined as e:
-                _quarantine_record(context, s3, bucket, bronze_row, raw, e, "silver")
+                files_failed += _quarantine_record(context, s3, bucket, bronze_row, raw, e, "silver")
                 quarantined += 1
                 continue
             seen.update(ext_id for _, ext_id in batch)
@@ -384,7 +389,9 @@ def build_gx_source_assets(source: GXSource) -> list:
                 "envelope": intake.envelope_payload() if intake.pre_routed else None,
             })
 
-        context.add_output_metadata({"rows": len(rows), "quarantined": quarantined, "id_failed": id_failed})
+        context.add_output_metadata({
+            "rows": len(rows), "quarantined": quarantined, "id_failed": id_failed, **_files_failed(files_failed),
+        })
         if not rows:
             return pd.DataFrame(columns=_SILVER_COLUMNS)
         df = pd.DataFrame(rows)
@@ -1199,7 +1206,7 @@ def build_gx_source_assets(source: GXSource) -> list:
 
     checks = [_bronze_check, _silver_check, _classify_check, _geo_check, _temporal_check, _gold_check]
 
-    if quarantine_reason is not None:
+    if can_quarantine:
         @dg.asset_check(asset=_push, blocking=True, name="quarantine_empty")
         def _quarantine_check(context: dg.AssetCheckExecutionContext) -> dg.AssetCheckResult:
             """Red run when this run quarantined anything. On `_push`, the last

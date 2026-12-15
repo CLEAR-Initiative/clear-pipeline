@@ -1,31 +1,24 @@
 import imaplib
-import io
 import re
 import ssl
-from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC
 from email import policy
-from email.message import EmailMessage
-from email.parser import BytesHeaderParser, BytesParser
+from email.parser import BytesHeaderParser
 from email.utils import getaddresses, parsedate_to_datetime
-from html.parser import HTMLParser
-from typing import cast
-from urllib.parse import unquote
+from typing import Literal, cast
 
 import redis
-from PIL import Image
 
 from clear_pipeline.signals.config import settings
 
 __all__ = [
     "FolderBatch",
-    "MessageFile",
+    "Rejection",
     "authentication_results",
     "commit_cursor",
     "fetch_after",
     "get_cursor",
-    "message_files",
     "received_at",
     "sender_rejection",
     "stage_cursor",
@@ -35,8 +28,7 @@ _redis = redis.from_url(settings.redis_url, decode_responses=True)
 
 _FETCHED_UID = re.compile(rb"UID (\d+)")
 _COMMENT = re.compile(r"\([^)]*\)")
-MAX_DECORATION_PX = 300
-_VERBATIM = policy.default.clone(refold_source="none")
+Rejection = Literal["multiple_from", "not_allowlisted", "no_auth", "auth_fail"]
 
 
 @dataclass(frozen=True)
@@ -170,93 +162,22 @@ def received_at(raw: bytes) -> str:
     return at.astimezone(UTC).isoformat() if at.tzinfo else ""
 
 
-def sender_rejection(raw: bytes, allowed_senders: set[str], *, require_auth: bool) -> str | None:
+def sender_rejection(raw: bytes, allowed_senders: set[str], *, require_auth: bool) -> Rejection | None:
     """Why this message can't be trusted, or None when it can: exactly one From
     address, on ``allowed_senders`` (lowercased), and — unless ``require_auth``
     is off — a passing DKIM/DMARC result in ``authentication_results``."""
     headers = BytesHeaderParser(policy=policy.default).parsebytes(raw)
     addresses = [addr.lower() for _name, addr in getaddresses([str(h) for h in headers.get_all("From", [])])]
     if len(addresses) != 1 or "@" not in addresses[0]:
-        return f"expected exactly one From address, got {addresses!r}"
+        return "multiple_from"
     sender = addresses[0]
     if sender not in allowed_senders:
-        return f"sender {sender} is not allowlisted"
+        return "not_allowlisted"
     if not require_auth:
         return None
     auth_results = authentication_results(raw)
     if auth_results is None:
-        return "no Authentication-Results header"
+        return "no_auth"
     if not _auth_passes(auth_results, sender.rsplit("@", 1)[1]):
-        return "no aligned DKIM or DMARC pass in Authentication-Results"
+        return "auth_fail"
     return None
-
-
-@dataclass(frozen=True)
-class MessageFile:
-    content: bytes
-    content_type: str
-    filename: str | None
-    inline: bool = False
-    content_id: str | None = None
-    alt_text: str | None = None
-
-
-class _CidAltTexts(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__()
-        self.by_cid: dict[str, str | None] = {}
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        values = dict(attrs)
-        src = values.get("src") or ""
-        if tag == "img" and src.lower().startswith("cid:"):
-            self.by_cid[unquote(src[4:])] = values.get("alt")
-
-
-def _leaves(part: EmailMessage) -> Iterator[EmailMessage]:
-    if part.is_multipart() and part.get_content_disposition() != "attachment":
-        for child in cast("list[EmailMessage]", part.get_payload()):
-            yield from _leaves(child)
-    else:
-        yield part
-
-
-def _content(part: EmailMessage) -> bytes:
-    if part.is_multipart():
-        whole = part
-        if part.get_content_type() == "message/rfc822":
-            (whole,) = cast("list[EmailMessage]", part.get_payload())
-        return whole.as_bytes(policy=_VERBATIM)
-    return cast("bytes", part.get_payload(decode=True))
-
-
-def _html(part: EmailMessage) -> str:
-    try:
-        return part.get_content()
-    except LookupError:
-        return _content(part).decode("utf-8", "replace")
-
-
-def _is_decoration(image: bytes) -> bool:
-    try:
-        with Image.open(io.BytesIO(image)) as opened:
-            return max(opened.size) <= MAX_DECORATION_PX
-    except (OSError, ValueError, Image.DecompressionBombError):
-        return False
-
-
-def message_files(raw: bytes) -> list[MessageFile]:
-    leaves = list(_leaves(BytesParser(policy=policy.default).parsebytes(raw)))
-    alt_texts = _CidAltTexts()
-    for part in leaves:
-        if part.get_content_type() == "text/html" and part.get_content_disposition() != "attachment":
-            alt_texts.feed(_html(part))
-    files = []
-    for part in leaves:
-        content_type, filename = part.get_content_type(), part.get_filename()
-        if part.get_content_disposition() == "attachment":
-            files.append(MessageFile(_content(part), content_type, filename))
-        elif part.get_content_maintype() == "image" and not _is_decoration(content := _content(part)):
-            cid = str(part.get("Content-ID", "")).strip().strip("<>") or None
-            files.append(MessageFile(content, content_type, filename, True, cid, alt_texts.by_cid.get(cid or "")))
-    return files

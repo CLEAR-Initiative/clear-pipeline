@@ -29,7 +29,9 @@ rejected when it is not on the allowlist, or when DKIM and DMARC do not pass.
 The rules apply to every source built on `MailboxGXSource`.
 
 1. **Attachments.** Store every part that the email marks as `attachment`,
-   whatever its type. An attached email is stored whole, as one `.eml` file.
+   whatever its type. Also store a part that has a filename, has no
+   `Content-Disposition` and is not an image. An email inside the email is stored
+   whole, as one `.eml` file, whatever its disposition.
 2. **Inline images.** Drop an inline image when its longest side is 300 pixels or
    less. Store every other inline image. Store an image when its size cannot be
    read.
@@ -43,15 +45,21 @@ The rules apply to every source built on `MailboxGXSource`.
 
    The `.meta.json` object holds the filename, content type, size, file sha256
    and email sha256. For an inline image it also holds the `Content-ID` and the
-   alt text.
+   alt text. When two parts have the same bytes, one file is stored, with the
+   filename of the first part.
 4. **Wrong format.** When the pipeline cannot read a trusted email, the email goes
    to `quarantine/` and its files are copied to the same path there. A replay
    reads only the emails. The release from quarantine deletes the files too.
-5. **Rejected sender.** Store no email and no file. Log the email's sha256 and the
-   reason. The run still turns red: `quarantine_empty` fails, and its metadata
+5. **Rejected sender.** Store no email and no file. Log the email's sha256 and a
+   reason code: `multiple_from`, `not_allowlisted`, `no_auth` or `auth_fail`. The
+   log does not hold the sender's address. When a replay rejects an email, bronze
+   deletes its copy and its files from `quarantine/`. The run still turns red: `quarantine_empty` fails, and its metadata
    counts `rejected` apart from `quarantined`.
 6. **Failed write.** When a file cannot be stored or copied, log the email's
-   sha256 and continue with the email. Bronze counts it in `files_failed`.
+   sha256 and continue with the other files and the email. The stage where it
+   failed counts it in its `files_failed` metadata. Bronze counts the files that it
+   cannot store. Extract and silver count the objects that they cannot copy to
+   `quarantine/`.
 
 ## Why
 
@@ -68,7 +76,10 @@ The rules apply to every source built on `MailboxGXSource`.
 - A rejected email cannot be replayed from `quarantine/`. After a wrong allowlist
   is corrected, the email must be read from the mailbox again, and the source's
   cursor must be moved back for that.
-- Copies of rejected emails made before this decision stay in `quarantine/`.
+- Copies of rejected emails made before this decision stay in `quarantine/` until
+  the next replay of that source. That replay turns red once and deletes them.
+- The `raw/` copy of an email that was trusted when bronze stored it is not
+  deleted when a later replay rejects it.
 - Nothing reads the stored files yet. What CLEAR does with them is a separate
   decision.
 
@@ -78,5 +89,6 @@ The rules apply to every source built on `MailboxGXSource`.
   the decoration side only.
 - No IOM DTM newsletter was available to measure. A banner over 300 pixels in that
   newsletter would be stored.
-- A file that is not an image and that the sender marks as `inline` is not
-  stored. Some mail programs can send a PDF this way. No sample does.
+- A part that is not an image and that the sender marks as `inline` is not
+  stored, unless it is an email. A mail program could send a PDF this way. No
+  sample does.
