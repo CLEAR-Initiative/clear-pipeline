@@ -373,6 +373,8 @@ def build_darfur24_signal_input(article: dict, source_id: str, location_id: str 
         log_tag=f"darfur24:{article['darfur24_id']}",
     )
     if extracted is not None:
-        input_data.update(extracted_signal_fields(extracted))
+        input_data.update(
+            extracted_signal_fields(extracted, reference_ts=input_data.get("publishedAt"))
+        )
 
     return input_data

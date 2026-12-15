@@ -383,6 +383,47 @@ def _within_window(
     return earliest_ok <= dt <= ref
 
 
+_ISO_DATE = re.compile(
+    r"(\d{4})(?:-(\d{2})(?:-(\d{2})"
+    r"(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?)?)?"
+)
+
+
+def iso_date_period(value: str) -> tuple[datetime, datetime, bool] | None:
+    m = _ISO_DATE.fullmatch(value)
+    if m is None:
+        return None
+    year, month, day, hour = m.groups()[:4]
+    try:
+        if hour is not None:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            dt = dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+            return dt, dt, True
+        y = int(year)
+        if month is None:
+            return datetime(y, 1, 1, tzinfo=UTC), datetime(y, 12, 31, tzinfo=UTC), False
+        mo = int(month)
+        if day is None:
+            last = calendar.monthrange(y, mo)[1] if 1 <= mo <= 12 else 0
+            return datetime(y, mo, 1, tzinfo=UTC), datetime(y, mo, last, tzinfo=UTC), False
+        d = datetime(y, mo, int(day), tzinfo=UTC)
+        return d, d, False
+    except ValueError:
+        return None
+
+
+def plausible_onset(value: str, reference_ts: str | None) -> bool:
+    period = iso_date_period(value)
+    if period is None:
+        return False
+    if reference_ts is None:
+        return True
+    ref = _onset_reference_dt(reference_ts)
+    earliest_ok = ref - timedelta(days=_MAX_ONSET_LOOKBACK_DAYS)
+    first, _, timed = period
+    return _within_window((first, not timed), earliest_ok, ref)
+
+
 def _parse_onset_candidate(value: str) -> tuple[datetime, bool] | None:
     """An onset as stored or returned, with whether it stated a time.
 
@@ -623,7 +664,9 @@ def build_signal_input(signal: DataminrSignal, source_id: str, *, promote: bool 
         log_tag=f"dataminr:{signal.alertId}",
     )
     if extracted is not None:
-        input_data.update(extracted_signal_fields(extracted))
+        input_data.update(
+            extracted_signal_fields(extracted, reference_ts=input_data.get("publishedAt"))
+        )
 
     # Text-based geoparser: additive enrichment + opportunistic L4 promotion.
     # Source coords stay on `rawData` (full Dataminr dump above), so the
