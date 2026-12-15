@@ -452,7 +452,13 @@ class MailboxGXSource(ABC):
         }
 
     def quarantine_reason(self, record: Any) -> str | None:
+        return None
+
+    def rejection_reason(self, record: Any) -> str | None:
         return newsletter_mailbox.sender_rejection(record["raw"], self.allowed_senders, require_auth=self.require_dkim)
+
+    def files(self, record: Any) -> list[newsletter_mailbox.MessageFile]:
+        return newsletter_mailbox.message_files(record["raw"])
 
     def last_synced(self) -> datetime | None:
         return None

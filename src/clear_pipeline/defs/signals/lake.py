@@ -1,10 +1,17 @@
+import hashlib
 import json
+import mimetypes
+import re
+from pathlib import PurePosixPath
 
 from botocore.exceptions import ClientError
 
 from clear_pipeline.providers.s3 import s3_client
 
 __all__ = ["s3_client", "raw_key", "sidecar_key", "write_raw", "write_json", "read_json", "list_keys"]
+
+_FILES_DIR = "/files/"
+_SAFE_EXT = re.compile(r"[a-z0-9]{1,10}")
 
 
 def raw_key(
@@ -20,6 +27,21 @@ def raw_key(
 
 def sidecar_key(key: str) -> str:
     return f"{key.rsplit('.', 1)[0]}.meta.json"
+
+
+def files_prefix(record_key: str) -> str:
+    return f"{record_key.rsplit('.', 1)[0]}{_FILES_DIR}"
+
+
+def is_file_key(key: str) -> bool:
+    return _FILES_DIR in key
+
+
+def file_key(record_key: str, content: bytes, filename: str | None, content_type: str) -> str:
+    ext = PurePosixPath(filename or "").suffix[1:].lower()
+    if not _SAFE_EXT.fullmatch(ext):
+        ext = (mimetypes.guess_extension(content_type) or ".bin")[1:]
+    return f"{files_prefix(record_key)}{hashlib.sha256(content).hexdigest()}.{ext}"
 
 
 def write_raw(s3, bucket: str, key: str, body: bytes, content_type: str = "application/json") -> None:
@@ -55,6 +77,10 @@ def exists(s3, bucket: str, key: str) -> bool:
             return False
         raise
     return True
+
+
+def copy(s3, bucket: str, key: str, to_key: str) -> None:
+    s3.copy_object(Bucket=bucket, Key=to_key, CopySource={"Bucket": bucket, "Key": key})
 
 
 def delete(s3, bucket: str, key: str) -> None:

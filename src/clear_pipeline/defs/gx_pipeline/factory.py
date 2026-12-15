@@ -1,3 +1,4 @@
+import hashlib
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -101,6 +102,8 @@ def build_gx_source_assets(source: GXSource) -> list:
     raw_ext, raw_content_type = getattr(source, "raw_format", ("json", "application/json"))
     sidecar = getattr(source, "sidecar", None)
     quarantine_reason = getattr(source, "quarantine_reason", None)
+    rejection_reason = getattr(source, "rejection_reason", None)
+    files = getattr(source, "files", None)
     replay_record = getattr(source, "replay_record", None)
     to_silver_inputs = getattr(source, "to_silver_inputs", None)
     extract = getattr(source, "extract", None)
@@ -123,6 +126,44 @@ def build_gx_source_assets(source: GXSource) -> list:
         meta = lake.read_json(s3, bucket, lake.sidecar_key(bronze_row["s3Key"])) or {}
         q_key, previous = _quarantine(s3, bucket, bronze_row["s3Key"], raw, meta, str(e), stage)
         context.log.warning("[%s %s] quarantined %s: %s%s", src, stage, q_key, e, _previously(previous))
+        if files is not None:
+            _copy_files(context, s3, bucket, bronze_row)
+
+    def _store_files(context, s3, bucket: str, key: str, ext_id: str, record) -> tuple[int, int]:
+        if files is None:
+            return 0, 0
+        stored = failed = 0
+        try:
+            found = files(record)
+        except Exception:
+            context.log.exception("[%s bronze] cannot read the files of email %s", src, ext_id)
+            return 0, 1
+        for file in found:
+            try:
+                file_key = lake.file_key(key, file.content, file.filename, file.content_type)
+                lake.write_raw(s3, bucket, file_key, file.content, file.content_type)
+                lake.write_json(s3, bucket, lake.sidecar_key(file_key), {
+                    "filename": file.filename,
+                    "contentType": file.content_type,
+                    "size": len(file.content),
+                    "sha256": hashlib.sha256(file.content).hexdigest(),
+                    "emailSha256": ext_id,
+                    **({"contentId": file.content_id, "altText": file.alt_text} if file.inline else {}),
+                })
+                stored += 1
+            except Exception:
+                context.log.exception("[%s bronze] failed to store a file of email %s", src, ext_id)
+                failed += 1
+        return stored, failed
+
+    def _copy_files(context, s3, bucket: str, bronze_row: dict) -> None:
+        try:
+            for key in lake.list_keys(s3, bucket, lake.files_prefix(bronze_row["s3Key"])):
+                lake.copy(s3, bucket, key, key.replace("raw/", "quarantine/", 1))
+        except Exception:
+            context.log.exception(
+                "[%s] failed to copy the files of email %s to quarantine", src, bronze_row["externalId"],
+            )
 
     def _record_prefix(key: str) -> str:
         return key.rsplit("/", 1)[0] + "/" if content_hash is not None else key.rsplit(".", 1)[0] + "."
@@ -133,7 +174,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         newest: dict[str, str] = {}
         objects = lake.list_objects(s3, bucket, f"quarantine/{src}/")
         for obj in sorted(objects, key=lambda o: (o["LastModified"], o["Key"])):
-            if not obj["Key"].endswith(".meta.json"):
+            if not obj["Key"].endswith(".meta.json") and not lake.is_file_key(obj["Key"]):
                 newest[_record_prefix(obj["Key"])] = obj["Key"]
         records = []
         for key in newest.values():
@@ -160,16 +201,21 @@ def build_gx_source_assets(source: GXSource) -> list:
         context.log.info("[%s bronze] %d records fetched", src, len(records))
 
         if not records:
-            context.add_output_metadata({"records_fetched": 0, "quarantined": 0})
+            context.add_output_metadata({"records_fetched": 0, "quarantined": 0, "rejected": 0})
             return pd.DataFrame(columns=_BRONZE_COLUMNS)
 
         s3, bucket = _s3()
         rows: list[dict] = []
-        written = failed = quarantined = 0
+        written = failed = quarantined = rejected = files_stored = files_failed = 0
         for record in records:
             ext_id = key = None
             try:
                 ext_id = source.external_id(record)
+                rejection = rejection_reason(record) if rejection_reason is not None else None
+                if rejection:
+                    context.log.warning("[%s bronze] rejected email %s, not stored: %s", src, ext_id, rejection)
+                    rejected += 1
+                    continue
                 pub_at = source.published_at(record)
                 revision = content_hash(record) if content_hash is not None else None
                 key = lake.raw_key(src, pub_at, ext_id, revision=revision, ext=raw_ext)
@@ -184,6 +230,9 @@ def build_gx_source_assets(source: GXSource) -> list:
                     lake.write_raw(s3, bucket, key, source.raw_bytes(record), raw_content_type)
                     if meta is not None:
                         lake.write_json(s3, bucket, lake.sidecar_key(key), meta)
+                stored, lost = _store_files(context, s3, bucket, key, ext_id, record)
+                files_stored += stored
+                files_failed += lost
                 rows.append({"externalId": ext_id, "publishedAt": pub_at, "s3Key": key})
                 written += 1
             except Exception as exc:
@@ -218,7 +267,8 @@ def build_gx_source_assets(source: GXSource) -> list:
 
         context.add_output_metadata({
             "records_fetched": len(records), "written": written, "failed": failed,
-            "skipped_unchanged": skipped, "quarantined": quarantined,
+            "skipped_unchanged": skipped, "quarantined": quarantined, "rejected": rejected,
+            **({"files_stored": files_stored, "files_failed": files_failed} if files is not None else {}),
         })
         return pd.DataFrame(rows, columns=_BRONZE_COLUMNS)
 
@@ -944,8 +994,9 @@ def build_gx_source_assets(source: GXSource) -> list:
             if missing:
                 landed.discard(prefix)
                 context.log.info("[%s push] keeps %s in quarantine: %s have no Signal yet", src, q_key, missing)
+        released = (*landed, *(lake.files_prefix(copies[prefix]) for prefix in landed))
         for key in held:
-            if key.startswith(tuple(landed)):
+            if key.startswith(released):
                 lake.delete(s3, bucket, key)
                 context.log.info("[%s push] released %s from quarantine", src, key)
 
@@ -1154,6 +1205,7 @@ def build_gx_source_assets(source: GXSource) -> list:
             """Red run when this run quarantined anything. On `_push`, the last
             asset, so the batch's good records still went all the way through:
             blocking here fails the run without holding anything back."""
+            rejected = 0
             counts = {f"{src}_{stage}": 0 for stage in ("bronze", *(["extract"] if extract else []), "silver")}
             for entry in context.instance.all_logs(
                 context.run.run_id, of_type=dg.DagsterEventType.ASSET_MATERIALIZATION,
@@ -1162,10 +1214,12 @@ def build_gx_source_assets(source: GXSource) -> list:
                 key = materialization.asset_key.to_user_string() if materialization else None
                 if key in counts and "quarantined" in materialization.metadata:
                     counts[key] = materialization.metadata["quarantined"].value
+                if key == f"{src}_bronze" and "rejected" in materialization.metadata:
+                    rejected = materialization.metadata["rejected"].value
             total = sum(counts.values())
             return dg.AssetCheckResult(
-                passed=total == 0, severity=dg.AssetCheckSeverity.ERROR,
-                metadata={"quarantined": total, **{k.removeprefix(f"{src}_"): v for k, v in counts.items()}},
+                passed=total == 0 and rejected == 0, severity=dg.AssetCheckSeverity.ERROR,
+                metadata={"quarantined": total, "rejected": rejected, **{k.removeprefix(f"{src}_"): v for k, v in counts.items()}},
             )
 
         checks.append(_quarantine_check)

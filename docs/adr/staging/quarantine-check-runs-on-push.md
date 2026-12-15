@@ -6,7 +6,9 @@ date: 2026-12-04
 # The `quarantine_empty` check is attached to `_push`, the last asset
 
 A source with the quarantine hook gets a blocking `quarantine_empty` check
-that turns the run red when the run quarantined any record. The check is on
+that turns the run red when the run quarantined any record, or rejected an
+email for its sender ([ADR-0020](../0020-mailbox-files-are-stored-at-bronze.md)).
+The check is on
 `<source>_push`, the last asset of the job, not on bronze, extract or silver.
 
 At that point the batch's good records have already gone all the way to
