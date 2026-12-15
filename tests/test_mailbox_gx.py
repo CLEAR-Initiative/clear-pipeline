@@ -161,6 +161,14 @@ class Harness:
         (event,) = result.asset_materializations_for_node(f"fake_mailbox_{stage}")
         return {k: v.value for k, v in event.metadata.items()}
 
+    def check(self, result, name: str) -> dg.AssetCheckEvaluation:
+        (evaluation,) = [e for e in result.get_asset_check_evaluations() if e.check_name == name]
+        return evaluation
+
+    def files_check(self, result) -> tuple[bool, dg.AssetCheckSeverity, dict]:
+        check = self.check(result, "files_complete")
+        return check.passed, check.severity, {k: v.value for k, v in check.metadata.items()}
+
 
 def _png(width: int, height: int) -> bytes:
     out = io.BytesIO()
@@ -228,7 +236,7 @@ def test_a_rejected_email_does_not_hold_the_good_ones_or_the_cursor(h):
     h.folder.add("07_forged_sender", "02_single_incident")
     result = h.run(FakeMailboxGXSource(require_dkim=True))
 
-    (check,) = [e for e in result.get_asset_check_evaluations() if e.check_name == "quarantine_empty"]
+    check = h.check(result, "quarantine_empty")
     assert not check.passed
     assert check.metadata["rejected"].value == 1
     assert check.metadata["quarantined"].value == 0
@@ -251,6 +259,9 @@ def test_an_attachment_is_stored_next_to_its_email_with_its_sidecar(h):
         "filename": "Weekly List.XLSX", "contentType": XLSX, "size": 8, "sha256": file_sha, "emailSha256": email_sha,
     }
     assert h.bronze(result)["files_stored"] == 1
+    assert h.files_check(result) == (
+        True, dg.AssetCheckSeverity.WARN, {"files_failed": 0, "bronze": 0, "silver": 0},
+    )
 
 
 def test_an_inline_image_with_information_is_stored_and_template_decoration_is_not(h):
@@ -371,6 +382,9 @@ def test_a_failed_file_write_is_logged_with_the_emails_hash_and_keeps_the_email(
     assert h.stored() == ["good.xlsx"]
     assert any("file" in line and digest in line for line in h.logs)
     assert h.bronze(result)["files_failed"] == 1
+    assert h.files_check(result) == (
+        False, dg.AssetCheckSeverity.WARN, {"files_failed": 1, "bronze": 1, "silver": 0},
+    )
 
 
 def test_files_that_cannot_be_read_from_the_email_do_not_drop_it(h):
@@ -401,6 +415,12 @@ def test_a_failed_file_copy_is_counted_and_does_not_stop_the_other_copies(h):
     assert len(h.quarantine()) == 1
     assert sorted(k.rsplit(".", 1)[1] for k in h.files("quarantine")) == ["json", "json", "json", "xlsx", "xlsx"]
     assert h.metadata(result, "silver")["files_failed"] == 1
+    assert h.files_check(result) == (
+        False, dg.AssetCheckSeverity.WARN, {"files_failed": 1, "bronze": 0, "silver": 1},
+    )
+    assert {e.check_name for e in result.get_asset_check_evaluations() if not e.passed} == {
+        "files_complete", "quarantine_empty",
+    }
     assert any("file" in line and hashlib.sha256(raw).hexdigest() in line for line in h.logs)
     assert h.cursor() == "7:1"
 

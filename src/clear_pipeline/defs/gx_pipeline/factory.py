@@ -1,7 +1,7 @@
 import uuid
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import dagster as dg
 import pandas as pd
@@ -1206,27 +1206,44 @@ def build_gx_source_assets(source: GXSource) -> list:
 
     checks = [_bronze_check, _silver_check, _classify_check, _geo_check, _temporal_check, _gold_check]
 
+    def _stage_counts(context: dg.AssetCheckExecutionContext, metadata_key: str) -> dict[str, int]:
+        counts = {stage: 0 for stage in ("bronze", *(["extract"] if extract else []), "silver")}
+        for entry in context.instance.all_logs(
+            context.run.run_id, of_type=dg.DagsterEventType.ASSET_MATERIALIZATION,
+        ):
+            materialization = entry.asset_materialization
+            if materialization is None or metadata_key not in materialization.metadata:
+                continue
+            stage = materialization.asset_key.to_user_string().removeprefix(f"{src}_")
+            if stage in counts:
+                counts[stage] = cast("int", materialization.metadata[metadata_key].value)
+        return counts
+
+    if files is not None:
+        @dg.asset_check(
+            asset=_push, name="files_complete",
+            description="Warns when this run could not store a file of an email, or copy it to quarantine.",
+        )
+        def _files_check(context: dg.AssetCheckExecutionContext) -> dg.AssetCheckResult:
+            counts = _stage_counts(context, "files_failed")
+            total = sum(counts.values())
+            return dg.AssetCheckResult(
+                passed=total == 0, severity=dg.AssetCheckSeverity.WARN, metadata={"files_failed": total, **counts},
+            )
+
+        checks.append(_files_check)
+
     if can_quarantine:
         @dg.asset_check(asset=_push, blocking=True, name="quarantine_empty")
         def _quarantine_check(context: dg.AssetCheckExecutionContext) -> dg.AssetCheckResult:
             """Red run when this run quarantined anything. On `_push`, the last
             asset, so the batch's good records still went all the way through:
             blocking here fails the run without holding anything back."""
-            rejected = 0
-            counts = {f"{src}_{stage}": 0 for stage in ("bronze", *(["extract"] if extract else []), "silver")}
-            for entry in context.instance.all_logs(
-                context.run.run_id, of_type=dg.DagsterEventType.ASSET_MATERIALIZATION,
-            ):
-                materialization = entry.asset_materialization
-                key = materialization.asset_key.to_user_string() if materialization else None
-                if key in counts and "quarantined" in materialization.metadata:
-                    counts[key] = materialization.metadata["quarantined"].value
-                if key == f"{src}_bronze" and "rejected" in materialization.metadata:
-                    rejected = materialization.metadata["rejected"].value
-            total = sum(counts.values())
+            counts = _stage_counts(context, "quarantined")
+            total, rejected = sum(counts.values()), _stage_counts(context, "rejected")["bronze"]
             return dg.AssetCheckResult(
                 passed=total == 0 and rejected == 0, severity=dg.AssetCheckSeverity.ERROR,
-                metadata={"quarantined": total, "rejected": rejected, **{k.removeprefix(f"{src}_"): v for k, v in counts.items()}},
+                metadata={"quarantined": total, "rejected": rejected, **counts},
             )
 
         checks.append(_quarantine_check)

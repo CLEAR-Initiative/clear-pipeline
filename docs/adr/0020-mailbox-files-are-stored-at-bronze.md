@@ -53,13 +53,16 @@ The rules apply to every source built on `MailboxGXSource`.
 5. **Rejected sender.** Store no email and no file. Log the email's sha256 and a
    reason code: `multiple_from`, `not_allowlisted`, `no_auth` or `auth_fail`. The
    log does not hold the sender's address. When a replay rejects an email, bronze
-   deletes its copy and its files from `quarantine/`. The run still turns red: `quarantine_empty` fails, and its metadata
-   counts `rejected` apart from `quarantined`.
+   deletes its copy and its files from `quarantine/`. The run still turns red:
+   `quarantine_empty` fails, and its metadata counts `rejected` apart from
+   `quarantined`.
 6. **Failed write.** When a file cannot be stored or copied, log the email's
    sha256 and continue with the other files and the email. The stage where it
    failed counts it in its `files_failed` metadata. Bronze counts the files that it
    cannot store. Extract and silver count the objects that they cannot copy to
-   `quarantine/`.
+   `quarantine/`. The asset check `files_complete`, on `_push`, then fails with
+   severity WARN and shows the count of each stage. It does not block: the run
+   keeps the result it has without this check.
 
 ## Why
 

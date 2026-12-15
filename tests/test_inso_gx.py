@@ -1,5 +1,7 @@
+import email
 import json
 from dataclasses import dataclass
+from email import policy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -410,6 +412,21 @@ def test_a_quarantined_email_keeps_its_bytes_for_replay(h):
     h.run()
     (key,) = [k for k in h.s3.objects if k.startswith("quarantine/inso/") and k.endswith(".eml")]
     assert h.s3.objects[key] == _eml("05_missing_serial")
+
+
+def test_a_failed_quarantine_copy_at_extract_fails_the_files_check_as_a_warning(h):
+    msg = email.message_from_bytes(_eml("05_missing_serial"), policy=policy.default)
+    msg.make_mixed()
+    msg.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="map.pdf")
+    h.folder.messages = [(1, msg.as_bytes())]
+    with patch.object(h.s3, "copy_object", side_effect=OSError("S3 down")):
+        result = h.run()
+
+    check = h.check(result, "files_complete")
+    assert (check.passed, check.severity) == (False, dg.AssetCheckSeverity.WARN)
+    assert {k: v.value for k, v in check.metadata.items()} == {
+        "files_failed": 2, "bronze": 0, "extract": 2, "silver": 0,
+    }
 
 
 def test_a_forged_sender_is_stored_nowhere_but_the_good_ones_go_through(h):
