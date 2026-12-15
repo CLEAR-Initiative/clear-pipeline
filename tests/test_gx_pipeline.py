@@ -173,6 +173,9 @@ class FakeS3:
     def delete_object(self, Bucket, Key):
         self.objects.pop(Key, None)
 
+    def copy_object(self, Bucket, Key, CopySource):
+        self.put_object(Bucket, Key, self.objects[CopySource["Key"]])
+
     def get_paginator(self, _op_name):
         objects = self.objects
         self_ = self

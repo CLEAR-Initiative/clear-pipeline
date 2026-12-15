@@ -1,5 +1,7 @@
+import email
 import json
 from dataclasses import dataclass
+from email import policy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -386,7 +388,6 @@ def test_an_unusable_classification_fails_the_run_and_pushes_nothing(h, answer):
 
 
 @pytest.mark.parametrize("name, stage, reason", [
-    pytest.param("07_forged_sender", "bronze", "no Authentication-Results header", id="forged-sender"),
     pytest.param("05_missing_serial", "extract", "missing label(s): SERIAL #", id="missing-serial"),
     pytest.param("06_unknown_country", "extract", "'Republic of Chad' matches no country location", id="unknown-country"),
 ])
@@ -413,13 +414,41 @@ def test_a_quarantined_email_keeps_its_bytes_for_replay(h):
     assert h.s3.objects[key] == _eml("05_missing_serial")
 
 
-def test_a_sender_off_the_allowlist_is_quarantined(h):
+def test_a_failed_quarantine_copy_at_extract_fails_the_files_check_as_a_warning(h):
+    msg = email.message_from_bytes(_eml("05_missing_serial"), policy=policy.default)
+    msg.make_mixed()
+    msg.add_attachment(b"%PDF", maintype="application", subtype="pdf", filename="map.pdf")
+    h.folder.messages = [(1, msg.as_bytes())]
+    with patch.object(h.s3, "copy_object", side_effect=OSError("S3 down")):
+        result = h.run()
+
+    check = h.check(result, "files_complete")
+    assert (check.passed, check.severity) == (False, dg.AssetCheckSeverity.WARN)
+    assert {k: v.value for k, v in check.metadata.items()} == {
+        "files_failed": 2, "bronze": 0, "extract": 2, "silver": 0,
+    }
+
+
+def test_a_forged_sender_is_stored_nowhere_but_the_good_ones_go_through(h):
+    h.folder.add("02_single_incident", "07_forged_sender")
+    result = h.run()
+
+    check = h.check(result, "quarantine_empty")
+    assert not check.passed
+    assert check.metadata["rejected"].value == 1
+    assert check.metadata["quarantined"].value == 0
+    assert h.quarantine() == {}
+    assert _eml("07_forged_sender") not in h.s3.objects.values()
+    assert [c["externalId"] for c in h.created] == ["inso:SDN/Khartoum/IR/20261410/R1:1"]
+    assert h.cursor == "7:2"
+
+
+def test_a_sender_off_the_allowlist_is_rejected(h):
     raw = _eml("02_single_incident").replace(SENDER.encode(), b"spoof@security-reports.example")
     h.folder.messages = [(1, raw)]
     result = h.run()
-    assert not h.check(result, "quarantine_empty").passed
-    (sidecar,) = h.quarantine().values()
-    assert "not allowlisted" in sidecar["reason"]
+    assert h.check(result, "quarantine_empty").metadata["rejected"].value == 1
+    assert h.s3.objects == {}
     assert h.created == []
 
 
@@ -428,9 +457,9 @@ def test_dkim_signed_by_another_domain_is_not_a_pass(h):
         b"dkim=pass\n header.d=security-reports.example", b"dkim=pass\n header.d=attacker.example",
     ).replace(b"dmarc=pass", b"dmarc=fail")
     h.folder.messages = [(1, raw)]
-    h.run()
-    (sidecar,) = h.quarantine().values()
-    assert "no aligned DKIM or DMARC pass" in sidecar["reason"]
+    result = h.run()
+    assert h.check(result, "quarantine_empty").metadata["rejected"].value == 1
+    assert h.s3.objects == {}
 
 
 def test_dkim_can_be_relaxed_by_configuration(h):

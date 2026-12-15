@@ -23,6 +23,7 @@ from clear_pipeline.providers.clear_api import (
     get_locations_by_level,
     get_source_id_by_name,
 )
+from clear_pipeline.defs.gx_pipeline import mailbox_files
 from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
 from clear_pipeline.providers.classify import SignalClassification
 from clear_pipeline.providers.signal import build_signal_input
@@ -451,8 +452,11 @@ class MailboxGXSource(ABC):
             "raw": raw,
         }
 
-    def quarantine_reason(self, record: Any) -> str | None:
+    def rejection_reason(self, record: Any) -> str | None:
         return newsletter_mailbox.sender_rejection(record["raw"], self.allowed_senders, require_auth=self.require_dkim)
+
+    def files(self, record: Any) -> list[mailbox_files.MessageFile]:
+        return mailbox_files.message_files(record["raw"])
 
     def last_synced(self) -> datetime | None:
         return None
