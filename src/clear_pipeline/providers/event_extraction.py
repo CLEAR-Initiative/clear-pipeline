@@ -123,13 +123,21 @@ def extracted_signal_fields(event: ExtractedEvent, reference_ts: str | None = No
             out["startDateAccuracy"] = _ACCURACY_MAP[event.start_date_accuracy]
     elif event.start_date is not None:
         logger.info("[extract] dropping start_date %r (unreadable or implausible)", event.start_date)
-    end_ok = event.end_date is not None and iso_date_period(event.end_date) is not None
+    end_period = iso_date_period(event.end_date) if event.end_date is not None else None
+    start_period = iso_date_period(event.start_date) if start_ok and event.start_date else None
+    end_ok = end_period is not None and (
+        start_period is None or end_period[1].date() >= start_period[0].date()
+    )
     if end_ok:
         out["endDate"] = event.end_date
         if event.end_date_accuracy:
             out["endDateAccuracy"] = _ACCURACY_MAP[event.end_date_accuracy]
     elif event.end_date is not None:
-        logger.info("[extract] dropping end_date %r (unreadable)", event.end_date)
+        logger.info(
+            "[extract] dropping end_date %r (unreadable or before start_date %r)",
+            event.end_date,
+            event.start_date,
+        )
     if event.event_magnitude is not None:
         out["magnitude"] = event.event_magnitude
     if event.magnitude_unit:

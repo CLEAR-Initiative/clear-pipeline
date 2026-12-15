@@ -420,10 +420,9 @@ def plausible_onset(value: str, reference_ts: str | None) -> bool:
         return True
     ref = _onset_reference_dt(reference_ts)
     earliest_ok = ref - timedelta(days=_MAX_ONSET_LOOKBACK_DAYS)
-    first, last, timed = period
-    if timed or first == last:
-        return _within_window((first, not timed), earliest_ok, ref)
-    return last.date() >= earliest_ok.date() and first.date() <= ref.date()
+    first, _, timed = period
+    return _within_window((first, not timed), earliest_ok, ref)
+
 
 def _parse_onset_candidate(value: str) -> tuple[datetime, bool] | None:
     """An onset as stored or returned, with whether it stated a time.
