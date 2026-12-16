@@ -302,6 +302,7 @@ TRANSIENT_LLM_ERRORS: tuple[type[BaseException], ...] = (
 # outage, a refused key, exhausted credits. NOT a per-input 4xx (context too long,
 # rejected content): that would fail every run on the same signal, never retired.
 _LLM_UNAVAILABLE_ERRORS: tuple[type[BaseException], ...] = (
+    LLMUnavailableError,
     *TRANSIENT_LLM_ERRORS,
     anthropic.AuthenticationError,
     anthropic.PermissionDeniedError,

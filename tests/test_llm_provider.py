@@ -376,6 +376,18 @@ class TestAccountRefusal:
         assert fb.complete_text(system="", user="") == "F"
         assert f.calls == 1
 
+    def test_the_wrapper_is_itself_unavailable(self):
+        assert is_llm_unavailable(LLMUnavailableError("haiku: credit balance is too low"))
+
+    def test_a_bad_reply_is_not_unavailable(self):
+        from clear_pipeline.providers.llm import (
+            TruncatedResponseError,
+            UnusableResponseError,
+        )
+        assert not is_llm_unavailable(EmptyResponseError("empty"))
+        assert not is_llm_unavailable(UnusableResponseError("no json"))
+        assert not is_llm_unavailable(TruncatedResponseError("cut off"))
+
     def test_refusal_leaves_the_breaker_closed(self):
         p = _account_provider("haiku", provider="anthropic", account="acct", tag="P",
                               fail_times=2, exc=_anthropic_400(_CREDIT_400))
