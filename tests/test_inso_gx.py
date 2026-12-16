@@ -250,7 +250,7 @@ def test_casualties_are_the_injured_when_no_death_count_is_given(h):
     assert [(i["killed"], c) for i, c in incidents if i["injured"] == 1] == [(None, 1)]
 
 
-def test_the_year_comes_from_the_email_and_rolls_back_across_new_year(h):
+def test_the_year_rolls_back_across_new_year(h):
     h.folder.add("03_new_year")
     h.run()
     assert _signal(h, "inso:SDN/Kassala/IR/20270201/R1:1")["startDate"] == "2026-12-30"
@@ -348,12 +348,11 @@ def test_each_report_and_alert_type_becomes_signals(h, name, signal_ids):
     assert {c["externalId"] for c in h.created} == signal_ids
 
 
-def test_a_report_forwarded_a_year_late_is_quarantined_not_misdated(h):
+def test_a_report_forwarded_a_year_late_keeps_the_year_of_its_date_and_time(h):
     raw = _eml("02_single_incident").replace(b"14 Oct 2026 16:05", b"14 Oct 2027 16:05")
     h.folder.messages = [(1, raw)]
-    assert not h.run().success
-    (sidecar,) = h.quarantine().values()
-    assert "year" in sidecar["reason"] and h.created == []
+    assert h.run().success
+    assert _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")["startDate"] == "2026-10-14"
 
 
 def test_the_year_comes_from_the_email_date_without_a_report_date(h):

@@ -154,20 +154,13 @@ def test_an_incident_taken_from_the_analysis_is_accepted():
     assert [i.source_text for i in _read("08_report_correction", answer).incidents][1] == sentence
 
 
-@pytest.mark.parametrize("report_date, start_day, start_month", [
-    pytest.param("2026-03-10", 2, 10, id="day-and-month-swapped"),
-    pytest.param("2025-10-22", 22, 10, id="wrong-year"),
-    pytest.param("2026-10-22", 2, 11, id="update-keeps-the-date-of-the-first-alert"),
+@pytest.mark.parametrize("reported, sent, day, month, expected", [
+    pytest.param(date(2025, 10, 22), date(2026, 11, 2), 22, 10, date(2025, 10, 22), id="forwarded-a-year-late"),
+    pytest.param(date(2026, 10, 22), date(2026, 11, 2), 2, 11, date(2026, 11, 2), id="update-keeps-the-date-of-the-first-alert"),
+    pytest.param(date(2027, 1, 2), date(2027, 1, 2), 30, 12, date(2026, 12, 30), id="december-incident-in-a-january-report"),
 ])
-def test_an_incident_whose_year_the_report_and_the_email_disagree_on_is_refused(report_date, start_day, start_month):
-    answer = {**_answer("09_alert"), "report_date": report_date}
-    answer["incidents"][0].update(start_day=start_day, start_month=start_month)
-    raw = _eml("09_alert").replace(b"Thu, 22 Oct 2026", b"Mon, 02 Nov 2026")
-    with (
-        patch.object(inso, "make_llm_provider", return_value=FakeLLM(answer)),
-        pytest.raises(InsoParseError, match="year"),
-    ):
-        inso.read_email(inso.parse(raw))
+def test_the_year_of_an_incident_comes_from_the_date_and_time_of_the_report(reported, sent, day, month, expected):
+    assert _dates(reported, sent, start_day=day, start_month=month).start == expected
 
 
 def test_a_list_item_is_quoted_with_the_sentence_that_introduces_the_list():
@@ -239,11 +232,11 @@ def test_a_casualty_figure_the_text_does_not_state_is_refused(field, text, words
         _read_incident(text, **{field: count, f"{field}_words": words})
 
 
-def _dates(reported: date, **when) -> inso.IncidentDates:
+def _dates(reported: date, sent: date | None = None, **when) -> inso.IncidentDates:
     incident = inso.Incident(
         source_text="x", title="x", description="x", event_type="attack", relevance="RELEVANT", **when,
     )
-    return inso.incident_dates(incident, reported)
+    return inso.incident_dates(incident, reported, sent or reported)
 
 
 def test_a_leap_day_before_a_non_leap_report_rolls_back_to_the_leap_year():

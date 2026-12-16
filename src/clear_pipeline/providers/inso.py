@@ -239,9 +239,7 @@ def _check_answer(report: InsoReport, answer: EmailAnswer) -> None:
     for ordinal, incident in enumerate(answer.incidents, start=1):
         try:
             _check_incident(incident, text)
-            dates = incident_dates(incident, sent)
-            if answer.report_date and incident_dates(incident, answer.report_date) != dates:
-                raise InsoParseError(f"its year differs between the report ({answer.report_date}) and the email ({sent})")
+            incident_dates(incident, answer.report_date or sent, sent)
         except InsoParseError as e:
             raise InsoParseError(f"incident {ordinal}: {e}") from e
 
@@ -311,21 +309,21 @@ def _partial(day: int | None, month: int | None, year: int, which: str) -> tuple
         raise InsoParseError(f"impossible incident date {day}/{month}") from e
 
 
-def _year_of(day: int | None, month: int | None, reported: date) -> int:
-    cutoff = reported + _YEAR_ROLLBACK_SLACK
-    if month is None or cutoff.year > reported.year:
+def _year_of(day: int | None, month: int | None, reported: date, sent: date) -> int:
+    if month is None:
         return reported.year
-    after_cutoff = (month, 1 if day is None else day) > (cutoff.month, cutoff.day)
+    cutoff = sent + _YEAR_ROLLBACK_SLACK
+    after_cutoff = (reported.year, month, 1 if day is None else day) > (cutoff.year, cutoff.month, cutoff.day)
     return reported.year - 1 if after_cutoff else reported.year
 
 
-def incident_dates(incident: Incident, reported: date) -> IncidentDates:
+def incident_dates(incident: Incident, reported: date, sent: date) -> IncidentDates:
     start = _partial(
         incident.start_day, incident.start_month,
-        _year_of(incident.start_day, incident.start_month, reported), "start",
+        _year_of(incident.start_day, incident.start_month, reported, sent), "start",
     )
     if start is None:
-        end_year = _year_of(incident.end_day, incident.end_month, reported)
+        end_year = _year_of(incident.end_day, incident.end_month, reported, sent)
     else:
         crosses_new_year = incident.end_month is not None and incident.end_month < start[0].month
         end_year = start[0].year + 1 if crosses_new_year else start[0].year
@@ -378,7 +376,7 @@ def build_inso_signal_inputs(
         **answer.model_dump(mode="json", exclude={"incidents", "analysis_text"}),
     }
     for ordinal, incident in enumerate(incidents, start=1):
-        when = incident_dates(incident, sent)
+        when = incident_dates(incident, answer.report_date or sent, sent)
         input_data: dict = {
             "sourceId": source_id,
             "externalId": external_id(answer.serial, ordinal),
