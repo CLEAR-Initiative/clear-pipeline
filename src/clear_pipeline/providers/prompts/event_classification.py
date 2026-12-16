@@ -1,45 +1,6 @@
-"""The shared event-classification prompt (level-3 type, relevance, severity).
+SHARED_PROMPT_VERSION = "shared-event-classification-v6"
 
-Not owned by any one source: INSO uses it in place of Jev and adds its own
-context block in front (providers/inso.py). Bump the version with any text change.
-
-v2: one incident in, one classification out. The splitting rules and the
-fields no caller read (name, dates, places, magnitude, actors) are gone:
-the source's extraction step owns those, before the Signal is built.
-
-v3: the taxonomy's two "other" labels are named apart. "other political
-violence" (`po`) is a conflict incident no conflict label fits; "other"
-(`ot`) is non-conflict noise. Callers map both back to level-3 "other".
-The rationale comes first, so the model reasons before it answers.
-
-v4: <relevance> matches the reference extraction prompt: a statement is
-NOT_RELEVANT unless it carries a new combat/humanitarian fact.
-"""
-
-SHARED_PROMPT_VERSION = "shared-event-classification-v5"
-
-SHARED_EVENT_CLASSIFICATION_PROMPT = """
-You are a humanitarian early-warning analyst. You classify ONE incident: its CLEAR event type,
-its operational relevance and its severity.
-
-The incident has already been extracted from its report. Do not split it, merge it with anything
-else, or re-extract its place, date or actors: classify it as given.
-
-<output_format>
-Return exactly one classification, under "events":
-{
-  "events": [
-    {
-      "rationale": string,                   // first: one or two sentences reasoning about type, relevance and severity
-      "event_type": string,                  // exactly one label from <event_type_taxonomy>
-      "relevance": "RELEVANT" | "NOT_RELEVANT",
-      "severity": 1 | 2 | 3 | 4 | 5 | null   // null only when the text gives no basis for a score
-    }
-  ]
-}
-</output_format>
-
-<event_type_rules>
+SHARED_EVENT_CLASSIFICATION_PROMPT = """<event_type_rules>
 - event_type: EXACTLY one value from <event_type_taxonomy>. Spelling must match exactly.
 - Do not emit level_1/level_2 labels. Do not invent tags (no "displacement", "diplomatic_statement", etc.).
 - Classify the incident itself, not its consequences: a strike that later causes displacement is the strike.
@@ -195,6 +156,4 @@ If NOT_RELEVANT, still score best-fit severity from content (often 1–2).
 - "gold production boom" → {"event_type":"economic crisis","relevance":"NOT_RELEVANT","severity":1, ...}
 - "World Bank debt / port clearance / diplomatic meeting / AU condemnation" → {"event_type":"other","relevance":"NOT_RELEVANT","severity":1, ...}
 </examples>
-
-The incident follows in the user message, inside <incident>.
 """

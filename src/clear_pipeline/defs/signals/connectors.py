@@ -433,7 +433,7 @@ class InsoConnector:
             title=created.get("title") or "",
             timestamp=created.get("publishedAt") or record.published_at,
             description=created.get("description"),
-            location_name=record.country_raw,
+            location_name=next((c["name"] for c in created.get("countries") or []), None),
             url=created.get("url"),
         )
 

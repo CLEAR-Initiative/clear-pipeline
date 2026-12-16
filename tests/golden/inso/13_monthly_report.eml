@@ -1,0 +1,18 @@
+Authentication-Results: mx.mailbox.example; dkim=pass
+ header.d=security-reports.example header.s=s1; dmarc=pass (p=reject)
+ header.from=security-reports.example; spf=pass
+From: SECURITY_REPORTS <reports@security-reports.example>
+To: ingest@clear-pipeline.example
+Subject: [SYNTHETIC] Sudan: monthly report, October 2026
+Date: Mon, 02 Nov 2026 06:00:00 +0000
+Message-ID: <synthetic-13_monthly_report@security-reports.example>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+MIME-Version: 1.0
+
+<html><head><style>body { font-family: Arial; } .banner { color: #ffffff; }</style></head><body>
+<h1>MONTHLY REPORT</h1>
+
+<h3>Overview</h3><p>Forty incidents affected NGOs in October 2026, more than in September.</p>
+<p>SYNTHETIC TEST FIXTURE - not a real security report</p>
+</body></html>

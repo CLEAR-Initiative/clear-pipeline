@@ -25,6 +25,7 @@ ROW = {
     "originLocation": None,
     "generalLocation": None,
     "destinationLocation": None,
+    "countries": [{"id": "loc-sd", "name": "Sudan"}],
 }
 
 
@@ -47,11 +48,15 @@ def test_inso_is_a_locating_source():
     assert isinstance(InsoConnector(), LocatingSource)
 
 
-def test_view_carries_the_header_country_as_written():
-    assert _view().location_name == "Republic of Sudan"
+def test_view_carries_the_country_of_the_signal():
+    assert _view().location_name == "Sudan"
 
 
-def test_locate_reads_the_incident_text_inside_the_report_country():
+def test_a_signal_without_a_country_is_left_unlocated():
+    assert InsoConnector().project(REPORT, {**ROW, "countries": []}).location_name is None
+
+
+def test_locate_reads_the_incident_text_inside_the_signal_country():
     result, locate, _ = _locate(_view())
     assert result == "sd-nd-tawila"
     locate.assert_called_once_with(ROW["title"], ROW["description"], "Sudan", country_code="sd", plan=False)

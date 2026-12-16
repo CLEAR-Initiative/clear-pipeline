@@ -1,0 +1,28 @@
+{
+  "email_type": "REPORT_CORRECTION",
+  "serial": "SDN/Darfur/IR/20262010/R1-C",
+  "country": "Republic of Sudan",
+  "report_date": "2026-10-20",
+  "incidents": [
+    {
+      "start_day": 18,
+      "start_month": 10,
+      "admin1": null,
+      "locality": null,
+      "place": "El Fasher",
+      "event_actors": [
+        "RSF"
+      ],
+      "killed": 3,
+      "injured": 21,
+      "source_text": "On 18 October, the RSF shelled a market in El Fasher, North Darfur. Three civilians were killed and twenty-one were injured.",
+      "title": "RSF shelling of El Fasher market",
+      "description": "On 18 October, the RSF shelled a market in El Fasher, North Darfur. Three civilians were killed and twenty-one were injured.",
+      "rationale": "r",
+      "event_type": "shelling / artillery / missile attack",
+      "relevance": "RELEVANT",
+      "severity": 4
+    }
+  ],
+  "analysis_text": "On 02 October, a drone strike on Kutum killed five civilians. Shelling of markets is likely to continue. NGOs should avoid markets in El Fasher."
+}

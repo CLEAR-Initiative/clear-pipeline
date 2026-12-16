@@ -27,8 +27,8 @@ def _eml(name: str) -> bytes:
     return (GOLDEN / f"{name}.eml").read_bytes()
 
 
-def _incidents(name: str) -> dict:
-    return json.loads((GOLDEN / f"{name}.incidents.json").read_text())
+def _answer(name: str) -> dict:
+    return json.loads((GOLDEN / f"{name}.answer.json").read_text())
 
 
 @dataclass
@@ -48,22 +48,26 @@ class FakeFolder:
 
 class FakeLLM:
     def __init__(self):
-        self.extractions = {inso.parse(_eml(n)).information: _incidents(n) for n in
-                            ("01_multi_incident", "02_single_incident", "03_new_year", "04_html_only")}
-        self.classifications: dict[str, dict] = {}
+        single = _answer("02_single_incident")
+        self.answers: dict[str, dict] = {
+            **{p.name.removesuffix(".answer.json"): json.loads(p.read_text()) for p in GOLDEN.glob("*.answer.json")},
+            "05_missing_serial": {**single, "serial": None},
+            "06_unknown_country": {**single, "serial": "TCD/Ouaddai/IR/20261410/R1", "country": "Republic of Chad"},
+            "07_forged_sender": {**single, "serial": "SDN/Khartoum/IR/20261410/R9"},
+        }
+        self.texts = {inso.parse(_eml(name)).text: name for name in self.answers}
         self.calls: list[str] = []
-        self.classify_inputs: list[str] = []
+        self.down = False
 
-    def complete_structured(self, *, system, user, schema, **_):
-        if schema is inso.IncidentList:
-            self.calls.append("extract")
-            return schema.model_validate(self.extractions[user.removeprefix("<information>\n").removesuffix("\n</information>")])
-        self.calls.append("classify")
-        self.classify_inputs.append(user)
-        for fragment, answer in self.classifications.items():
-            if fragment in user:
-                return schema.model_validate(answer)
-        return schema.model_validate({"events": [{"event_type": "attack", "relevance": "RELEVANT", "severity": 3}]})
+    def incident(self, name: str) -> dict:
+        return self.answers[name]["incidents"][0]
+
+    def complete_structured(self, *, user, schema, **_):
+        if self.down:
+            raise RuntimeError("LLM down")
+        (name,) = [name for text, name in self.texts.items() if text in user]
+        self.calls.append(name)
+        return schema.model_validate(self.answers[name])
 
 
 class Harness:
@@ -76,6 +80,7 @@ class Harness:
         self.llm = FakeLLM()
         self.created: list[dict] = []
         self.fail_s3_writes = False
+        self.fail_silver = False
         self.fail_raw_for: bytes | None = None
         self.source = InsoGXSource()
         defs_list = build_gx_source_assets(self.source)
@@ -85,6 +90,11 @@ class Harness:
     def _create(self, data):
         self.created.append(data)
         return {"id": f"sig-{len(self.created)}", **data}
+
+    def _source_id(self, name):
+        if self.fail_silver:
+            raise RuntimeError("clear-api down")
+        return "src-inso"
 
     def _put(self, Bucket, Key, Body, **kw):
         if self.fail_s3_writes and Key.startswith("raw/"):
@@ -102,7 +112,7 @@ class Harness:
             patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", self.warehouse),
             patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", self.catalog_uri),
             patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=self._create),
-            patch.object(sources, "get_source_id_by_name", return_value="src-inso"),
+            patch.object(sources, "get_source_id_by_name", side_effect=self._source_id),
             patch.object(sources, "get_locations_by_level", return_value=L0),
             patch.object(sources.settings, "inso_allowed_senders", f"{SENDER}, other@security-reports.example"),
             patch.object(sources.settings, "inso_require_dkim", require_dkim),
@@ -171,8 +181,8 @@ def test_an_incident_signal_carries_its_own_place_date_and_casualties(h):
     assert market["countryIds"] == ["loc-sd"]
     assert market["rawData"]["incident"]["source_text"].endswith("nine injuries among civilians.")
     assert market["casualties"] == 4
-    assert market["rawData"]["report"]["analysis"].startswith("Mid-October confirmed")
     assert market["rawData"]["report"]["serial"] == "SDN/Darfur/IR/20262010/R1"
+    assert "Mid-October confirmed" not in json.dumps(market)
     assert not any("Kutum" in _signal(h, x)["description"] for x in h.gold)
 
 
@@ -214,8 +224,7 @@ def test_the_year_comes_from_the_email_and_rolls_back_across_new_year(h):
 
 
 def test_an_incident_over_several_days_has_an_end_date_whose_year_follows_the_start(h):
-    information = inso.parse(_eml("03_new_year")).information
-    h.llm.extractions[information]["incidents"][0].update(end_day=2, end_month=1)
+    h.llm.incident("03_new_year").update(end_day=2, end_month=1)
     h.folder.add("03_new_year")
     h.run()
     signal = _signal(h, "inso:SDN/Kassala/IR/20270201/R1:1")
@@ -224,18 +233,15 @@ def test_an_incident_over_several_days_has_an_end_date_whose_year_follows_the_st
 
 
 def test_a_month_only_date_is_the_first_of_the_month_at_month_accuracy(h):
-    information = inso.parse(_eml("02_single_incident")).information
-    h.llm.extractions[information]["incidents"][0].update(start_day=None)
+    h.llm.incident("02_single_incident").update(start_day=None)
     h.folder.add("02_single_incident")
     h.run()
     signal = _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")
     assert (signal["startDate"], signal["startDateAccuracy"]) == ("2026-10-01", "MONTH")
-    assert "<date>2026-10</date>" in h.llm.classify_inputs[0]
 
 
 def test_an_incident_with_no_stated_date_has_no_date_not_the_report_date(h):
-    information = inso.parse(_eml("02_single_incident")).information
-    h.llm.extractions[information]["incidents"][0].update(start_day=None, start_month=None)
+    h.llm.incident("02_single_incident").update(start_day=None, start_month=None)
     h.folder.add("02_single_incident")
     h.run()
     signal = _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")
@@ -245,8 +251,7 @@ def test_an_incident_with_no_stated_date_has_no_date_not_the_report_date(h):
 
 @pytest.mark.parametrize("field", ["killed", "injured"])
 def test_a_negative_casualty_count_fails_the_run_and_pushes_nothing(h, field):
-    information = inso.parse(_eml("02_single_incident")).information
-    h.llm.extractions[information]["incidents"][0][field] = -1
+    h.llm.incident("02_single_incident")[field] = -1
     h.folder.add("02_single_incident")
     result = h.run()
     assert not result.success
@@ -258,53 +263,68 @@ def _extracted(h) -> dict[str, dict]:
     return {k: json.loads(v) for k, v in h.s3.objects.items() if k.startswith("extracted/inso/")}
 
 
-def test_the_extraction_is_stored_per_prompt_version_with_what_it_left_uncovered(h):
+def test_the_answer_is_stored_per_prompt_version_with_the_analysis_text(h):
     h.folder.add("01_multi_incident")
     assert h.run().success
     ((key, stored),) = _extracted(h).items()
-    assert key.endswith(f"/{inso.EXTRACTION_PROMPT_VERSION}.json")
+    assert key.endswith(f"/{inso.EMAIL_PROMPT_VERSION}.json")
     assert [i["title"] for i in stored["incidents"]][0] == "RSF shelling of El Fasher city market"
-    assert stored["uncovered"] == ""
+    assert stored["analysis_text"].startswith("Mid-October confirmed")
 
 
-def test_a_rerun_reads_the_stored_extraction_instead_of_calling_the_model(h):
+def test_a_rerun_reads_the_stored_answer_instead_of_calling_the_model(h):
     h.folder.add("02_single_incident")
-    h.llm.classifications = {"On 14 October": {"events": []}}
+    h.fail_silver = True
     assert not h.run().success
-    h.llm.classifications = {}
-    h.llm.calls.clear()
+    h.fail_silver = False
     assert h.run().success
-    assert h.llm.calls == ["classify"]
+    assert h.llm.calls == ["02_single_incident"]
 
 
-def test_a_new_prompt_version_extracts_again(h):
+def test_a_new_prompt_version_reads_the_email_again(h):
     h.folder.add("02_single_incident")
-    h.llm.classifications = {"On 14 October": {"events": []}}
+    h.fail_silver = True
     h.run()
-    h.llm.classifications = {}
-    h.llm.calls.clear()
-    with patch.object(h.source, "extraction_version", "inso-incidents-vNext"):
+    h.fail_silver = False
+    with patch.object(h.source, "extraction_version", "inso-email-vNext"):
         assert h.run().success
-    assert h.llm.calls.count("extract") == 1
+    assert h.llm.calls == ["02_single_incident"] * 2
     assert len(_extracted(h)) == 2
 
 
-@pytest.mark.parametrize("change, reason", [
-    pytest.param({"source_text": "Armed men stole an NGO vehicle in Omdurman."}, "not verbatim", id="invented-source-text"),
-    pytest.param({"start_day": 31, "start_month": 2}, "impossible incident date", id="impossible-date"),
-    pytest.param({"start_day": 0, "start_month": 10}, "impossible incident date", id="day-zero"),
-    pytest.param({"end_day": 15, "end_month": None}, "has no month", id="end-day-without-month"),
-    pytest.param({"end_day": 10, "end_month": 10}, "before it starts", id="end-before-start"),
-])
-def test_a_bad_extraction_is_quarantined_and_never_stored(h, change, reason):
-    information = inso.parse(_eml("02_single_incident")).information
-    h.llm.extractions[information]["incidents"][0].update(change)
+def test_an_answer_that_fails_a_check_is_quarantined_and_never_stored(h):
+    h.llm.incident("02_single_incident").update(killed=4)
     h.folder.add("02_single_incident")
-    result = h.run()
-    assert not result.success
+    assert not h.run().success
     (sidecar,) = h.quarantine().values()
-    assert (sidecar["stage"], reason in sidecar["reason"]) == ("extract", True)
+    assert (sidecar["stage"], "killed 4" in sidecar["reason"]) == ("extract", True)
     assert _extracted(h) == {} and h.created == []
+
+
+@pytest.mark.parametrize("name, signal_ids", [
+    ("08_report_correction", {"inso:SDN/Darfur/IR/20262010/R1-C:1"}),
+    ("09_alert", {"inso:SDN/Khartoum/IR/20262210/A1:1"}),
+    ("10_alert_update", {"inso:SDN/Khartoum/IR/20262210/A1-U1:1"}),
+    ("11_alert_update_fr", {"inso:SDN/Kassala/IR/20262310/A2-U1:1"}),
+])
+def test_each_report_and_alert_type_becomes_signals(h, name, signal_ids):
+    h.folder.add(name)
+    assert h.run().success
+    assert {c["externalId"] for c in h.created} == signal_ids
+
+
+def test_the_year_comes_from_the_report_date_of_a_late_forward(h):
+    raw = _eml("02_single_incident").replace(b"14 Oct 2026 16:05", b"14 Oct 2027 16:05")
+    h.folder.messages = [(1, raw)]
+    assert h.run().success
+    assert _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")["startDate"] == "2026-10-14"
+
+
+def test_the_year_comes_from_the_email_date_without_a_report_date(h):
+    h.llm.answers["02_single_incident"]["report_date"] = None
+    h.folder.add("02_single_incident")
+    assert h.run().success
+    assert _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")["startDate"] == "2026-10-14"
 
 
 def test_html_only_email_goes_through(h):
@@ -328,9 +348,7 @@ def test_bronze_keeps_the_email_verbatim_with_its_provenance(h):
 
 
 def test_classification_maps_level3_to_level2_glide_relevance_and_severity(h):
-    h.llm.classifications = {
-        "On 14 October": {"events": [{"event_type": "Looting / property destruction", "relevance": "RELEVANT", "severity": 2}]},
-    }
+    h.llm.incident("02_single_incident")["event_type"] = "Looting / property destruction"
     h.folder.add("02_single_incident")
     assert h.run().success
     row = h.gold["inso:SDN/Khartoum/IR/20261410/R1:1"]
@@ -338,15 +356,7 @@ def test_classification_maps_level3_to_level2_glide_relevance_and_severity(h):
     assert row["relevanceScore"] == 1.0
     assert row["severity"] == 2
     assert row["signalInput"]["severity"] == 2
-
-
-def test_classify_reads_the_verbatim_source_text_and_fields_not_the_generated_description(h):
-    h.folder.add("02_single_incident")
-    assert h.run().success
-    (sent,) = h.llm.classify_inputs
-    assert "<source_text>On 14 October, in Omdurman, Khartoum State, armed men stopped" in sent
-    assert "<date>2026-10-14</date>" in sent and "<killed>0</killed>" in sent
-    assert _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")["description"] not in sent
+    assert h.llm.calls == ["02_single_incident"]
 
 
 @pytest.mark.parametrize("label, event_type", [
@@ -354,16 +364,14 @@ def test_classify_reads_the_verbatim_source_text_and_fields_not_the_generated_de
     pytest.param("other political violence", "strategic developments / political violence", id="other-political"),
 ])
 def test_the_two_other_labels_map_to_their_own_codes(h, label, event_type):
-    h.llm.classifications = {"On 14 October": {"events": [{"event_type": label, "relevance": "RELEVANT", "severity": 1}]}}
+    h.llm.incident("02_single_incident")["event_type"] = label
     h.folder.add("02_single_incident")
     assert h.run().success
     assert h.gold["inso:SDN/Khartoum/IR/20261410/R1:1"]["eventType"] == event_type
 
 
 def test_not_relevant_scores_zero_and_unknown_severity_stays_null(h):
-    h.llm.classifications = {
-        "On 14 October": {"events": [{"event_type": "attack", "relevance": "NOT_RELEVANT", "severity": None}]},
-    }
+    h.llm.incident("02_single_incident").update(relevance="NOT_RELEVANT", severity=None)
     h.folder.add("02_single_incident")
     assert h.run().success
     row = h.gold["inso:SDN/Khartoum/IR/20261410/R1:1"]
@@ -372,24 +380,11 @@ def test_not_relevant_scores_zero_and_unknown_severity_stays_null(h):
     assert row["signalInput"]["severity"] is None
 
 
-@pytest.mark.parametrize("answer", [
-    pytest.param({"events": [{"event_type": "spaceship landing", "relevance": "RELEVANT", "severity": 3}]}, id="unmapped-level-3"),
-    pytest.param({"events": []}, id="zero-events"),
-    pytest.param({"events": [{"event_type": "attack", "relevance": "RELEVANT", "severity": 3}] * 2}, id="two-events"),
-])
-def test_an_unusable_classification_fails_the_run_and_pushes_nothing(h, answer):
-    h.llm.classifications = {"On 14 October": answer}
-    h.folder.add("02_single_incident")
-    result = h.run()
-    assert not result.success
-    failed = [e.step_key for e in result.all_events if e.event_type_value == "STEP_FAILURE"]
-    assert failed == ["inso_classify"]
-    assert h.created == []
-
-
 @pytest.mark.parametrize("name, stage, reason", [
-    pytest.param("05_missing_serial", "extract", "missing label(s): SERIAL #", id="missing-serial"),
+    pytest.param("05_missing_serial", "extract", "serial", id="missing-serial"),
     pytest.param("06_unknown_country", "extract", "'Republic of Chad' matches no country location", id="unknown-country"),
+    pytest.param("12_weekly_list", "extract", "WEEKLY_LIST", id="weekly-list"),
+    pytest.param("13_monthly_report", "extract", "MONTHLY_REPORT", id="monthly-report"),
 ])
 def test_a_quarantined_email_turns_the_run_red_but_the_good_ones_go_through(h, name, stage, reason):
     h.folder.add("02_single_incident", name)
@@ -475,7 +470,7 @@ def test_each_email_is_processed_once(h):
     h.llm.calls.clear()
     h.run()
     assert h.cursor == "7:2"
-    assert h.llm.calls.count("extract") == 1
+    assert h.llm.calls == ["01_multi_incident"]
     assert len(h.created) == 3
 
 
@@ -502,11 +497,11 @@ def test_the_cursor_does_not_advance_when_bronze_fails(h):
 
 
 def test_an_email_that_fails_after_bronze_is_fetched_again(h):
-    h.llm.classifications = {"On 14 October": {"events": []}}
+    h.llm.down = True
     h.folder.add("02_single_incident")
     assert not h.run().success
     assert h.cursor is None
-    h.llm.classifications = {}
+    h.llm.down = False
     assert h.run().success
     assert h.cursor == "7:1"
     assert set(h.gold) == {"inso:SDN/Khartoum/IR/20261410/R1:1"}
@@ -514,9 +509,9 @@ def test_an_email_that_fails_after_bronze_is_fetched_again(h):
 
 def test_a_cursor_staged_by_a_failed_run_is_not_committed_by_a_later_one(h):
     h.folder.add("01_multi_incident", "02_single_incident")
-    h.llm.classifications = {"": {"events": []}}
+    h.llm.down = True
     assert not h.run().success
-    h.llm.classifications = {}
+    h.llm.down = False
     h.fail_raw_for = _eml("02_single_incident")
     h.run()
     assert h.cursor is None
@@ -536,16 +531,21 @@ def test_empty_credentials_refuse_to_poll(h):
         newsletter_mailbox.fetch_after("INSO-TEST", None, 0)
 
 
-def test_the_drain_connector_projects_an_incident_from_its_clear_api_row(h):
+def test_the_drain_reads_the_country_of_an_incident_from_its_signal():
     from clear_pipeline.defs.signals.connectors import CONNECTORS_BY_SOURCE
 
     connector = CONNECTORS_BY_SOURCE["inso"]
     created = {
         "id": "sig-1", "externalId": "inso:SDN/Darfur/IR/20262010/R1:2", "title": "Similarly, on 19 October…",
         "publishedAt": "2026-10-20T09:30:00+00:00", "description": "d",
-        "generalLocation": {"id": "loc-sd", "name": "Sudan"},
+        "countries": [{"id": "loc-sd", "name": "Sudan"}],
     }
     view = connector.project(connector.parse(_eml("01_multi_incident")), created)
-    assert (view.external_id, view.title, view.location_name) == (
-        created["externalId"], created["title"], "Republic of Sudan",
-    )
+    assert (view.external_id, view.title, view.location_name) == (created["externalId"], created["title"], "Sudan")
+
+
+@pytest.mark.parametrize("query", ["PENDING_SIGNALS", "PENDING_RECOMPUTES", "EVENT_MEMBERS", "SIGNAL_FOR_RELOCATE"])
+def test_every_query_that_feeds_the_drain_asks_for_the_country_name(query):
+    from clear_pipeline.providers import clear_api
+
+    assert "countries { id name }" in getattr(clear_api, query)

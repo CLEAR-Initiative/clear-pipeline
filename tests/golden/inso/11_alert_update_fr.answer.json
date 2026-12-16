@@ -1,0 +1,26 @@
+{
+  "email_type": "ALERT_UPDATE",
+  "serial": "SDN/Kassala/IR/20262310/A2-U1",
+  "country": "Sudan",
+  "report_date": "2026-10-23",
+  "incidents": [
+    {
+      "start_day": 23,
+      "start_month": 10,
+      "admin1": null,
+      "locality": null,
+      "place": "Kassala",
+      "event_actors": [],
+      "killed": 3,
+      "injured": 0,
+      "source_text": "Le 23 octobre, une frappe de drone à Kassala a tué trois civils. Aucun blessé n'a été signalé.",
+      "title": "Drone strike kills three civilians in Kassala",
+      "description": "Le 23 octobre, une frappe de drone à Kassala a tué trois civils. Aucun blessé n'a été signalé.",
+      "rationale": "r",
+      "event_type": "air / drone strike",
+      "relevance": "RELEVANT",
+      "severity": 4
+    }
+  ],
+  "analysis_text": "Les ONG doivent éviter le centre de Kassala."
+}

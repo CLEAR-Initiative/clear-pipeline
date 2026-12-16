@@ -1,0 +1,26 @@
+{
+  "email_type": "ALERT_UPDATE",
+  "serial": "SDN/Khartoum/IR/20262210/A1-U1",
+  "country": "Republic of Sudan",
+  "report_date": "2026-10-22",
+  "incidents": [
+    {
+      "start_day": 22,
+      "start_month": 10,
+      "admin1": null,
+      "locality": null,
+      "place": "Omdurman",
+      "event_actors": [],
+      "killed": null,
+      "injured": null,
+      "source_text": "On 22 October, police recovered the stolen NGO vehicle in Omdurman and arrested two men.",
+      "title": "Police recover stolen NGO vehicle in Omdurman",
+      "description": "On 22 October, police recovered the stolen NGO vehicle in Omdurman and arrested two men.",
+      "rationale": "r",
+      "event_type": "arrests",
+      "relevance": "RELEVANT",
+      "severity": 1
+    }
+  ],
+  "analysis_text": "NGOs can resume movements in Omdurman."
+}
