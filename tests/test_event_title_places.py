@@ -26,7 +26,7 @@ VILLAGES = {
 
 
 def test_the_prompt_asks_for_the_places_the_signals_name_and_their_arabic_spelling():
-    assert rewrite.REWRITE_PROMPT_VERSION == "rewrite-v5"
+    assert rewrite.REWRITE_PROMPT_VERSION == "rewrite-v6"
     prompt = rewrite.build_rewrite_prompt("North Darfur", "battles", [VILLAGES])
     assert "name that place, then\n      the area" in prompt
     assert "Use Location alone when the signals name nothing more specific" in prompt
@@ -290,9 +290,10 @@ def test_the_prompt_never_lets_the_title_name_the_country():
     assert "Location: (unknown location)" in prompt
 
 
-def test_a_country_is_never_the_area_of_an_event():
-    assert event._event_area_name(None, COUNTRY) is None
-    assert event._primary_location_name({"generalLocation": {"name": "Sudan", "level": 0}}) is None
+def test_a_country_is_the_area_of_an_event_with_nothing_finer():
+    assert event._event_area_name(None, COUNTRY) == "Sudan"
+    assert event._event_area_name(None, None) is None
+    assert event._primary_location_name({"generalLocation": {"name": "Sudan", "level": 0}}) == "Sudan"
     assert event._primary_location_name({"generalLocation": {"name": "Kutum", "level": 2}}) == "Kutum"
 
 
@@ -300,3 +301,12 @@ def test_a_new_event_title_has_the_same_shape_before_the_rewrite():
     assert event._boot_title("rs", "Kutum") == "Air/drone strike in Kutum"
     assert event._boot_title("rs", None) == "Air/drone strike"
     assert event._boot_title("ot", "Kutum") == "Other in Kutum"
+
+
+@pytest.mark.parametrize(("title", "cleaned"), [
+    ("Economic crisis in (unknown location)", "Economic crisis"),
+    ("Armed clash in Kassab, (unknown location)", "Armed clash in Kassab"),
+    ("Economic crisis in Sudan", "Economic crisis in Sudan"),
+])
+def test_the_unknown_location_placeholder_never_reaches_a_title(title, cleaned):
+    assert clean_event_title(title, [VILLAGES]) == cleaned

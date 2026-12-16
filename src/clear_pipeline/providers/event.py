@@ -142,10 +142,6 @@ def _find_level2_among(ids: list[str]) -> str | None:
 _area_name_cache: dict[str, str] = {}
 
 
-# A location's level when it is a whole country.
-COUNTRY_LEVEL = 0
-
-
 def _event_area_name(admin2_id: str | None, primary: dict[str, Any] | None) -> str | None:
     """The name of the area an event covers, for the rewrite prompt.
 
@@ -157,10 +153,7 @@ def _event_area_name(admin2_id: str | None, primary: dict[str, Any] | None) -> s
     wrong town.
     """
     if not admin2_id:
-        # A country is never named: every reader works on one country.
-        if not primary or primary.get("level") == COUNTRY_LEVEL:
-            return None
-        return primary.get("name")
+        return primary.get("name") if primary else None
     if primary and primary.get("id") == admin2_id:
         return primary.get("name")
     if admin2_id in _area_name_cache:
@@ -909,8 +902,7 @@ def _primary_location_name(event: dict) -> str | None:
     for key in ("originLocation", "generalLocation", "destinationLocation"):
         loc = event.get(key)
         if loc and loc.get("name"):
-            # A country is never named: every reader works on one country.
-            return None if loc.get("level") == COUNTRY_LEVEL else loc["name"]
+            return loc["name"]
     return None
 
 

@@ -19,7 +19,7 @@ from clear_pipeline.providers.classify import code_to_level3_map
 #     not only the admin area the event was geocoded to.
 # v5: added `casualties` and `population_affected`; signal text is cut at 500
 #     (title) and 2000 (description) characters instead of 200 and 300.
-REWRITE_PROMPT_VERSION = "rewrite-v5"
+REWRITE_PROMPT_VERSION = "rewrite-v6"
 
 # How much of each signal the prompt shows. A figure past the cut is never read.
 SIGNAL_TITLE_MAX_CHARS = 500
@@ -67,9 +67,10 @@ Guidelines:
       Abu Shouk, El Fasher".
     * When the Event type is "(name it from the signals)", name what happened
       in one to four words ("Fuel shortage", "Power outage"), then the places.
-    * Never write the name of a country: every reader works on one country.
-    * The area on the Location line is where the whole event is (a district
-      or a state). Write its name as it is given. Do not leave it
+    * Never write the name of a country, unless the Location line is that
+      country: then treat it as the area.
+    * The area on the Location line is where the whole event is (a district,
+      a state or the country). Write its name as it is given. Do not leave it
       out, and do not write a wider area (the state, the country) in its
       place or after it. Never write the word "Location" in the title.
     * When the Location line is unknown, end with the places the signals
@@ -232,6 +233,7 @@ def clean_event_title(title: str, signals: list[dict], location_name: str | None
     # The prompt's own label, copied into the title: "…, Um Rawaba Location".
     # Removed first: the two checks below read the end of the title.
     title = re.sub(r"[\s,]+Location\s*$", "", title)
+    title = re.sub(r"(?:\s+in|\s*,)?\s*\(unknown location\)", "", title, flags=re.IGNORECASE)
     if location_name and location_name.strip():
         after_location = re.compile(
             rf"(?<![\w-])({re.escape(location_name.strip())})\s*\([^()]*[\u0621-\u064A][^()]*\)\s*$",
