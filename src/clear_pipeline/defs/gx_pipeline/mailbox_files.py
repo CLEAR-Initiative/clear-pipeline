@@ -5,13 +5,14 @@ from dataclasses import dataclass, field
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
+from html import escape
 from html.parser import HTMLParser
 from typing import cast
 from urllib.parse import unquote
 
 from PIL import Image
 
-__all__ = ["MessageFile", "message_files"]
+__all__ = ["MessageFile", "message_files", "message_pdf"]
 
 _MAX_DECORATION_PX = 300
 _VERBATIM = policy.default.clone(refold_source="none")
@@ -63,6 +64,10 @@ def _html(part: EmailMessage) -> str:
         return _content(part).decode("utf-8", "replace")
 
 
+def _content_id(part: EmailMessage) -> str | None:
+    return str(part.get("Content-ID", "")).strip().strip("<>") or None
+
+
 def _is_attachment(part: EmailMessage) -> bool:
     disposition = part.get_content_disposition()
     if disposition == "attachment" or part.get_content_type() == "message/rfc822":
@@ -96,10 +101,33 @@ def message_files(raw: bytes) -> list[MessageFile]:
         if not attached:
             if _is_decoration(content):
                 continue
-            cid = str(part.get("Content-ID", "")).strip().strip("<>") or None
+            cid = _content_id(part)
             inline_meta = {"contentId": cid, "altText": alt_texts.by_cid.get(cid or "")}
         sha256 = hashlib.sha256(content).hexdigest()
         files.setdefault(
             sha256, MessageFile(content, sha256, part.get_content_type(), part.get_filename(), inline_meta),
         )
     return list(files.values())
+
+
+def message_pdf(raw: bytes) -> bytes:
+    from weasyprint import HTML
+    from weasyprint.urls import URLFetcher, URLFetcherResponse
+
+    message = BytesParser(policy=policy.default).parsebytes(raw)
+    body = cast("EmailMessage | None", message.get_body(preferencelist=("html", "plain")))
+    if body is None:
+        raise ValueError("no text/html or text/plain part")
+    html = _html(body)
+    if body.get_content_type() == "text/plain":
+        html = f'<pre style="white-space: pre-wrap">{escape(html)}</pre>'
+    parts = {_content_id(part): part for part in cast("Iterator[EmailMessage]", message.walk())}
+
+    class EmbeddedOnlyFetcher(URLFetcher):
+        def fetch(self, url, headers=None):
+            if url.lower().startswith("cid:"):
+                part = parts[unquote(url[4:])]
+                return URLFetcherResponse(url, _content(part), {"Content-Type": part.get_content_type()})
+            return super().fetch(url, headers)
+
+    return HTML(string=html, url_fetcher=EmbeddedOnlyFetcher(allowed_protocols=("data",))).write_pdf()

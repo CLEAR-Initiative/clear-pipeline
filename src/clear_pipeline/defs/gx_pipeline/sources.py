@@ -29,6 +29,8 @@ from clear_pipeline.providers.classify import SignalClassification
 from clear_pipeline.providers.signal import build_signal_input
 from clear_pipeline.signals.config import settings
 
+_ISO2_TO_ISO3 = {"sd": "sdn", "af": "afg", "ve": "ven"}
+
 
 class Quarantined(Exception):
     ...
@@ -526,6 +528,14 @@ class InsoGXSource(MailboxGXSource):
             return inso.read_email(record).model_dump(mode="json")
         except inso.InsoParseError as e:
             raise Quarantined(f"extraction: {e}") from e
+
+    def pdf_folder(self, extraction: dict) -> tuple[str, str]:
+        answer = inso.EmailAnswer.model_validate(extraction)
+        country = self._country(answer.country_in_english)
+        iso3 = _ISO2_TO_ISO3.get(country.iso2 or "")
+        if iso3 is None:
+            raise ValueError(f"no ISO3 code for country {country.name!r}")
+        return iso3, answer.email_type.lower().replace("_", "-")
 
     def to_silver_inputs(self, record: Any, source_id: str, extraction: dict) -> list[dict]:
         answer = inso.EmailAnswer.model_validate(extraction)

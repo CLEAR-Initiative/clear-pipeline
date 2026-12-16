@@ -7,7 +7,7 @@ import dagster as dg
 import pandas as pd
 from pydantic import Field
 
-from clear_pipeline.defs.gx_pipeline import iceberg_events, iceberg_signals
+from clear_pipeline.defs.gx_pipeline import iceberg_events, iceberg_signals, mailbox_files
 from clear_pipeline.defs.gx_pipeline.gx_utils import validate_dataframe
 from clear_pipeline.defs.gx_pipeline.signal_ids import InvalidExternalId, mint
 from clear_pipeline.defs.gx_pipeline.sources import GXSource, Quarantined
@@ -23,6 +23,7 @@ from clear_pipeline.providers.clear_api import (
     update_signal_content,
 )
 from clear_pipeline.providers.intake_record import IntakeRecord
+from clear_pipeline.providers.kb_sources import paths
 from clear_pipeline.providers.llm import make_llm_provider
 from clear_pipeline.providers.router import RouterMetrics, route
 from clear_pipeline.providers.signal_classifier import classify_signal
@@ -109,6 +110,9 @@ def build_gx_source_assets(source: GXSource) -> list:
     extract = getattr(source, "extract", None)
     if extract is not None and to_silver_inputs is None:
         raise TypeError(f"{src}: `extract` needs `to_silver_inputs` to receive its answer")
+    pdf_folder = getattr(source, "pdf_folder", None)
+    if pdf_folder is not None and extract is None:
+        raise TypeError(f"{src}: `pdf_folder` needs `extract` to give it an answer")
 
     def _quarantine(s3, bucket: str, key: str, body: bytes, meta: dict, reason: str, stage: str) -> tuple[str, str | None]:
         q_key = key.replace("raw/", "quarantine/", 1)
@@ -316,6 +320,38 @@ def build_gx_source_assets(source: GXSource) -> list:
             return pd.DataFrame(rows, columns=columns)
 
         extract_assets.append(_extract)
+
+    pdf_assets: list = []
+    if pdf_folder is not None:
+        @dg.asset(
+            name=f"{src}_pdf",
+            group_name=group,
+            ins={"extract_df": dg.AssetIn(key=f"{src}_extract")},
+            description=(
+                f"Render each {src} email as a PDF under S3 {src}/pdfs/, as readable evidence. "
+                "A failed render is logged and counted, and never stops the Signals."
+            ),
+        )
+        def _pdf(context: dg.AssetExecutionContext, extract_df: pd.DataFrame) -> dg.MaterializeResult:
+            s3, bucket = _s3()
+            rendered = reused = failed = 0
+            for row in extract_df.to_dict("records"):
+                email_sha = row["externalId"]
+                try:
+                    iso3, format_slug = pdf_folder(lake.read_json(s3, bucket, row["extractionKey"]))
+                    key = paths.pdf_key(src, iso3, format_slug, email_sha, f"{email_sha}.pdf")
+                    if lake.exists(s3, bucket, key):
+                        reused += 1
+                        continue
+                    pdf = mailbox_files.message_pdf(lake.read_raw(s3, bucket, row["s3Key"]))
+                    lake.write_raw(s3, bucket, key, pdf, "application/pdf")
+                    rendered += 1
+                except Exception:
+                    context.log.exception("[%s pdf] failed to render email %s", src, email_sha)
+                    failed += 1
+            return dg.MaterializeResult(metadata={"rendered": rendered, "reused": reused, "failed": failed})
+
+        pdf_assets.append(_pdf)
 
     @dg.asset(
         name=f"{src}_silver",
@@ -1252,14 +1288,14 @@ def build_gx_source_assets(source: GXSource) -> list:
 
     job = dg.define_asset_job(
         name=f"{src}_gx",
-        selection=[_bronze, *extract_assets, _silver, _classify, *([_route, _context] if router_on else []), _reconcile, _geo, _temporal, _match, _gold, _push],
+        selection=[_bronze, *extract_assets, *pdf_assets, _silver, _classify, *([_route, _context] if router_on else []), _reconcile, _geo, _temporal, _match, _gold, _push],
         # 60 min suits the light signal-drain gx jobs; a document source (ReliefWeb)
         # does PDF parse → chunk-classify → embed → KB write over a whole poll and
         # needs the headroom the weekly build had, so it can override via the source.
         tags=max_runtime_tags(getattr(source, "max_runtime_seconds", 3600)),
     )
 
-    defs = [_bronze, *extract_assets, _silver, _classify, *([_route, _context] if router_on else []), _reconcile, _geo, _temporal, _match, _gold, _push, *checks, job]
+    defs = [_bronze, *extract_assets, *pdf_assets, _silver, _classify, *([_route, _context] if router_on else []), _reconcile, _geo, _temporal, _match, _gold, _push, *checks, job]
     poll_interval_minutes = getattr(source, "poll_interval_minutes", None)
     if poll_interval_minutes is not None:
         defs.append(build_poll_sensor(

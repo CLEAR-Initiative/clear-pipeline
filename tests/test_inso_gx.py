@@ -1,4 +1,5 @@
 import email
+import hashlib
 import json
 from dataclasses import dataclass
 from email import policy
@@ -8,7 +9,7 @@ from unittest.mock import patch
 import dagster as dg
 import pytest
 
-from clear_pipeline.defs.gx_pipeline import sources
+from clear_pipeline.defs.gx_pipeline import mailbox_files, sources
 from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets
 from clear_pipeline.defs.gx_pipeline.sources import InsoGXSource
 from clear_pipeline.providers import inso, newsletter_mailbox
@@ -82,6 +83,7 @@ class Harness:
         self.fail_s3_writes = False
         self.fail_silver = False
         self.fail_raw_for: bytes | None = None
+        self.fail_pdf_for: bytes | None = None
         self.source = InsoGXSource()
         defs_list = build_gx_source_assets(self.source)
         self.assets = [d for d in defs_list if isinstance(d, dg.AssetsDefinition)]
@@ -90,6 +92,11 @@ class Harness:
     def _create(self, data):
         self.created.append(data)
         return {"id": f"sig-{len(self.created)}", **data}
+
+    def _pdf(self, raw):
+        if raw == self.fail_pdf_for:
+            raise ValueError("cannot render")
+        return b"%PDF-" + raw
 
     def _source_id(self, name):
         if self.fail_silver:
@@ -119,6 +126,7 @@ class Harness:
             patch.object(newsletter_mailbox, "fetch_after", side_effect=self.folder.fetch_after),
             patch.object(newsletter_mailbox, "_redis", self.redis),
             patch.object(inso, "make_llm_provider", return_value=self.llm),
+            patch.object(mailbox_files, "message_pdf", side_effect=self._pdf),
         ):
             return dg.materialize(self.assets + self.checks, raise_on_error=False)
 
@@ -551,3 +559,46 @@ def test_every_query_that_feeds_the_drain_asks_for_the_country_name(query):
     from clear_pipeline.providers import clear_api
 
     assert "countries { id name pCode }" in getattr(clear_api, query)
+
+
+def _pdfs(h) -> dict[str, bytes]:
+    return {k: v for k, v in h.s3.objects.items() if k.startswith("inso/pdfs/")}
+
+
+def _pdf_counts(result) -> dict[str, int]:
+    (event,) = result.asset_materializations_for_node("inso_pdf")
+    return {k: event.metadata[k].value for k in ("rendered", "reused", "failed")}
+
+
+@pytest.mark.parametrize("name, format_slug", [
+    ("02_single_incident", "report"),
+    ("08_report_correction", "report-correction"),
+    ("09_alert", "alert"),
+    ("10_alert_update", "alert-update"),
+])
+def test_an_email_has_a_pdf_under_its_country_and_type(h, name, format_slug):
+    h.folder.add(name)
+    result = h.run()
+    digest = hashlib.sha256(_eml(name)).hexdigest()
+    assert _pdfs(h) == {f"inso/pdfs/sdn/{format_slug}/{digest}/{digest}.pdf": b"%PDF-" + _eml(name)}
+    assert _pdf_counts(result) == {"rendered": 1, "reused": 0, "failed": 0}
+
+
+def test_a_failed_render_is_counted_and_stops_neither_the_signals_nor_the_other_pdfs(h):
+    h.folder.add("01_multi_incident", "02_single_incident")
+    h.fail_pdf_for = _eml("01_multi_incident")
+    result = h.run()
+    assert result.success
+    assert len(h.created) == 4
+    assert len(_pdfs(h)) == 1
+    assert _pdf_counts(result) == {"rendered": 1, "reused": 0, "failed": 1}
+
+
+def test_a_rerun_keeps_the_pdf_it_already_has(h):
+    h.folder.add("02_single_incident")
+    h.fail_silver = True
+    h.run()
+    first = _pdfs(h)
+    h.fail_silver = False
+    assert _pdf_counts(h.run()) == {"rendered": 0, "reused": 1, "failed": 0}
+    assert _pdfs(h) == first
