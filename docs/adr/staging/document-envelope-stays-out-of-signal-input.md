@@ -15,6 +15,9 @@ branch, gold and `_push` read and send.
 `IntakeRecord.apply_envelope`. For a signal that is routed normally (not
 pre-routed) the column is `None`, so sources without documents see no change.
 
+INSO is pre-routed too: each of its rows carries an envelope with only the
+route, see `inso-text-is-stored-before-push.md`.
+
 Putting the envelope into `signalInput` would send chunks and image references
 to clear-api and store them in gold.
 

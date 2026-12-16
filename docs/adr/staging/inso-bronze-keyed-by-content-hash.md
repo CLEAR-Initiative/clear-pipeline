@@ -10,4 +10,4 @@ newsletter's serial number. The serial comes from the LLM answer, and an email
 whose answer is refused must still land in bronze, where it can be quarantined and
 replayed.
 
-Source: `src/clear_pipeline/defs/gx_pipeline/sources.py:526`
+Source: `src/clear_pipeline/defs/gx_pipeline/sources.py` (`MailboxGXSource.external_id`)

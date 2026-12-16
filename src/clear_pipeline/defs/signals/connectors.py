@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
-
 from clear_pipeline.providers import (
     acled,
     darfur24,
