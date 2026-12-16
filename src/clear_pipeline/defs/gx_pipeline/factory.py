@@ -120,11 +120,13 @@ def build_gx_source_assets(source: GXSource) -> list:
     def _previously(reason: str | None) -> str:
         return f" (previously: {reason})" if reason else ""
 
-    def _quarantine_record(context, s3, bucket: str, bronze_row: dict, raw: bytes, e: Quarantined, stage: str) -> int:
+    def _quarantine_record(
+        context, s3, bucket: str, bronze_row: dict, raw: bytes, e: Quarantined, stage: str, **extra_meta,
+    ) -> int:
         if not can_quarantine:
             raise e
         meta = lake.read_json(s3, bucket, lake.sidecar_key(bronze_row["s3Key"])) or {}
-        q_key, previous = _quarantine(s3, bucket, bronze_row["s3Key"], raw, meta, str(e), stage)
+        q_key, previous = _quarantine(s3, bucket, bronze_row["s3Key"], raw, {**meta, **extra_meta}, str(e), stage)
         context.log.warning("[%s %s] quarantined %s: %s%s", src, stage, q_key, e, _previously(previous))
         if files is None:
             return 0
@@ -355,7 +357,10 @@ def build_gx_source_assets(source: GXSource) -> list:
             if q_sidecar in held:
                 q_meta = lake.read_json(s3, bucket, q_sidecar) or {}
                 signals = [ext_id for si, ext_id in batch if (si.get("_envelope") or {}).get("occurrence") is not False]
-                lake.write_json(s3, bucket, q_sidecar, {**q_meta, "incidents": signals, "textPending": False})
+                text_pending = settings.router_context_active and any(
+                    (si.get("_envelope") or {}).get("analysis") for si, _ in batch
+                )
+                lake.write_json(s3, bucket, q_sidecar, {**q_meta, "incidents": signals, "textPending": text_pending})
             silver_inputs.extend((bronze_row, signal_input, ext_id) for signal_input, ext_id in batch)
 
         rows: list[dict] = []
@@ -489,10 +494,8 @@ def build_gx_source_assets(source: GXSource) -> list:
             error = Quarantined(f"the text of {row['externalId']} is not in the knowledge base")
             files_failed += _quarantine_record(
                 context, s3, bucket, {"s3Key": key, "externalId": row["externalId"]},
-                lake.read_raw(s3, bucket, key), error, "context",
+                lake.read_raw(s3, bucket, key), error, "context", textPending=True,
             )
-            q_sidecar = lake.sidecar_key(key.replace("raw/", "quarantine/", 1))
-            lake.write_json(s3, bucket, q_sidecar, {**(lake.read_json(s3, bucket, q_sidecar) or {}), "textPending": True})
         return len(rows), files_failed
 
     def _release_stored_texts(context, rows: list[dict]) -> None:
@@ -502,12 +505,15 @@ def build_gx_source_assets(source: GXSource) -> list:
             q_key = row["signalInput"]["rawS3Key"].replace("raw/", "quarantine/", 1)
             if q_key not in held:
                 continue
-            incidents = (lake.read_json(s3, bucket, lake.sidecar_key(q_key)) or {}).get("incidents") or []
+            q_meta = lake.read_json(s3, bucket, lake.sidecar_key(q_key)) or {}
+            incidents = q_meta.get("incidents") or []
             table = iceberg_signals.get_signals_table(src)
             pushed = {r["externalId"] for r in iceberg_signals.signals_by_external_ids(table, incidents) if r["pushedAt"]}
             if pushed.issuperset(incidents):
                 lake.delete_record(s3, bucket, q_key)
                 context.log.info("[%s context] released %s from quarantine", src, q_key)
+            else:
+                lake.write_json(s3, bucket, lake.sidecar_key(q_key), {**q_meta, "textPending": False})
 
     @dg.asset(
         name=f"{src}_context",
@@ -517,9 +523,11 @@ def build_gx_source_assets(source: GXSource) -> list:
             "Context branch (C-1445 slice 4): analysis-/both-labelled intake records "
             "are mapped straight into the knowledgebase — text = title + lead, "
             "locations and event span reused from the record (no re-parse, no "
-            "re-extract) — and embedded. A leaf off `_route`, parallel to the event "
+            "re-extract) — and embedded. Runs off `_route`, parallel to the event "
             "branch: a `both` row stays in `_reconcile` too, so it lands in context "
-            "AND events off the one record. SHADOW by default "
+            "AND events off the one record. For a source that can quarantine, push "
+            "waits for this asset, and a record whose text was not stored is "
+            "quarantined. SHADOW by default "
             "(settings.router_context_active): counts what it WOULD ingest and writes "
             "nothing (no embedding cost, no clear-api mutation)."
         ),
@@ -558,16 +566,16 @@ def build_gx_source_assets(source: GXSource) -> list:
             rec.apply_envelope(row.get("envelope"))
             records.append(rec)
         try:
-            summary = ingest_intake_records(records, embedder=make_embedding_provider(), log=context.log)
+            summary: dict[str, Any] = ingest_intake_records(records, embedder=make_embedding_provider(), log=context.log)
         except Exception:
             if not can_quarantine:
                 raise
             context.log.exception("[%s context] no text of this run could be stored", src)
-            quarantined, files_failed = _hold_unstored_texts(context, rows)
-            return dg.MaterializeResult(metadata={
-                "analysis_rows": n, "both_rows": both, "ingested": 0, "failed": n, "mode": "active",
-                "quarantined": quarantined, **_file_counts(files_failed=files_failed),
-            })
+            summary = {
+                "records_ingested": 0, "chunks_inserted": 0, "skipped": 0, "failed": n, "figures_captured": 0,
+                "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0,
+                "failed_ids": [r["externalId"] for r in rows],
+            }
         held_counts: dict[str, int] = {}
         if can_quarantine:
             failed_ids = set(summary["failed_ids"])

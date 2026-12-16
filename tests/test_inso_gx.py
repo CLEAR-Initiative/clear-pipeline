@@ -1,4 +1,5 @@
 import email
+import hashlib
 import json
 from dataclasses import dataclass
 from email import policy
@@ -8,7 +9,7 @@ from unittest.mock import patch
 import dagster as dg
 import pytest
 
-from clear_pipeline.defs.gx_pipeline import sources
+from clear_pipeline.defs.gx_pipeline import factory, sources
 from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets
 from clear_pipeline.defs.gx_pipeline.sources import InsoGXSource
 from clear_pipeline.providers import clear_api, embedding, inso, newsletter_mailbox, router
@@ -83,6 +84,7 @@ class Harness:
         self.fail_texts = False
         self.embedder = _FakeEmbedder()
         self.fail_s3_writes = False
+        self.fail_quarantine_copy = False
         self.fail_silver = False
         self.fail_raw_for: bytes | None = None
         self.source = InsoGXSource()
@@ -107,6 +109,8 @@ class Harness:
 
     def _put(self, Bucket, Key, Body, **kw):
         if self.fail_s3_writes and Key.startswith("raw/"):
+            raise OSError("S3 down")
+        if self.fail_quarantine_copy and Key.startswith("quarantine/") and Key.endswith(".eml"):
             raise OSError("S3 down")
         if self.fail_raw_for is not None and Body == self.fail_raw_for:
             raise OSError("S3 down")
@@ -336,6 +340,7 @@ def test_an_answer_that_fails_a_check_is_quarantined_and_never_stored(h):
     ("09_alert", {"inso:SDN/Khartoum/IR/20262210/A1:1"}),
     ("10_alert_update", {"inso:SDN/Khartoum/IR/20262210/A1-U1:1"}),
     ("11_alert_update_fr", {"inso:SDN/Kassala/IR/20262310/A2-U1:1"}),
+    ("14_report", {"inso:SDN/WhiteNile/IR/20262410/R1:1", "inso:SDN/WhiteNile/IR/20262410/R1:2"}),
 ])
 def test_each_report_and_alert_type_becomes_signals(h, name, signal_ids):
     h.folder.add(name)
@@ -583,7 +588,7 @@ def test_every_query_that_feeds_the_drain_asks_for_the_country_name(query):
 
 
 ANALYSIS_ID = "inso:SDN/Darfur/IR/20262010/R1:analysis"
-MONTHLY_ID = "inso:monthly:loc-sd:2026-11-02"
+MONTHLY_ID = "inso:monthly:loc-sd:2026-11-02:" + hashlib.sha256(inso.parse(_eml("13_monthly_report")).subject.encode()).hexdigest()[:8]
 
 
 def test_the_analysis_text_goes_to_the_knowledge_base_and_creates_no_signal(h):
@@ -621,6 +626,13 @@ def test_a_monthly_report_goes_to_the_knowledge_base_and_creates_no_signal(h):
     assert "Forty incidents affected NGOs" in h.texts[MONTHLY_ID]["chunks"][0]["chunkText"]
     assert h.texts[MONTHLY_ID]["chunks"][0]["locationIds"] == ["loc-sd"]
     assert h.created == [] and h.gold == {}
+
+
+def test_two_monthly_reports_sent_on_one_day_are_both_kept(h):
+    september = _eml("13_monthly_report").replace(b"monthly report, October", b"monthly report, September")
+    h.folder.messages = [(1, _eml("13_monthly_report")), (2, september)]
+    assert h.run().success
+    assert len(h.texts) == 2
 
 
 @pytest.mark.parametrize("outage", ["clear-api", "embedding"])
@@ -661,3 +673,35 @@ def test_a_replayed_report_leaves_quarantine_once_its_signals_and_its_text_are_s
     assert h.run(replay=True).success
     assert ANALYSIS_ID in h.texts and len(h.created) == 3
     assert h.quarantine() == {}
+
+
+def test_a_crash_before_the_text_is_stored_keeps_a_replayed_email_in_quarantine(h):
+    serial = h.llm.answers["01_multi_incident"]["serial"]
+    h.llm.answers["01_multi_incident"]["serial"] = ""
+    h.folder.add("01_multi_incident")
+    assert not h.run().success
+
+    h.llm.answers["01_multi_incident"]["serial"] = serial
+    h.fail_texts = h.fail_quarantine_copy = True
+    with patch("clear_pipeline.defs.knowledgebase.router_context._SLEEP"):
+        assert not h.run(replay=True).success
+    assert h.created == [] and h.texts == {}
+
+    h.fail_texts = h.fail_quarantine_copy = False
+    h.run()
+    assert len(h.created) == 3 and h.texts == {}
+    assert len(h.quarantine()) == 1
+
+    assert h.run(replay=True).success
+    assert ANALYSIS_ID in h.texts and h.created == []
+    assert h.quarantine() == {}
+
+
+def test_a_held_text_is_never_written_to_quarantine_without_its_pending_flag(h):
+    h.folder.add("13_monthly_report")
+    h.fail_texts = True
+    with patch("clear_pipeline.defs.gx_pipeline.factory.lake.write_json", wraps=factory.lake.write_json) as write, \
+         patch("clear_pipeline.defs.knowledgebase.router_context._SLEEP"):
+        h.run()
+    held = [c.args[3] for c in write.call_args_list if c.args[2].startswith("quarantine/")]
+    assert held and all(meta.get("textPending") for meta in held)

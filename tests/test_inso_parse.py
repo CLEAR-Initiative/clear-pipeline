@@ -12,6 +12,7 @@ GOLDEN = Path(__file__).parent / "golden" / "inso"
 REPORTS_AND_ALERTS = [
     "01_multi_incident", "02_single_incident", "03_new_year", "04_html_only",
     "08_report_correction", "09_alert", "10_alert_update", "11_alert_update_fr",
+    "14_report",
 ]
 
 
@@ -195,10 +196,19 @@ def test_a_bad_incident_is_refused(change, reason):
     ("Three people were killed.", "Three", 3),
     ("La frappe a tué trois civils.", "trois", 3),
     ("La frappe a tué vingt et une personnes.", "vingt et une", 21),
+    ("The strike killed thirty people.", "thirty", 30),
+    ("The strike killed twenty-three people.", "twenty-three", 23),
     ("The strike killed two hundred people.", "two hundred", 200),
+    ("The strike killed one hundred and fifty people.", "one hundred and fifty", 150),
+    ("La frappe a tué dix-sept civils.", "dix-sept", 17),
+    ("La frappe a tué soixante-douze civils.", "soixante-douze", 72),
+    ("La frappe a tué cent quatre-vingt-dix civils.", "cent quatre-vingt-dix", 190),
+    ("La frappe a tué deux mille civils.", "deux mille", 2000),
     ("The strike killed 1,200 people.", "1,200", 1200),
     ("La frappe a tué 1 200 civils.", "1 200", 1200),
     ("A guard was killed.", "A", 1),
+    ("Another guard was killed.", "Another", 1),
+    ("Un autre garde a été tué.", "Un autre", 1),
     ("No deaths were reported.", "No", 0),
     ("Neither deaths nor injuries were reported.", "Neither", 0),
     ("Aucun mort n'a été signalé.", "Aucun", 0),
@@ -214,6 +224,10 @@ def test_a_casualty_figure_stated_in_the_text_is_kept(text, words, count):
     pytest.param("The strike killed three people.", "four", 4, id="words-not-in-the-text"),
     pytest.param("The strike killed three people.", "", 3, id="no-words"),
     pytest.param("The strike killed three people.", "three", 4, id="another-number-word"),
+    pytest.param("The strike killed thirty people.", "thirty", 3, id="another-ten"),
+    pytest.param("The strike killed two hundred people.", "two hundred", 2, id="another-compound-number"),
+    pytest.param("The strike killed several people.", "several", 5, id="no-number-in-the-word"),
+    pytest.param("The strike killed three or four people.", "three or four", 4, id="a-range-is-not-a-number"),
     pytest.param("The strike killed 13 people.", "13", 3, id="part-of-a-number"),
     pytest.param("The strike killed 13 people.", "3", 3, id="words-cut-from-a-number"),
     pytest.param("La frappe a tué 1 200 civils.", "1 200", 200, id="end-of-a-number"),

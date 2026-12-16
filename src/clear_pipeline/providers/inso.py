@@ -1,3 +1,4 @@
+import hashlib
 import html
 import logging
 import re
@@ -44,14 +45,19 @@ _REPORTS_AND_ALERTS = ("REPORT", "REPORT_CORRECTION", "ALERT", "ALERT_UPDATE")
 _YEAR_ROLLBACK_SLACK = timedelta(days=7)
 _PROMPT_LEVEL3 = {"other political violence": "po", "other": "ot"}
 _NUMBER_WORDS = {
-    "a": 1, "an": 1, "une": 1,
+    "a": 1, "an": 1, "another": 1, "une": 1,
     **{word: n for words in (
         "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
         "seventeen eighteen nineteen twenty",
-        "un deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize "
-        "dix-sept dix-huit dix-neuf vingt",
+        "un deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize",
     ) for n, word in enumerate(words.split(), start=1)},
+    **{word: n for words in (
+        "twenty thirty forty fifty sixty seventy eighty ninety",
+        "vingt trente quarante cinquante soixante",
+    ) for n, word in zip(range(20, 100, 10), words.split(), strict=False)},
+    "vingts": 20, "hundred": 100, "cent": 100, "cents": 100, "thousand": 1000, "mille": 1000,
 }
+_NUMBER_FILLERS = {"and", "et", "autre", "autres"}
 _THOUSANDS = re.compile(r"(?<=\d)[ ,.](?=\d{3}(?!\d))")
 _NONE_STATED = re.compile(
     r"\b(?:no|none|nobody|neither|nor|without|zero|unharmed|zéro|aucune?|personne|sans|ni|indemnes?)\b",
@@ -249,6 +255,25 @@ def _check_incident(incident: Incident, text: str) -> None:
     _event_code(incident.event_type)
 
 
+def _number_in_words(words: str) -> int | None:
+    total = group = 0
+    for word in re.split(r"[\s-]+", words.casefold()):
+        if word in _NUMBER_FILLERS:
+            continue
+        value = _NUMBER_WORDS.get(word)
+        if value is None:
+            return None
+        if value == 1000:
+            total, group = total + (group or 1) * 1000, 0
+        elif value == 100:
+            group = (group or 1) * 100
+        elif value == 20 and group % 100 == 4:
+            group += 76
+        else:
+            group += value
+    return total + group
+
+
 def _check_count(name: str, count: int | None, words: str, span: str) -> None:
     if count is None:
         return
@@ -257,7 +282,7 @@ def _check_count(name: str, count: int | None, words: str, span: str) -> None:
         agrees = str(count) in figures
     else:
         says_none = _NONE_STATED.search(words.casefold()) is not None
-        agrees = says_none == (count == 0) and _NUMBER_WORDS.get(words.casefold(), count) == count
+        agrees = says_none if count == 0 else _number_in_words(words) == count
     if not (agrees and _states(span, words)):
         raise InsoParseError(f"{name} {count} is not stated by {words!r} in source_text")
 
@@ -388,7 +413,8 @@ def build_inso_signal_inputs(
         inputs.append(input_data)
     analysis_text = (answer.analysis_text or "").strip()
     if analysis_text:
-        reference = f"{answer.serial}:analysis" if incidents else f"monthly:{country.location_id}:{sent.isoformat()}"
+        subject_hash = hashlib.sha256(report.subject.encode()).hexdigest()[:8]
+        reference = f"{answer.serial}:analysis" if incidents else f"monthly:{country.location_id}:{sent.isoformat()}:{subject_hash}"
         inputs.append({
             "sourceId": source_id,
             "externalId": f"{ID_PREFIX}{reference}",
