@@ -148,6 +148,27 @@ def test_one_place_triangulation_group_keeps_only_most_recent():
     assert resolve_group([older, newer]) == {"1": RETRACT, "2": KEEP}
 
 
+def test_triangulation_figures_of_two_places_are_both_kept():
+    place_a_old = _member("1", event_id="ev-1", role="Triangulation", created_at="2026-11-01T00:00:00Z")
+    place_b = _member(
+        "2",
+        event_id="ev-1",
+        role="Triangulation",
+        created_at="2026-11-02T00:00:00Z",
+        locations_coordinates="13.5, 24.8",
+    )
+    place_a_new = _member("3", event_id="ev-1", role="Triangulation", created_at="2026-11-05T00:00:00Z")
+
+    assert resolve_group([place_a_old, place_b, place_a_new]) == {"1": RETRACT, "2": KEEP, "3": KEEP}
+
+
+def test_an_empty_role_counts_as_triangulation():
+    triangulation = _member("1", event_id="ev-1", role="Triangulation", created_at="2026-01-01T00:00:00Z")
+    empty = _member("2", event_id="ev-1", role=None, created_at="2026-01-05T00:00:00Z")
+
+    assert resolve_group([triangulation, empty]) == {"1": RETRACT, "2": KEEP}
+
+
 def test_a_role_other_than_recommended_counts_as_triangulation():
     triangulation = _member("1", event_id="ev-1", role="Triangulation", created_at="2026-01-01T00:00:00Z")
     other = _member("2", event_id="ev-1", role="Some other role", created_at="2026-01-05T00:00:00Z")
