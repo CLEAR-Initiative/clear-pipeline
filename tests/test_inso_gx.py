@@ -187,6 +187,13 @@ def test_an_incident_signal_carries_its_own_place_date_and_casualties(h):
     assert not any("Kutum" in _signal(h, x)["description"] for x in h.gold)
 
 
+def test_the_sender_address_is_not_in_the_signal(h):
+    h.folder.add("01_multi_incident")
+    h.run()
+    assert SENDER.encode() in _eml("01_multi_incident")
+    assert all(SENDER not in json.dumps(_signal(h, external_id)) for external_id in h.gold)
+
+
 def test_gx_sends_only_the_country_so_the_drain_locates_each_incident(h):
     h.folder.add("01_multi_incident")
     h.run()

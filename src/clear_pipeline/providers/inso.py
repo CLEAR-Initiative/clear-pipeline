@@ -65,7 +65,6 @@ class InsoParseError(ValueError):
 @dataclass(frozen=True)
 class InsoReport:
     message_id: str | None
-    sender: str
     subject: str
     published_at: str
     text: str
@@ -147,7 +146,6 @@ def parse(raw: bytes) -> InsoReport:
     message_id = msg.get("Message-ID")
     return InsoReport(
         message_id=str(message_id).strip() if message_id else None,
-        sender=addresses[0],
         subject=str(msg.get("Subject", "")).strip(),
         published_at=sent_at,
         text=_body_text(msg),
@@ -358,7 +356,6 @@ def build_inso_signal_inputs(
                 },
                 "report": {
                     "message_id": report.message_id,
-                    "sender": report.sender,
                     "subject": report.subject,
                     "published_at": report.published_at,
                     **answer.model_dump(mode="json", exclude={"incidents", "analysis_text"}),

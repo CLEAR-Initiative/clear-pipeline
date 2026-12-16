@@ -40,7 +40,7 @@ def _read(name: str, answer: dict | None = None) -> inso.EmailAnswer:
 
 def _read_incident(text: str, **fields) -> inso.Incident:
     report = inso.InsoReport(
-        message_id=None, sender="s", subject="s", published_at="2026-10-22T00:00:00+00:00", text=f"Ref A1 Sudan\n{text}",
+        message_id=None, subject="s", published_at="2026-10-22T00:00:00+00:00", text=f"Ref A1 Sudan\n{text}",
     )
     incident = {"source_text": text, "title": "t", "description": "d", "event_type": "attack",
                 "relevance": "RELEVANT", **fields}
