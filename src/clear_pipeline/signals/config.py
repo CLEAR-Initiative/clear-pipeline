@@ -119,7 +119,7 @@ class Settings(BaseSettings):
     inso_poll_interval_minutes: int = 60
 
     iom_dtm_newsletter_source_name: str = "iom-dtm-newsletter"
-    iom_dtm_newsletter_imap_folder: str = "IOM-DTM/IOM-DTM-TEST"
+    iom_dtm_newsletter_imap_folder: str = "IOM-DTM-TEST"
     iom_dtm_newsletter_allowed_senders: str = "dtmsudan@iom.int"
     iom_dtm_newsletter_require_dkim: bool = True
     iom_dtm_newsletter_poll_interval_minutes: int = 60
