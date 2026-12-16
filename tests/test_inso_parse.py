@@ -97,6 +97,7 @@ def test_an_email_that_is_not_a_report_or_alert_is_refused_by_type(name, email_t
     pytest.param({"serial": " "}, "serial", id="no-serial"),
     pytest.param({"serial": "SDN/Khartoum/IR/1/A1"}, "serial", id="invented-serial"),
     pytest.param({"serial": "SDN/Khartoum/IR/20262210/A1"}, "serial", id="serial-without-its-suffix"),
+    pytest.param({"serial": "Khartoum/IR/20262210/A1-U1"}, "serial", id="serial-without-its-start"),
     pytest.param({"country": "Chad"}, "country", id="country-not-in-the-email"),
     pytest.param({"country": ""}, "country", id="no-country"),
 ])
@@ -121,14 +122,23 @@ def test_spaces_around_the_serial_do_not_reach_the_signal_id():
     )
 
 
-def test_an_incident_taken_from_the_analysis_is_refused():
+def test_a_serial_glued_to_its_bold_label_is_accepted():
+    printed = b"SDN/Khartoum/IR/20262210/A1"
+    raw = _eml("09_alert")
+    assert raw.count(printed) == 1
+    glued = raw.replace(printed, b'<span style="font-weight: 700;">Reference</span>' + printed)
+    with patch.object(inso, "make_llm_provider", return_value=FakeLLM(_answer("09_alert"))):
+        assert inso.read_email(inso.parse(glued)).serial == printed.decode()
+
+
+def test_an_incident_taken_from_the_analysis_is_accepted():
     answer = _answer("08_report_correction")
-    answer["incidents"][0].update(
-        source_text="On 02 October, a drone strike on Kutum killed five civilians.",
-        killed=5, killed_words="five", injured=None, injured_words="",
-    )
-    with pytest.raises(InsoParseError, match="analysis"):
-        _read("08_report_correction", answer)
+    sentence = "On 02 October, a drone strike on Kutum killed five civilians."
+    answer["incidents"].append({
+        **answer["incidents"][0], "source_text": sentence, "place": "Kutum", "start_day": 2,
+        "killed": 5, "killed_words": "five", "injured": None, "injured_words": "",
+    })
+    assert [i.source_text for i in _read("08_report_correction", answer).incidents][1] == sentence
 
 
 @pytest.mark.parametrize("report_date, start_day, start_month", [
@@ -145,6 +155,12 @@ def test_an_incident_whose_year_the_report_and_the_email_disagree_on_is_refused(
         pytest.raises(InsoParseError, match="year"),
     ):
         inso.read_email(inso.parse(raw))
+
+
+def test_a_list_item_is_quoted_with_the_sentence_that_introduces_the_list():
+    text = "On 30 November, three strikes hit Nyala. These incidents include:\n* A strike on a market.\n* A strike on a school."
+    quote = "On 30 November, three strikes hit Nyala. These incidents include: A strike on a school."
+    assert _read_incident(text, source_text=quote).source_text == quote
 
 
 @pytest.mark.parametrize("change, reason", [

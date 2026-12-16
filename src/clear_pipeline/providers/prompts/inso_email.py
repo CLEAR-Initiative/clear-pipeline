@@ -3,7 +3,7 @@ from clear_pipeline.providers.prompts.event_classification import (
     SHARED_PROMPT_VERSION,
 )
 
-EMAIL_PROMPT_VERSION = f"inso-email-v1-{SHARED_PROMPT_VERSION}"
+EMAIL_PROMPT_VERSION = f"inso-email-v2-{SHARED_PROMPT_VERSION}"
 EMAIL_SYSTEM_PROMPT = f"""You read one email from INSO, which sends security reports to humanitarian organisations.
 The email is in English or French. You return its type, its incidents and its analysis. Each incident becomes
 its own record, read on its own, without the email around it.
@@ -27,9 +27,9 @@ serial, country and country_in_english are empty when the email does not give th
 </header>
 
 <sections>
-- Incidents come only from "Information". In an ALERT_UPDATE, they come only from "Updated information".
+- Incidents come from the whole email: Information ("Updated information" in an ALERT_UPDATE), Analysis and Advice.
 - Ignore "Initial report" and everything under it: it repeats an earlier email.
-- Never take an incident from Analysis or Advice, even when they describe one.
+- When Analysis or Advice repeats an incident already given in Information, return it once, from Information.
 - analysis_text: the text of Analysis and Advice ("Updated advice" in an ALERT_UPDATE), copied exactly.
 </sections>
 
@@ -38,6 +38,8 @@ An incident is one event at one place, on one day or over one stated period (an 
 robbery, detention, a siege "between 12 and 15 October", ...). Return one entry per incident described
 in the text, in the order they appear. Do not merge incidents that happen at different places or dates;
 do not split one event into several.
+A summary over a stated period ("the attacks recorded between June and August killed four people") is one
+entry with that period as its start and end. Do not split it by outcome, victim or sentence.
 </splitting>
 
 <fields>
@@ -57,10 +59,13 @@ do not split one event into several.
 - killed, injured: numbers of people. 0 only when the text says there were none ("no casualties",
   "no injuries"); null when the number is not given ("an unspecified number of casualties"). Never add
   numbers up: null when the text gives only parts ("two men and a woman").
+  One number for both together ("30 fatalities and injuries") makes both null. A number for one of them
+  counts even next to a vague word ("mass casualties and the deaths of 27 civilians" -> killed 27).
 - killed_words, injured_words: only the word or words of source_text that give the number, copied exactly,
   without the noun: "three", "1,200", "vingt et une", "no", "aucun". Empty when the number is null.
 - source_text: the exact sentence(s) the incident was taken from, copied verbatim as one unbroken passage,
-  in the language of the email. It includes the sentences that give the casualties.
+  in the language of the email. It includes the sentences that give the date and the casualties. For an item
+  of a list, copy the sentence(s) that introduce the list, then the item.
 - title, description: in English. See <title> and <description>.
 - rationale, event_type, relevance, severity: see <classification>. Judge each incident on its own
   source_text, not on the other incidents or the analysis.

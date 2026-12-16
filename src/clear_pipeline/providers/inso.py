@@ -217,15 +217,15 @@ def _check_answer(report: InsoReport, answer: EmailAnswer) -> None:
         raise InsoParseError(f"no incident found in this {answer.email_type}")
     text = _squash(report.text)
     serial = _squash(answer.serial)
-    if not _states(text, serial) or re.search(rf"{re.escape(serial)}[-/]", text):
+    full_reference = rf"(?<![A-Z\d/-]){re.escape(serial)}(?!\w)"
+    if not serial or not re.search(full_reference, text) or re.search(rf"{re.escape(serial)}[-/]", text):
         raise InsoParseError(f"serial {answer.serial!r} is not the full reference in the email")
     if not _states(text, _squash(answer.country)):
         raise InsoParseError(f"country {answer.country!r} is not in the email")
-    analysis = _squash(answer.analysis_text or "")
     sent = datetime.fromisoformat(report.published_at).date()
     for ordinal, incident in enumerate(answer.incidents, start=1):
         try:
-            _check_incident(incident, text, analysis)
+            _check_incident(incident, text)
             dates = incident_dates(incident, sent)
             if answer.report_date and incident_dates(incident, answer.report_date) != dates:
                 raise InsoParseError(f"its year differs between the report ({answer.report_date}) and the email ({sent})")
@@ -233,12 +233,10 @@ def _check_answer(report: InsoReport, answer: EmailAnswer) -> None:
             raise InsoParseError(f"incident {ordinal}: {e}") from e
 
 
-def _check_incident(incident: Incident, text: str, analysis: str) -> None:
+def _check_incident(incident: Incident, text: str) -> None:
     span = _squash(incident.source_text)
-    if not span or span not in text:
+    if not span or any(passage not in text for passage in re.split(r"(?<=[.!?:]) ", span)):
         raise InsoParseError("source_text is not verbatim from the email")
-    if span in analysis:
-        raise InsoParseError("source_text comes from the analysis")
     _check_count("killed", incident.killed, _squash(incident.killed_words), span)
     _check_count("injured", incident.injured, _squash(incident.injured_words), span)
     _event_code(incident.event_type)
