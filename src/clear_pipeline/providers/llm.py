@@ -49,6 +49,7 @@ Retry semantics:
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -319,6 +320,14 @@ def is_llm_unavailable(exc: BaseException) -> bool:
     # Out of credits: OpenRouter answers 402; Anthropic a 400 naming the credit balance.
     return exc.status_code == 402 or (exc.status_code == 400 and "credit balance" in str(exc).lower())
 
+
+def is_account_refusal(exc: BaseException) -> bool:
+    return is_llm_unavailable(exc) and not isinstance(exc, TRANSIENT_LLM_ERRORS)
+
+
+def _account_id(scope: str, api_key: str) -> str:
+    return hashlib.sha256(f"{scope}\0{api_key}".encode()).hexdigest()[:16]
+
 # New roles fall back to `extraction`'s env vars when their own aren't set.
 # Keeps a code deploy safe if it lands before the infra apply that adds the
 # per-role vars: pre-apply, `extraction` is still Sonnet, so datapoints /
@@ -512,6 +521,7 @@ class AnthropicProvider:
         self.total_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
         self.last_stop_reason: str | None = None
         self._timeout = timeout
+        self.account_id = _account_id("anthropic", api_key)
         self._client = anthropic.Anthropic(api_key=api_key, timeout=timeout)
 
     def _note_usage(self, response: Any) -> None:
@@ -816,6 +826,7 @@ class OpenAICompatibleProvider:
         self.last_stop_reason: str | None = None
         self._json_schema_mode = json_schema_mode
         self._timeout = timeout
+        self.account_id = _account_id(base_url, api_key)
         self._client = openai.OpenAI(base_url=base_url, api_key=api_key, timeout=timeout)
         # Non-standard request-body fields sent via the OpenAI `extra_body`:
         #  - think:false / reasoning.enabled:false — reasoning ("thinking") models
@@ -1084,6 +1095,9 @@ class FallbackProvider:
         # same lock as the breaker state.
         self._served_model = primary.model
         self.provider_name = f"{primary.provider_name}->fallback:{fallback.provider_name}"
+        self._shares_account = (
+            primary.provider_name, getattr(primary, "account_id", None),
+        ) == (fallback.provider_name, getattr(fallback, "account_id", None))
 
     @property
     def last_usage(self) -> dict[str, int] | None:
@@ -1149,6 +1163,8 @@ class FallbackProvider:
                     self._served_model = self._primary.model
                 return result
             except _FALLBACK_ERRORS as exc:
+                if self._shares_account and is_account_refusal(exc):
+                    raise LLMUnavailableError(f"{self._primary.model}: {exc}") from exc
                 # Only provider/transport/parse/empty failures fall back. A
                 # TypeError/ValueError from our own code propagates instead of
                 # silently tripping the breaker and doubling spend on Claude.
