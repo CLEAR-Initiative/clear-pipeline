@@ -141,7 +141,7 @@ def test_recommended_figure_retracts_triangulation_in_same_group():
     assert resolve_group([recommended, triangulation]) == {"1": KEEP, "2": RETRACT}
 
 
-def test_all_triangulation_group_keeps_only_most_recent():
+def test_one_place_triangulation_group_keeps_only_most_recent():
     older = _member("1", event_id="ev-1", role="Triangulation", created_at="2026-01-01T00:00:00Z")
     newer = _member("2", event_id="ev-1", role="Triangulation", created_at="2026-01-05T00:00:00Z")
 

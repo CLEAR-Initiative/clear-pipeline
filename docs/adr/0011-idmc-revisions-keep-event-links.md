@@ -139,8 +139,9 @@ key.
 - `type_drift` includes classifier noise. Its rate is unknown until the drift
   measurement runs; until then a failed check is a lead, not a verdict.
 - Nothing alerts on a failed asset check: the check has to be read.
-- A revision that moves a row to another `event_id` leaves its old supersession
-  group unresolved in `_reconcile` (tracked separately).
+- A revision that moves a row to another `event_id` is re-checked with its old
+  supersession group: `_supersede` also resolves the groups that gold last
+  stored for the batch rows (#1892).
 - Revision blobs accumulate: one per revision, with no cleanup (no S3
   lifecycle rule yet). IDMC volume is small.
 - Supersession follows IDMC's documented rule (#1893): any role other than

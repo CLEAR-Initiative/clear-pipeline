@@ -123,10 +123,6 @@ _ROLE_RECOMMENDED = "Recommended figure"
 
 
 # ── Role-based supersession within an IDU `event_id` group ────────────────
-# One `event_id` can carry several role-tagged rows (reviewed "Recommended
-# figure" vs corroborating "Triangulation"). A verdict depends on the whole
-# group, including earlier polls' rows in gold, so these are group primitives,
-# not a batch filter; the caller (`<source>_reconcile`) assembles the group.
 
 KEEP = "keep"
 RETRACT = "retract"

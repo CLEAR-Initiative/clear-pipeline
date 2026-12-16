@@ -189,7 +189,7 @@ other source defines neither and stays create-only:
     re-aggregates the events the signal is already linked to and never
     re-groups it. ADR 0011 covers why, and what goes wrong if a revision
     changes district or type.
-- `group_member` / `resolve_group` (supersession, `<source>_reconcile`; §5.4).
+- `group_member` / `resolve_group` (supersession, used by `<source>_reconcile` and the displacement flows silver; §5.4).
 
 `grouping_key_drift` (a WARN-only check on `<source>_gold`, registered only
 for sources with `content_hash`) flags revised rows whose district or type key
