@@ -75,7 +75,7 @@ def test_maps_record_fields_into_a_kb_chunk():
     with patcher:
         summary = ingest_intake_records([_record()], embedder=emb, log=_LOG)
 
-    assert summary == {"records_ingested": 1, "chunks_inserted": 1, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "failed_ids": []}
+    assert summary == {"records_ingested": 1, "chunks_inserted": 1, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "stored_ids": ["e1"]}
     assert len(calls) == 1
     kw = calls[0]
     # Report-level: dedup key is <source>:<externalId>; provenance is the bronze key.
@@ -126,6 +126,7 @@ def test_skips_record_without_text():
         )
     assert summary["records_ingested"] == 0
     assert summary["skipped"] == 1
+    assert summary["stored_ids"] == []
     assert calls == []
 
 
@@ -137,6 +138,7 @@ def test_skips_record_without_published_at():
         )
     assert summary["records_ingested"] == 0
     assert summary["skipped"] == 1
+    assert summary["stored_ids"] == []
     assert calls == []
 
 
@@ -165,7 +167,7 @@ def test_per_record_upsert_failure_is_isolated():
 
     assert summary["records_ingested"] == 1
     assert summary["failed"] == 1
-    assert summary["failed_ids"] == ["bad"]
+    assert summary["stored_ids"] == ["good"]
     assert [c["report_id"] for c in calls] == ["sudan_witness:good"]
 
 
@@ -266,7 +268,7 @@ def test_empty_input_is_a_noop():
     patcher, calls = _capture_upsert()
     with patcher:
         summary = ingest_intake_records([], embedder=_FakeEmbedder(), log=_LOG)
-    assert summary == {"records_ingested": 0, "chunks_inserted": 0, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "failed_ids": []}
+    assert summary == {"records_ingested": 0, "chunks_inserted": 0, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "stored_ids": []}
     assert calls == []
 
 
@@ -296,7 +298,7 @@ def test_document_segment_uses_its_carried_chunks_not_a_reparse():
     with patcher:
         summary = ingest_intake_records([_segment_record("rw-1", 0, chunks)],
                                         embedder=_FakeEmbedder(), log=_LOG)
-    assert summary == {"records_ingested": 1, "chunks_inserted": 2, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "failed_ids": []}
+    assert summary == {"records_ingested": 1, "chunks_inserted": 2, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "stored_ids": ["reliefweb:rw-1#s0"]}
     (kw,) = calls
     assert kw["report_id"] == "rw-1"
     # The carried chunks are used verbatim — NOT re-chunked from title+lead.
@@ -318,7 +320,7 @@ def test_a_reports_segments_are_upserted_together_with_contiguous_indices():
     assert [c["chunkText"] for c in kw["chunks"]] == ["a", "b", "c"]
     assert [c["chunkIndex"] for c in kw["chunks"]] == [0, 1, 2]  # renumbered across segments
     assert [c["pageStart"] for c in kw["chunks"]] == [1, 2, 3]
-    assert summary == {"records_ingested": 2, "chunks_inserted": 3, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "failed_ids": []}
+    assert summary == {"records_ingested": 2, "chunks_inserted": 3, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "stored_ids": ["reliefweb:rw-1#s0", "reliefweb:rw-1#s1"]}
 
 
 def test_both_segment_shapes_key_the_bare_native_report_id():

@@ -116,7 +116,7 @@ class Harness:
             raise OSError("S3 down")
         FakeS3.put_object(self.s3, Bucket, Key, Body, **kw)
 
-    def run(self, *, require_dkim=True, replay=False, gate=True) -> dg.ExecuteInProcessResult:
+    def run(self, *, require_dkim=True, replay=False, gate=True, context=True) -> dg.ExecuteInProcessResult:
         self.created.clear()
         with (
             patch.object(self.s3, "put_object", side_effect=self._put),
@@ -132,7 +132,7 @@ class Harness:
             patch.object(newsletter_mailbox, "fetch_after", side_effect=self.folder.fetch_after),
             patch.object(newsletter_mailbox, "_redis", self.redis),
             patch.object(inso, "make_llm_provider", return_value=self.llm),
-            patch.object(sources.settings, "router_context_active", True),
+            patch.object(sources.settings, "router_context_active", context),
             patch.object(sources.settings, "router_gate_active", gate),
             patch.object(router.jev, "classify_occurrence_analysis", side_effect=AssertionError("INSO carries its own route")),
             patch.object(embedding, "make_embedding_provider", return_value=self.embedder),
@@ -704,3 +704,57 @@ def test_a_held_text_is_never_written_to_quarantine_without_its_pending_flag(h):
         h.run()
     held = [c.args[3] for c in write.call_args_list if c.args[2].startswith("quarantine/")]
     assert held and all(meta.get("textPending") for meta in held)
+
+
+def test_a_text_that_the_knowledge_base_step_skips_quarantines_its_email(h):
+    h.folder.add("13_monthly_report")
+    with patch("clear_pipeline.defs.knowledgebase.router_context._chunks_for", return_value=[]):
+        result = h.run()
+    assert h.texts == {}
+    assert h.check(result, "quarantine_empty").metadata["context"].value == 1
+    assert [s["textPending"] for s in h.quarantine().values()] == [True]
+
+
+def test_a_release_that_failed_is_done_by_the_next_run(h):
+    answer = h.llm.answers["02_single_incident"]
+    serial, answer["serial"], answer["analysis_text"] = answer["serial"], "", None
+    h.folder.add("02_single_incident")
+    assert not h.run().success
+
+    answer["serial"] = serial
+    with patch("clear_pipeline.defs.gx_pipeline.factory.lake.delete", side_effect=OSError("S3 down")):
+        assert not h.run(replay=True).success
+    assert len(h.created) == 1 and len(h.quarantine()) == 1
+
+    assert h.run().success
+    assert h.created == [] and h.quarantine() == {}
+
+
+@pytest.mark.parametrize("name", ["01_multi_incident", "13_monthly_report"])
+def test_a_replay_with_the_context_switch_off_keeps_the_text_in_quarantine(h, name):
+    h.folder.add(name)
+    h.fail_texts = True
+    with patch("clear_pipeline.defs.knowledgebase.router_context._SLEEP"):
+        assert not h.run().success
+
+    h.fail_texts = False
+    h.run(replay=True, context=False)
+    assert h.texts == {} and len(h.quarantine()) == 1
+
+    assert h.run(replay=True).success
+    assert len(h.texts) == 1 and h.quarantine() == {}
+
+
+def test_a_replayed_monthly_report_with_both_switches_off_stays_until_its_signal_is_sent(h):
+    h.folder.add("13_monthly_report")
+    h.fail_texts = True
+    with patch("clear_pipeline.defs.knowledgebase.router_context._SLEEP"):
+        assert not h.run().success
+
+    with patch.object(h, "_create", side_effect=clear_api.ClearApiError("clear-api down")):
+        h.run(replay=True, gate=False, context=False)
+    assert len(h.quarantine()) == 1
+
+    h.run(gate=False, context=False)
+    assert [s["externalId"] for s in h.created] == [MONTHLY_ID]
+    assert h.quarantine() == {}

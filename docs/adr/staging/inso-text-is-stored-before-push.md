@@ -19,18 +19,20 @@ the text would be lost. So for a source that can quarantine:
 
 - `_push` depends on `_context`. If `_context` crashes, the cursor does not
   move and the email is read again.
-- If the knowledge base refuses a text, or the embedding fails, `_context` puts
-  the email in quarantine with `textPending` in its sidecar, and the run goes
-  on. The Signals are still sent, the cursor moves, and `quarantine_empty` turns
-  the run red.
+- If a text is not stored, because the knowledge base refuses it, the embedding
+  fails or the step skips it, `_context` puts the email in quarantine with
+  `textPending` in its sidecar, and the run goes on. The Signals are still
+  sent, the cursor moves, and `quarantine_empty` turns the run red.
 - `_push` never releases a copy whose sidecar says `textPending`.
 - On a replay, silver marks an email that has a text as `textPending`, and only
   `_context` clears the mark, once the text is stored. If `_context` crashes,
   a later run can send the Signals but cannot release the copy.
-- On a replay, `_context` releases the copy once the text is stored and every
-  incident of the email is already in clear-api. `_push` cannot do it, because
-  it releases only the emails of the Signals it has just sent. A monthly report
-  has none.
+- Only `_push` releases a copy. It reads every copy in quarantine, not only
+  those of the Signals it has just sent: a monthly report has no Signal, and a
+  release that failed is done by the next run. A copy leaves when its text is
+  stored and each of its incidents is in clear-api.
+- With the gate on and the context switch off, a replayed email that has a text
+  stays in quarantine, because its text has no destination.
 
 `_context` does not run after `_push`, because the blocking `quarantine_empty`
 check on `_push` would skip it each time another email of the run is
@@ -41,5 +43,6 @@ a hash of its subject. The same report sent twice on one day replaces itself,
 and the reports of two months sent on one day are both kept.
 
 Source: `src/clear_pipeline/defs/gx_pipeline/factory.py`
-(`_hold_unstored_texts`, `_release_stored_texts`, `_push`);
+(`_hold_unstored_texts`, `_clear_text_pending`,
+`_release_quarantine`, `_push`);
 `src/clear_pipeline/providers/inso.py` (`build_inso_signal_inputs`)

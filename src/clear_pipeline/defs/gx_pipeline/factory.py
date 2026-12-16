@@ -356,9 +356,13 @@ def build_gx_source_assets(source: GXSource) -> list:
             q_sidecar = lake.sidecar_key(bronze_row["s3Key"].replace("raw/", "quarantine/", 1))
             if q_sidecar in held:
                 q_meta = lake.read_json(s3, bucket, q_sidecar) or {}
-                signals = [ext_id for si, ext_id in batch if (si.get("_envelope") or {}).get("occurrence") is not False]
-                text_pending = settings.router_context_active and any(
-                    (si.get("_envelope") or {}).get("analysis") for si, _ in batch
+                envelopes = {ext_id: si.get("_envelope") or {} for si, ext_id in batch}
+                signals = [
+                    ext_id for ext_id, envelope in envelopes.items()
+                    if not settings.router_gate_active or envelope.get("occurrence") is not False
+                ]
+                text_pending = (settings.router_context_active or settings.router_gate_active) and any(
+                    envelope.get("analysis") for envelope in envelopes.values()
                 )
                 lake.write_json(s3, bucket, q_sidecar, {**q_meta, "incidents": signals, "textPending": text_pending})
             silver_inputs.extend((bronze_row, signal_input, ext_id) for signal_input, ext_id in batch)
@@ -498,22 +502,14 @@ def build_gx_source_assets(source: GXSource) -> list:
             )
         return len(rows), files_failed
 
-    def _release_stored_texts(context, rows: list[dict]) -> None:
+    def _clear_text_pending(rows: list[dict]) -> None:
         s3, bucket = _s3()
-        held = lake.list_keys(s3, bucket, f"quarantine/{src}/")
+        held = set(lake.list_keys(s3, bucket, f"quarantine/{src}/"))
         for row in rows:
-            q_key = row["signalInput"]["rawS3Key"].replace("raw/", "quarantine/", 1)
-            if q_key not in held:
-                continue
-            q_meta = lake.read_json(s3, bucket, lake.sidecar_key(q_key)) or {}
-            incidents = q_meta.get("incidents") or []
-            table = iceberg_signals.get_signals_table(src)
-            pushed = {r["externalId"] for r in iceberg_signals.signals_by_external_ids(table, incidents) if r["pushedAt"]}
-            if pushed.issuperset(incidents):
-                lake.delete_record(s3, bucket, q_key)
-                context.log.info("[%s context] released %s from quarantine", src, q_key)
-            else:
-                lake.write_json(s3, bucket, lake.sidecar_key(q_key), {**q_meta, "textPending": False})
+            q_sidecar = lake.sidecar_key(row["signalInput"]["rawS3Key"].replace("raw/", "quarantine/", 1))
+            if q_sidecar in held:
+                q_meta = lake.read_json(s3, bucket, q_sidecar) or {}
+                lake.write_json(s3, bucket, q_sidecar, {**q_meta, "textPending": False})
 
     @dg.asset(
         name=f"{src}_context",
@@ -566,22 +562,22 @@ def build_gx_source_assets(source: GXSource) -> list:
             rec.apply_envelope(row.get("envelope"))
             records.append(rec)
         try:
-            summary: dict[str, Any] = ingest_intake_records(records, embedder=make_embedding_provider(), log=context.log)
+            summary = ingest_intake_records(records, embedder=make_embedding_provider(), log=context.log)
         except Exception:
             if not can_quarantine:
                 raise
             context.log.exception("[%s context] no text of this run could be stored", src)
-            summary = {
-                "records_ingested": 0, "chunks_inserted": 0, "skipped": 0, "failed": n, "figures_captured": 0,
-                "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0,
-                "failed_ids": [r["externalId"] for r in rows],
-            }
+            quarantined, files_failed = _hold_unstored_texts(context, rows)
+            return dg.MaterializeResult(metadata={
+                "analysis_rows": n, "both_rows": both, "ingested": 0, "failed": n, "mode": "active",
+                "quarantined": quarantined, **_file_counts(files_failed=files_failed),
+            })
         held_counts: dict[str, int] = {}
         if can_quarantine:
-            failed_ids = set(summary["failed_ids"])
-            quarantined, files_failed = _hold_unstored_texts(context, [r for r in rows if r["externalId"] in failed_ids])
+            stored_ids = set(summary["stored_ids"])
+            _clear_text_pending([r for r in rows if r["externalId"] in stored_ids])
+            quarantined, files_failed = _hold_unstored_texts(context, [r for r in rows if r["externalId"] not in stored_ids])
             held_counts = {"quarantined": quarantined, **_file_counts(files_failed=files_failed)}
-            _release_stored_texts(context, [r for r in rows if r["externalId"] not in failed_ids])
         context.log.info(
             "[%s context] router context ACTIVE — ingested %d/%d analysis row(s) into the "
             "knowledgebase (chunks_inserted=%d skipped=%d failed=%d figures_merged=%d "
@@ -1035,24 +1031,26 @@ def build_gx_source_assets(source: GXSource) -> list:
         }
 
     def _release_quarantine(context, signals_table, todo: dict[str, list[dict]], pushed: list[dict]) -> None:
-        if not pushed:
-            return
         s3, bucket = _s3()
+        held = lake.list_keys(s3, bucket, f"quarantine/{src}/")
+        if not held:
+            return
         pushed_ids = {row["externalId"] for row in pushed}
         waiting = [row for rows in todo.values() for row in rows if row["externalId"] not in pushed_ids]
         waiting_ids = {row["externalId"] for row in waiting}
-        held = lake.list_keys(s3, bucket, f"quarantine/{src}/")
-        held_prefixes = {_record_prefix(key) for key in held if not key.endswith(".meta.json")}
-        landed = (_quarantine_prefixes(pushed) & held_prefixes) - _quarantine_prefixes(waiting)
-        copies = {
+        held_records = [key for key in held if not key.endswith(".meta.json") and not lake.is_file_key(key)]
+        sidecars = {q_key: lake.read_json(s3, bucket, lake.sidecar_key(q_key)) or {} for q_key in held_records}
+        copies = {_record_prefix(q_key): q_key for q_key, q_meta in sidecars.items() if q_meta.get("incidents") is not None}
+        copies |= {
             _record_prefix(q_key): q_key
             for row in pushed if (key := (row["signalInput"] or {}).get("rawS3Key"))
             for q_key in (key.replace("raw/", "quarantine/", 1),)
         }
+        landed = (copies.keys() & {_record_prefix(q_key) for q_key in held_records}) - _quarantine_prefixes(waiting)
         for prefix, q_key in copies.items():
             if prefix not in landed:
                 continue
-            q_meta = lake.read_json(s3, bucket, lake.sidecar_key(q_key)) or {}
+            q_meta = sidecars.get(q_key, {})
             if q_meta.get("textPending"):
                 landed.discard(prefix)
                 context.log.info("[%s push] keeps %s in quarantine: its text is not stored yet", src, q_key)

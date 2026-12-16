@@ -350,7 +350,7 @@ def ingest_intake_records(
     if not prepared:
         return {"records_ingested": 0, "chunks_inserted": 0, "skipped": skipped,
                 "failed": 0, "figures_captured": 0, "figures_merged": 0,
-                "datapoints_extracted": 0, "countries_aggregated": 0, "failed_ids": []}
+                "datapoints_extracted": 0, "countries_aggregated": 0, "stored_ids": []}
 
     # Enrich a DOCUMENT report's chunks (context prefix + extracted params), reusing
     # the weekly enrich functions over the carried chunks — so the context branch
@@ -435,7 +435,8 @@ def ingest_intake_records(
     emb = iter(embeddings)
     records_ingested = 0
     chunks_inserted = 0
-    failed_ids: list[str] = []
+    failed = 0
+    stored_ids: list[str] = []
     figures_captured = 0
     figures_merged = 0
     datapoints_extracted = 0
@@ -472,8 +473,9 @@ def ingest_intake_records(
             )
         except Exception as exc:  # noqa: BLE001 — one bad report, not the batch
             log.warning("[context] upsert failed for %s — skipping: %s", report_id, exc)
-            failed_ids.extend(rec.external_id for rec, _ in members)
+            failed += len(members)
             continue
+        stored_ids.extend(rec.external_id for rec, _ in members)
         records_ingested += len(members)
         chunks_inserted += int(result["chunksInserted"])
 
@@ -566,8 +568,8 @@ def ingest_intake_records(
         "records_ingested": records_ingested,
         "chunks_inserted": chunks_inserted,
         "skipped": skipped,
-        "failed": len(failed_ids),
-        "failed_ids": failed_ids,
+        "failed": failed,
+        "stored_ids": stored_ids,
         "figures_captured": figures_captured,
         "figures_merged": figures_merged,
         "datapoints_extracted": datapoints_extracted,
