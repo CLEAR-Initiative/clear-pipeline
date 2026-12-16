@@ -303,7 +303,7 @@ def test_the_answer_is_stored_per_prompt_version_with_the_analysis_text(h):
     ((key, stored),) = _extracted(h).items()
     assert key.endswith(f"/{inso.EMAIL_PROMPT_VERSION}.json")
     assert [i["title"] for i in stored["incidents"]][0] == "RSF shelling of El Fasher city market"
-    assert stored["analysis_text"].startswith("Mid-October confirmed")
+    assert stored["analysis_text"] == _answer("01_multi_incident")["analysis_text"]
 
 
 def test_a_rerun_reads_the_stored_answer_instead_of_calling_the_model(h):
@@ -600,7 +600,7 @@ def test_the_analysis_text_goes_to_the_knowledge_base_and_creates_no_signal(h):
     assert report["published_at"] == "2026-10-20T09:30:00+00:00"
     assert report["s3_key"].startswith("raw/inso/2026-10-20/")
     (chunk,) = report["chunks"]
-    assert "Mid-October confirmed the trend" in chunk["chunkText"]
+    assert _answer("01_multi_incident")["analysis_text"] in chunk["chunkText"]
     assert (chunk["locationIds"], chunk["eventTypes"]) == (["loc-sd"], [])
     assert len(h.created) == 3 and ANALYSIS_ID not in h.gold
 
