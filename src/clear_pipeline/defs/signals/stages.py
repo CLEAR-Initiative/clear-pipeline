@@ -19,7 +19,7 @@ from clear_pipeline.defs.signals.placement import PlacedBy, place_drained_signal
 from clear_pipeline.defs.signals.poll_sensor import build_poll_sensor
 from clear_pipeline.providers.alert import escalate_to_alert
 from clear_pipeline.providers.jev import JevError
-from clear_pipeline.providers.llm import LLMUnavailableError
+from clear_pipeline.providers.llm import LLMUnavailableError, is_llm_unavailable
 from clear_pipeline.providers.location import (
     GeocodeMiss,
     LocationsUnavailableError,
@@ -753,7 +753,14 @@ def _drain_translations(context) -> dg.MaterializeResult:
                 outcome = translate_and_upsert(
                     entity_type, entity_id, canonical, requested_locales=locales,
                 )
-            except Exception:
+            except Exception as exc:
+                if is_llm_unavailable(exc):
+                    context.log.error(
+                        "[translate] no usable LLM — stopping after "
+                        "translated=%d cleared=%d requeued=%d failed=%d",
+                        translated, cleared, requeued, failed,
+                    )
+                    raise LLMUnavailableError(f"translate: {exc}") from exc
                 context.log.exception("[translate] %s %s failed", entity_type, entity_id)
                 failed += 1
                 continue

@@ -161,10 +161,14 @@ class _FakeProvider:
     error (EmptyResponseError ∈ _FALLBACK_ERRORS), then it succeeds. `raises`
     overrides the exception type (e.g. TypeError for a programming error)."""
 
-    def __init__(self, name, *, fail_times=0, tag="ok", raises=EmptyResponseError):
+    def __init__(self, name, *, fail_times=0, tag="ok", raises=EmptyResponseError,
+                 provider=None, account=None, exc=None):
         self.role = "context"
         self.model = name
-        self.provider_name = name
+        self.provider_name = provider or name
+        self._exc = exc
+        if account is not None:
+            self.account_id = account
         self._fail_times = fail_times
         self._tag = tag
         self._raises = raises
@@ -173,6 +177,8 @@ class _FakeProvider:
     def complete_text(self, **kw):
         self.calls += 1
         if self.calls <= self._fail_times:
+            if self._exc is not None:
+                raise self._exc
             raise self._raises(f"{self.model} boom {self.calls}")
         return self._tag
 
@@ -298,3 +304,97 @@ class TestHaikuEffort:
         kwargs, anthropic = self._provider("claude-sonnet-5-5")
         # The SDK's omit sentinel, not None: a null would be sent on the wire.
         assert kwargs["output_config"] is anthropic.omit
+
+
+import anthropic
+import httpx
+
+from clear_pipeline.providers.llm import (
+    LLMUnavailableError,
+    is_account_refusal,
+    is_llm_unavailable,
+)
+
+_CREDIT_400 = "Your credit balance is too low to access the Anthropic API."
+_LONG_PROMPT_400 = "prompt is too long: 300000 tokens > 200000 maximum"
+
+
+def _anthropic_400(message):
+    return anthropic.BadRequestError(
+        message,
+        response=httpx.Response(
+            400, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"),
+        ),
+        body=None,
+    )
+
+
+def _account_provider(model, *, provider, account, **kw):
+    return _FakeProvider(model, provider=provider, account=account, **kw)
+
+
+class TestAccountRefusal:
+    def test_exhausted_credits_is_a_refusal_but_a_long_prompt_is_not(self):
+        assert is_account_refusal(_anthropic_400(_CREDIT_400))
+        assert is_llm_unavailable(_anthropic_400(_CREDIT_400))
+        assert not is_account_refusal(_anthropic_400(_LONG_PROMPT_400))
+
+    def test_a_rate_limit_is_not_a_refusal(self):
+        rate_limited = anthropic.RateLimitError(
+            "rate limited",
+            response=httpx.Response(
+                429, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"),
+            ),
+            body=None,
+        )
+        assert is_llm_unavailable(rate_limited)
+        assert not is_account_refusal(rate_limited)
+
+    def test_no_fallback_when_it_bills_the_same_account(self):
+        p = _account_provider("haiku", provider="anthropic", account="acct",
+                              fail_times=1, exc=_anthropic_400(_CREDIT_400))
+        f = _account_provider("opus", provider="anthropic", account="acct", tag="F")
+        fb = FallbackProvider(p, f)
+        with pytest.raises(LLMUnavailableError):
+            fb.complete_text(system="", user="")
+        assert f.calls == 0
+
+    def test_fallback_still_tried_when_it_bills_another_account(self):
+        p = _account_provider("haiku", provider="anthropic", account="anthropic-acct",
+                              fail_times=1, exc=_anthropic_400(_CREDIT_400))
+        f = _account_provider("deepseek", provider="openai_compat",
+                              account="openrouter-acct", tag="F")
+        fb = FallbackProvider(p, f)
+        assert fb.complete_text(system="", user="") == "F"
+        assert f.calls == 1
+
+    def test_a_long_prompt_still_reaches_the_same_account_fallback(self):
+        p = _account_provider("haiku", provider="anthropic", account="acct",
+                              fail_times=1, exc=_anthropic_400(_LONG_PROMPT_400))
+        f = _account_provider("opus", provider="anthropic", account="acct", tag="F")
+        fb = FallbackProvider(p, f)
+        assert fb.complete_text(system="", user="") == "F"
+        assert f.calls == 1
+
+    def test_the_wrapper_is_itself_unavailable(self):
+        assert is_llm_unavailable(LLMUnavailableError("haiku: credit balance is too low"))
+
+    def test_a_bad_reply_is_not_unavailable(self):
+        from clear_pipeline.providers.llm import (
+            TruncatedResponseError,
+            UnusableResponseError,
+        )
+        assert not is_llm_unavailable(EmptyResponseError("empty"))
+        assert not is_llm_unavailable(UnusableResponseError("no json"))
+        assert not is_llm_unavailable(TruncatedResponseError("cut off"))
+
+    def test_refusal_leaves_the_breaker_closed(self):
+        p = _account_provider("haiku", provider="anthropic", account="acct", tag="P",
+                              fail_times=2, exc=_anthropic_400(_CREDIT_400))
+        f = _account_provider("opus", provider="anthropic", account="acct", tag="F")
+        fb = FallbackProvider(p, f, open_after=2)
+        for _ in range(2):
+            with pytest.raises(LLMUnavailableError):
+                fb.complete_text(system="", user="")
+        assert fb.complete_text(system="", user="") == "P"
+        assert f.calls == 0
