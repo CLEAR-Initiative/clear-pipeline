@@ -161,7 +161,6 @@ def resolve_country_only_location(name: str | None) -> str | None:
     return _country_ids_cache.get(_normalise_country_name(name))
 
 
-# Bump whenever SYSTEM_PROMPT below changes (see CLASSIFY_PROMPT_VERSION for rationale).
 LOCATION_PROMPT_VERSION = "location-v6"
 
 _SYSTEM_PROMPT_TEMPLATE = """You are a geolocation extraction assistant for a humanitarian crisis monitoring system focused on {country}.
