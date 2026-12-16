@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
-import httpx
 
 from clear_pipeline.providers import (
     acled,
@@ -17,14 +16,10 @@ from clear_pipeline.providers import (
     iom_dtm_flash_alerts,
 )
 from clear_pipeline.providers.clear_api import (
-    ClearApiError,
-    GraphQLErrors,
-    get_locations_by_level,
     get_source_id_by_name,
 )
 from clear_pipeline.defs.signals.placement import locate_from_text
 from clear_pipeline.providers.location import (
-    LocationsUnavailableError,
     PlacedBy,
     Placement,
 )
@@ -47,6 +42,7 @@ class SignalView:
     lng: float | None = None
     probability_radius_km: float | None = None
     raw_context: str = "(no additional context)"
+    country_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -415,8 +411,6 @@ class SudanWitnessConnector:
 
 
 class InsoConnector:
-    _countries: list[dict] | None = None
-
     source = settings.inso_source_name
     polled = False
     drained = True
@@ -428,29 +422,22 @@ class InsoConnector:
     def project(self, record: inso.InsoReport | None, created: dict) -> SignalView:
         if record is None:
             raise ValueError(f"inso signal {created['id']} has no rawS3Key")
+        country = next(iter(created.get("countries") or []), {})
         return SignalView(
             external_id=created.get("externalId") or created["id"],
             title=created.get("title") or "",
             timestamp=created.get("publishedAt") or record.published_at,
             description=created.get("description"),
-            location_name=next((c["name"] for c in created.get("countries") or []), None),
+            location_name=country.get("name"),
             url=created.get("url"),
+            country_code=(country.get("pCode") or "")[:2].lower() or None,
         )
 
     def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
         if not view.location_name:
             return Placement(None, PlacedBy.NONE)
-        if self._countries is None:
-            try:
-                self._countries = get_locations_by_level(0)
-            except (GraphQLErrors, ClearApiError, httpx.HTTPError) as exc:
-                raise LocationsUnavailableError(f"countries for inso: {exc}") from exc
-        country = inso.match_country(view.location_name, self._countries)
-        if country is None:
-            logger.warning("[inso] country %r matches no L0 location", view.location_name)
-            return Placement(None, PlacedBy.NONE)
         return locate_from_text(
-            view.title, view.description, country.name, country_code=country.iso2, plan=plan,
+            view.title, view.description, view.location_name, country_code=view.country_code, plan=plan,
         )
 
 

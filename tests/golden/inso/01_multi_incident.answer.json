@@ -1,7 +1,6 @@
 {
   "email_type": "REPORT",
   "serial": "SDN/Darfur/IR/20262010/R1",
-  "country": "Republic of Sudan",
   "report_date": "2026-10-20",
   "incidents": [
     {
@@ -21,7 +20,9 @@
       "rationale": "r",
       "event_type": "shelling / artillery / missile attack",
       "relevance": "RELEVANT",
-      "severity": 4
+      "severity": 4,
+      "killed_words": "four",
+      "injured_words": "nine"
     },
     {
       "start_day": 19,
@@ -40,7 +41,9 @@
       "rationale": "r",
       "event_type": "air / drone strike",
       "relevance": "RELEVANT",
-      "severity": 4
+      "severity": 4,
+      "killed_words": "",
+      "injured_words": ""
     },
     {
       "start_day": 19,
@@ -59,8 +62,12 @@
       "rationale": "r",
       "event_type": "air / drone strike",
       "relevance": "RELEVANT",
-      "severity": 3
+      "severity": 3,
+      "killed_words": "No",
+      "injured_words": "No"
     }
   ],
-  "analysis_text": "Mid-October confirmed the trend of strikes on civilian infrastructure."
+  "analysis_text": "Mid-October confirmed the trend of strikes on civilian infrastructure.",
+  "country": "Republic of Sudan",
+  "country_in_english": "Republic of Sudan"
 }

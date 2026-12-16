@@ -1,8 +1,9 @@
 {
   "email_type": "MONTHLY_REPORT",
-  "serial": null,
-  "country": "Republic of Sudan",
+  "serial": "",
   "report_date": null,
   "incidents": [],
-  "analysis_text": null
+  "analysis_text": null,
+  "country": "",
+  "country_in_english": ""
 }

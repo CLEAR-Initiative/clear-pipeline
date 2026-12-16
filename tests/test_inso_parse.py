@@ -40,11 +40,11 @@ def _read(name: str, answer: dict | None = None) -> inso.EmailAnswer:
 
 def _read_incident(text: str, **fields) -> inso.Incident:
     report = inso.InsoReport(
-        message_id=None, sender="s", subject="s", published_at="2026-10-22T00:00:00+00:00", text=f"Ref A1\n{text}",
+        message_id=None, sender="s", subject="s", published_at="2026-10-22T00:00:00+00:00", text=f"Ref A1 Sudan\n{text}",
     )
     incident = {"source_text": text, "title": "t", "description": "d", "event_type": "attack",
                 "relevance": "RELEVANT", **fields}
-    answer = {"email_type": "ALERT", "serial": "A1", "country": "Sudan", "incidents": [incident]}
+    answer = {"email_type": "ALERT", "serial": "A1", "country": "Sudan", "country_in_english": "Sudan", "incidents": [incident]}
     with patch.object(inso, "make_llm_provider", return_value=FakeLLM(answer)):
         return inso.read_email(report).incidents[0]
 
@@ -94,22 +94,55 @@ def test_an_email_that_is_not_a_report_or_alert_is_refused_by_type(name, email_t
 
 @pytest.mark.parametrize("change, reason", [
     pytest.param({"incidents": []}, "no incident", id="no-incident"),
-    pytest.param({"serial": None}, "serial", id="no-serial"),
+    pytest.param({"serial": " "}, "serial", id="no-serial"),
     pytest.param({"serial": "SDN/Khartoum/IR/1/A1"}, "serial", id="invented-serial"),
     pytest.param({"serial": "SDN/Khartoum/IR/20262210/A1"}, "serial", id="serial-without-its-suffix"),
-    pytest.param({"report_date": "2025-10-22"}, "report_date", id="year-not-in-the-email"),
+    pytest.param({"country": "Chad"}, "country", id="country-not-in-the-email"),
+    pytest.param({"country": ""}, "country", id="no-country"),
 ])
 def test_an_answer_the_email_does_not_support_is_refused(change, reason):
     with pytest.raises(InsoParseError, match=reason):
         _read("10_alert_update", {**_answer("10_alert_update"), **change})
 
 
-def test_a_report_date_with_day_and_month_swapped_is_refused():
-    raw = _eml("09_alert").replace(b"22/10/2026 07:00", b"03/10/2026 07:00")
-    answer = {**_answer("09_alert"), "report_date": "2026-03-10"}
+def test_an_original_serial_is_refused_when_the_email_also_prints_the_update():
+    raw = _eml("10_alert_update").replace(b"<h3>Initial report</h3>", b"<h3>Initial report</h3><p>SDN/Khartoum/IR/20262210/A1</p>")
+    answer = {**_answer("10_alert_update"), "serial": "SDN/Khartoum/IR/20262210/A1"}
     with (
         patch.object(inso, "make_llm_provider", return_value=FakeLLM(answer)),
-        pytest.raises(InsoParseError, match="report_date"),
+        pytest.raises(InsoParseError, match="serial"),
+    ):
+        inso.read_email(inso.parse(raw))
+
+
+def test_spaces_around_the_serial_do_not_reach_the_signal_id():
+    assert _read("09_alert", {**_answer("09_alert"), "serial": " SDN/Khartoum/IR/20262210/A1\n"}).serial == (
+        "SDN/Khartoum/IR/20262210/A1"
+    )
+
+
+def test_an_incident_taken_from_the_analysis_is_refused():
+    answer = _answer("08_report_correction")
+    answer["incidents"][0].update(
+        source_text="On 02 October, a drone strike on Kutum killed five civilians.",
+        killed=5, killed_words="five", injured=None, injured_words="",
+    )
+    with pytest.raises(InsoParseError, match="analysis"):
+        _read("08_report_correction", answer)
+
+
+@pytest.mark.parametrize("report_date, start_day, start_month", [
+    pytest.param("2026-03-10", 2, 10, id="day-and-month-swapped"),
+    pytest.param("2025-10-22", 22, 10, id="wrong-year"),
+    pytest.param("2026-10-22", 2, 11, id="update-keeps-the-date-of-the-first-alert"),
+])
+def test_an_incident_whose_year_the_report_and_the_email_disagree_on_is_refused(report_date, start_day, start_month):
+    answer = {**_answer("09_alert"), "report_date": report_date}
+    answer["incidents"][0].update(start_day=start_day, start_month=start_month)
+    raw = _eml("09_alert").replace(b"Thu, 22 Oct 2026", b"Mon, 02 Nov 2026")
+    with (
+        patch.object(inso, "make_llm_provider", return_value=FakeLLM(answer)),
+        pytest.raises(InsoParseError, match="year"),
     ):
         inso.read_email(inso.parse(raw))
 
@@ -128,37 +161,40 @@ def test_a_bad_incident_is_refused(change, reason):
         _read_incident("Armed men attacked a village.", **change)
 
 
-@pytest.mark.parametrize("text, killed", [
-    ("The strike killed 3 people.", 3),
-    ("The strike killed three people.", 3),
-    ("La frappe a tué trois civils.", 3),
-    ("The strike killed twenty-one people.", 21),
-    ("La frappe a tué vingt et un civils.", 21),
-    ("La frappe a tué soixante-douze civils.", 72),
-    ("La frappe a tué quatre-vingt-dix-neuf civils.", 99),
-    ("The strike killed 1,200 people.", 1200),
-    ("A guard was killed.", 1),
-    ("La frappe a tué un civil.", 1),
-    ("No deaths were reported.", 0),
-    ("Aucun mort n'a été signalé.", 0),
-    ("The strike killed an unspecified number of people.", None),
+@pytest.mark.parametrize("text, words, count", [
+    ("The strike killed 3 people.", "3", 3),
+    ("The strike killed three people.", "three", 3),
+    ("Three people were killed.", "Three", 3),
+    ("La frappe a tué trois civils.", "trois", 3),
+    ("La frappe a tué vingt et une personnes.", "vingt et une", 21),
+    ("The strike killed two hundred people.", "two hundred", 200),
+    ("The strike killed 1,200 people.", "1,200", 1200),
+    ("La frappe a tué 1 200 civils.", "1 200", 1200),
+    ("A guard was killed.", "A", 1),
+    ("No deaths were reported.", "No", 0),
+    ("Neither deaths nor injuries were reported.", "Neither", 0),
+    ("Aucun mort n'a été signalé.", "Aucun", 0),
+    ("Personne n'a été tué.", "Personne", 0),
+    ("The strike killed an unspecified number of people.", "", None),
 ])
-def test_a_casualty_figure_stated_in_the_text_is_kept(text, killed):
-    assert _read_incident(text, killed=killed).killed == killed
+def test_a_casualty_figure_stated_in_the_text_is_kept(text, words, count):
+    assert _read_incident(text, killed=count, killed_words=words).killed == count
 
 
 @pytest.mark.parametrize("field", ["killed", "injured"])
-@pytest.mark.parametrize("text, count", [
-    ("The strike killed three people.", 4),
-    ("The strike killed twenty-one people.", 20),
-    ("The strike killed twenty-one people.", 1),
-    ("La frappe a tué quatre-vingt-dix civils.", 4),
-    ("The strike killed 13 people.", 3),
-    ("The strike killed people.", 0),
+@pytest.mark.parametrize("text, words, count", [
+    pytest.param("The strike killed three people.", "four", 4, id="words-not-in-the-text"),
+    pytest.param("The strike killed three people.", "", 3, id="no-words"),
+    pytest.param("The strike killed three people.", "three", 4, id="another-number-word"),
+    pytest.param("The strike killed 13 people.", "13", 3, id="part-of-a-number"),
+    pytest.param("The strike killed 13 people.", "3", 3, id="words-cut-from-a-number"),
+    pytest.param("La frappe a tué 1 200 civils.", "1 200", 200, id="end-of-a-number"),
+    pytest.param("The number of deaths is not known.", "not", 0, id="unknown-is-not-zero"),
+    pytest.param("No deaths were reported.", "No", 4, id="none-is-not-four"),
 ])
-def test_a_casualty_figure_the_text_does_not_state_is_refused(field, text, count):
+def test_a_casualty_figure_the_text_does_not_state_is_refused(field, text, words, count):
     with pytest.raises(InsoParseError, match=f"{field} {count}"):
-        _read_incident(text, **{field: count})
+        _read_incident(text, **{field: count, f"{field}_words": words})
 
 
 def _dates(reported: date, **when) -> inso.IncidentDates:

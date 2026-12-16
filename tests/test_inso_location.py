@@ -6,7 +6,6 @@ import pytest
 from clear_pipeline.defs.signals import connectors, stages
 from clear_pipeline.defs.signals.connectors import InsoConnector, LocatingSource
 from clear_pipeline.providers import inso
-from clear_pipeline.providers.clear_api import ClearApiError
 from clear_pipeline.providers.llm import LLMUnavailableError
 from clear_pipeline.providers.location import LocationsUnavailableError, PlacedBy, Placement
 
@@ -25,23 +24,18 @@ ROW = {
     "originLocation": None,
     "generalLocation": None,
     "destinationLocation": None,
-    "countries": [{"id": "loc-sd", "name": "Sudan"}],
+    "countries": [{"id": "loc-sd", "name": "Sudan", "pCode": "SD"}],
 }
 
 
-def _view(report=REPORT):
-    return InsoConnector().project(report, ROW)
+def _view(**row):
+    return InsoConnector().project(REPORT, {**ROW, **row})
 
 
-def _locate(view, l0=L0, located="sd-nd-tawila"):
-    connector = InsoConnector()
-    with (
-        patch.object(connectors, "get_locations_by_level", return_value=l0) as levels,
-        patch.object(connectors, "locate_from_text",
-                     return_value=Placement(located, PlacedBy.AREA_CHOSEN)) as locate,
-    ):
-        result = connector.locate(view)
-    return result.location_id, locate, levels
+def _locate(view):
+    with patch.object(connectors, "locate_from_text",
+                      return_value=Placement("sd-nd-tawila", PlacedBy.AREA_CHOSEN)) as locate:
+        return InsoConnector().locate(view).location_id, locate
 
 
 def test_inso_is_a_locating_source():
@@ -53,11 +47,11 @@ def test_view_carries_the_country_of_the_signal():
 
 
 def test_a_signal_without_a_country_is_left_unlocated():
-    assert InsoConnector().project(REPORT, {**ROW, "countries": []}).location_name is None
+    assert _locate(_view(countries=[]))[0] is None
 
 
 def test_locate_reads_the_incident_text_inside_the_signal_country():
-    result, locate, _ = _locate(_view())
+    result, locate = _locate(_view())
     assert result == "sd-nd-tawila"
     locate.assert_called_once_with(ROW["title"], ROW["description"], "Sudan", country_code="sd", plan=False)
 
@@ -89,37 +83,13 @@ def test_a_long_form_still_matches_a_single_country():
 
 
 def test_a_country_without_a_pcode_is_located_without_geocoding():
-    _, locate, _ = _locate(_view(), l0=[{"id": "loc-sd", "name": "Sudan", "level": 0}])
+    _, locate = _locate(_view(countries=[{"id": "loc-sd", "name": "Sudan", "pCode": None}]))
     assert locate.call_args.kwargs["country_code"] is None
-
-
-def test_an_unknown_country_is_left_unlocated_without_an_llm_call():
-    result, locate, _ = _locate(_view(), l0=[L0[0]])
-    assert result is None
-    locate.assert_not_called()
-
-
-def test_countries_are_fetched_once_per_connector():
-    connector = InsoConnector()
-    with (
-        patch.object(connectors, "get_locations_by_level", return_value=L0) as levels,
-        patch.object(connectors, "locate_from_text", return_value="sd"),
-    ):
-        connector.locate(_view())
-        connector.locate(_view())
-    levels.assert_called_once_with(0)
-
-
-def test_a_countries_outage_defers_the_incident():
-    with patch.object(connectors, "get_locations_by_level", side_effect=ClearApiError("down")), \
-         pytest.raises(LocationsUnavailableError):
-        InsoConnector().locate(_view())
 
 
 @pytest.mark.parametrize("error", [LocationsUnavailableError("down"), LLMUnavailableError("billing")])
 def test_locate_lets_an_outage_through(error):
     with (
-        patch.object(connectors, "get_locations_by_level", return_value=L0),
         patch.object(connectors, "locate_from_text", side_effect=error),
         pytest.raises(type(error)),
     ):

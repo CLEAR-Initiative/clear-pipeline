@@ -139,7 +139,7 @@ ALERT_UPDATE_FR = {
     "banner": "MISE À JOUR DE L'ALERTE",
     "reference": "SDN/Kassala/IR/20262310/A2-U1",
     "sections": [
-        ("Localisation", ["Sudan, Kassala", "Voir", "sur la carte", "15.4500, 36.4000"]),
+        ("Localisation", ["Soudan, Kassala", "Voir", "sur la carte", "15.4500, 36.4000"]),
         ("Incident", ["Conflit"]),
         ("Date et heure", ["23/10/2026 11:00"]),
         ("Informations mises à jour", ["Le 23 octobre, une frappe de drone à Kassala a tué trois civils. Aucun blessé n'a été signalé."]),

@@ -1,7 +1,6 @@
 {
   "email_type": "REPORT_CORRECTION",
   "serial": "SDN/Darfur/IR/20262010/R1-C",
-  "country": "Republic of Sudan",
   "report_date": "2026-10-20",
   "incidents": [
     {
@@ -21,8 +20,12 @@
       "rationale": "r",
       "event_type": "shelling / artillery / missile attack",
       "relevance": "RELEVANT",
-      "severity": 4
+      "severity": 4,
+      "killed_words": "Three",
+      "injured_words": "twenty-one"
     }
   ],
-  "analysis_text": "On 02 October, a drone strike on Kutum killed five civilians. Shelling of markets is likely to continue. NGOs should avoid markets in El Fasher."
+  "analysis_text": "On 02 October, a drone strike on Kutum killed five civilians. Shelling of markets is likely to continue. NGOs should avoid markets in El Fasher.",
+  "country": "Republic of Sudan",
+  "country_in_english": "Republic of Sudan"
 }

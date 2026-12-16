@@ -510,10 +510,10 @@ class InsoGXSource(MailboxGXSource):
     def api_source_id(self) -> str:
         return get_source_id_by_name(settings.inso_source_name)
 
-    def _country(self, name: str | None) -> inso.Country:
+    def _country(self, name: str) -> inso.Country:
         if self._countries is None:
             self._countries = get_locations_by_level(0)
-        country = inso.match_country(name or "", self._countries)
+        country = inso.match_country(name, self._countries)
         if country is None:
             raise Quarantined(f"country {name!r} matches no country location")
         return country
@@ -523,16 +523,14 @@ class InsoGXSource(MailboxGXSource):
 
     def extract(self, record: Any) -> dict:
         try:
-            answer = inso.read_email(record)
+            return inso.read_email(record).model_dump(mode="json")
         except inso.InsoParseError as e:
             raise Quarantined(f"extraction: {e}") from e
-        self._country(answer.country)
-        return answer.model_dump(mode="json")
 
     def to_silver_inputs(self, record: Any, source_id: str, extraction: dict) -> list[dict]:
         answer = inso.EmailAnswer.model_validate(extraction)
         try:
-            return inso.build_inso_signal_inputs(record, answer, source_id, self._country(answer.country))
+            return inso.build_inso_signal_inputs(record, answer, source_id, self._country(answer.country_in_english))
         except inso.InsoParseError as e:
             raise Quarantined(f"extraction: {e}") from e
 

@@ -1,7 +1,6 @@
 {
   "email_type": "ALERT",
   "serial": "SDN/Khartoum/IR/20262210/A1",
-  "country": "Republic of Sudan",
   "report_date": "2026-10-22",
   "incidents": [
     {
@@ -19,8 +18,12 @@
       "rationale": "r",
       "event_type": "looting / property destruction",
       "relevance": "RELEVANT",
-      "severity": 2
+      "severity": 2,
+      "killed_words": "No",
+      "injured_words": "No"
     }
   ],
-  "analysis_text": "NGOs should suspend movements in Omdurman."
+  "analysis_text": "NGOs should suspend movements in Omdurman.",
+  "country": "Republic of Sudan",
+  "country_in_english": "Republic of Sudan"
 }

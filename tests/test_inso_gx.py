@@ -51,8 +51,8 @@ class FakeLLM:
         single = _answer("02_single_incident")
         self.answers: dict[str, dict] = {
             **{p.name.removesuffix(".answer.json"): json.loads(p.read_text()) for p in GOLDEN.glob("*.answer.json")},
-            "05_missing_serial": {**single, "serial": None},
-            "06_unknown_country": {**single, "serial": "TCD/Ouaddai/IR/20261410/R1", "country": "Republic of Chad"},
+            "05_missing_serial": {**single, "serial": ""},
+            "06_unknown_country": {**single, "serial": "TCD/Ouaddai/IR/20261410/R1", "country": "Republic of Chad", "country_in_english": "Republic of Chad"},
             "07_forged_sender": {**single, "serial": "SDN/Khartoum/IR/20261410/R9"},
         }
         self.texts = {inso.parse(_eml(name)).text: name for name in self.answers}
@@ -313,11 +313,12 @@ def test_each_report_and_alert_type_becomes_signals(h, name, signal_ids):
     assert {c["externalId"] for c in h.created} == signal_ids
 
 
-def test_the_year_comes_from_the_report_date_of_a_late_forward(h):
+def test_a_report_forwarded_a_year_late_is_quarantined_not_misdated(h):
     raw = _eml("02_single_incident").replace(b"14 Oct 2026 16:05", b"14 Oct 2027 16:05")
     h.folder.messages = [(1, raw)]
-    assert h.run().success
-    assert _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")["startDate"] == "2026-10-14"
+    assert not h.run().success
+    (sidecar,) = h.quarantine().values()
+    assert "year" in sidecar["reason"] and h.created == []
 
 
 def test_the_year_comes_from_the_email_date_without_a_report_date(h):
@@ -382,7 +383,7 @@ def test_not_relevant_scores_zero_and_unknown_severity_stays_null(h):
 
 @pytest.mark.parametrize("name, stage, reason", [
     pytest.param("05_missing_serial", "extract", "serial", id="missing-serial"),
-    pytest.param("06_unknown_country", "extract", "'Republic of Chad' matches no country location", id="unknown-country"),
+    pytest.param("06_unknown_country", "silver", "'Republic of Chad' matches no country location", id="unknown-country"),
     pytest.param("12_weekly_list", "extract", "WEEKLY_LIST", id="weekly-list"),
     pytest.param("13_monthly_report", "extract", "MONTHLY_REPORT", id="monthly-report"),
 ])
@@ -538,14 +539,15 @@ def test_the_drain_reads_the_country_of_an_incident_from_its_signal():
     created = {
         "id": "sig-1", "externalId": "inso:SDN/Darfur/IR/20262010/R1:2", "title": "Similarly, on 19 October…",
         "publishedAt": "2026-10-20T09:30:00+00:00", "description": "d",
-        "countries": [{"id": "loc-sd", "name": "Sudan"}],
+        "countries": [{"id": "loc-sd", "name": "Sudan", "pCode": "SD"}],
     }
     view = connector.project(connector.parse(_eml("01_multi_incident")), created)
-    assert (view.external_id, view.title, view.location_name) == (created["externalId"], created["title"], "Sudan")
+    assert (view.external_id, view.title) == (created["externalId"], created["title"])
+    assert (view.location_name, view.country_code) == ("Sudan", "sd")
 
 
 @pytest.mark.parametrize("query", ["PENDING_SIGNALS", "PENDING_RECOMPUTES", "EVENT_MEMBERS", "SIGNAL_FOR_RELOCATE"])
 def test_every_query_that_feeds_the_drain_asks_for_the_country_name(query):
     from clear_pipeline.providers import clear_api
 
-    assert "countries { id name }" in getattr(clear_api, query)
+    assert "countries { id name pCode }" in getattr(clear_api, query)

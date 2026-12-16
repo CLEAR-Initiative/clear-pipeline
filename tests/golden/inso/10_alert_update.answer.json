@@ -1,7 +1,6 @@
 {
   "email_type": "ALERT_UPDATE",
   "serial": "SDN/Khartoum/IR/20262210/A1-U1",
-  "country": "Republic of Sudan",
   "report_date": "2026-10-22",
   "incidents": [
     {
@@ -19,8 +18,12 @@
       "rationale": "r",
       "event_type": "arrests",
       "relevance": "RELEVANT",
-      "severity": 1
+      "severity": 1,
+      "killed_words": "",
+      "injured_words": ""
     }
   ],
-  "analysis_text": "NGOs can resume movements in Omdurman."
+  "analysis_text": "NGOs can resume movements in Omdurman.",
+  "country": "Republic of Sudan",
+  "country_in_english": "Republic of Sudan"
 }

@@ -7,14 +7,16 @@ date: 2026-12-16
 
 One LLM call reads the whole INSO email, because INSO changes its layout and a
 parser of section labels then refuses every email. The country is part of that
-answer, so `InsoGXSource.extract` checks it after the call. An email whose
-country matches no country location is quarantined there and its answer is not
-stored.
+answer: as the email writes it, which code checks against the email, and in
+English, because an email can be in French. `to_silver_inputs` matches the
+English name to a country location. An email whose country matches none is
+quarantined there. Its answer stays stored, so a replay makes no second call.
 
 The drain parses the raw email again but makes no LLM call, so it cannot read
 the country from the email. `InsoConnector.project` takes it from the Signal's
 `countries`. Every clear-api query whose rows reach `project_signal` must
-therefore ask for `countries { id name }`.
+therefore ask for `countries { id name pCode }`.
 
-Source: `src/clear_pipeline/defs/gx_pipeline/sources.py` (`InsoGXSource.extract`);
-`src/clear_pipeline/defs/signals/connectors.py` (`InsoConnector.project`)
+Source: `src/clear_pipeline/defs/gx_pipeline/sources.py`
+(`InsoGXSource.to_silver_inputs`); `src/clear_pipeline/defs/signals/connectors.py`
+(`InsoConnector.project`)

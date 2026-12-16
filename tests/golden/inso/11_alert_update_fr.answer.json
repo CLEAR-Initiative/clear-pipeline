@@ -1,7 +1,6 @@
 {
   "email_type": "ALERT_UPDATE",
   "serial": "SDN/Kassala/IR/20262310/A2-U1",
-  "country": "Sudan",
   "report_date": "2026-10-23",
   "incidents": [
     {
@@ -19,8 +18,12 @@
       "rationale": "r",
       "event_type": "air / drone strike",
       "relevance": "RELEVANT",
-      "severity": 4
+      "severity": 4,
+      "killed_words": "trois",
+      "injured_words": "Aucun"
     }
   ],
-  "analysis_text": "Les ONG doivent éviter le centre de Kassala."
+  "analysis_text": "Les ONG doivent éviter le centre de Kassala.",
+  "country": "Soudan",
+  "country_in_english": "Sudan"
 }
