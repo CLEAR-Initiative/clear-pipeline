@@ -180,7 +180,8 @@ def test_an_incident_signal_carries_its_own_place_date_and_casualties(h):
     assert market["actors"] == ["RSF"]
     assert market["countryIds"] == ["loc-sd"]
     assert market["rawData"]["incident"]["source_text"].endswith("nine injuries among civilians.")
-    assert market["casualties"] == 4
+    incident = market["rawData"]["incident"]
+    assert (incident["killed"], incident["injured"], market["casualties"]) == (4, 9, 13)
     assert market["rawData"]["report"]["serial"] == "SDN/Darfur/IR/20262010/R1"
     assert "Mid-October confirmed" not in json.dumps(market)
     assert not any("Kutum" in _signal(h, x)["description"] for x in h.gold)
@@ -214,6 +215,13 @@ def test_none_reported_is_zero_and_unspecified_is_null(h):
     assert nyala["casualties"] == 0
     assert h.gold["inso:SDN/Darfur/IR/20262010/R1:3"]["casualtiesContribution"] == 0
     assert h.gold["inso:SDN/Darfur/IR/20262010/R1:2"]["casualtiesContribution"] is None
+
+
+def test_casualties_are_the_injured_when_no_death_count_is_given(h):
+    h.folder.add("03_new_year")
+    h.run()
+    incidents = [(s["rawData"]["incident"], s.get("casualties")) for s in (_signal(h, x) for x in h.gold)]
+    assert [(i["killed"], c) for i, c in incidents if i["injured"] == 1] == [(None, 1)]
 
 
 def test_the_year_comes_from_the_email_and_rolls_back_across_new_year(h):

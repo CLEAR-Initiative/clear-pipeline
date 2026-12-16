@@ -373,8 +373,9 @@ def build_inso_signal_inputs(
         actors = [a for a in incident.event_actors if a != "UNKNOWN"]
         if actors:
             input_data["actors"] = actors
-        if incident.killed is not None:
-            input_data["casualties"] = incident.killed
+        harmed = [count for count in (incident.killed, incident.injured) if count is not None]
+        if harmed:
+            input_data["casualties"] = sum(harmed)
         inputs.append(input_data)
     return inputs
 
