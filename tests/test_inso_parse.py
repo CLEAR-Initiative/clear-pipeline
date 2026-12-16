@@ -84,12 +84,24 @@ def test_one_call_sends_the_subject_and_the_whole_email():
     assert report.subject in user and report.text in user
 
 
-@pytest.mark.parametrize("name, email_type", [
-    ("12_weekly_list", "WEEKLY_LIST"), ("13_monthly_report", "MONTHLY_REPORT"),
+def test_a_weekly_list_is_refused_by_type():
+    with pytest.raises(InsoParseError, match="WEEKLY_LIST"):
+        _read("12_weekly_list")
+
+
+def test_a_monthly_report_is_accepted_without_an_incident_or_a_serial():
+    answer = _read("13_monthly_report")
+    assert (answer.incidents, answer.serial, answer.country_in_english) == ([], "", "Sudan")
+
+
+@pytest.mark.parametrize("change, reason", [
+    pytest.param({"analysis_text": " "}, "no text", id="no-text"),
+    pytest.param({"country": ""}, "country", id="no-single-country"),
+    pytest.param({"country": "Chad"}, "country", id="country-not-in-the-email"),
 ])
-def test_an_email_that_is_not_a_report_or_alert_is_refused_by_type(name, email_type):
-    with pytest.raises(InsoParseError, match=email_type):
-        _read(name)
+def test_a_monthly_report_without_a_text_or_a_country_is_refused(change, reason):
+    with pytest.raises(InsoParseError, match=reason):
+        _read("13_monthly_report", {**_answer("13_monthly_report"), **change})
 
 
 @pytest.mark.parametrize("change, reason", [

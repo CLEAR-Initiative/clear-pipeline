@@ -535,7 +535,7 @@ class InsoGXSource(MailboxGXSource):
             raise Quarantined(f"extraction: {e}") from e
 
     def classify(self, row: dict) -> SignalClassification:
-        return inso.classify_incident(row["signalInput"])
+        return inso.classify_record(row["signalInput"])
 
 
 @dataclass

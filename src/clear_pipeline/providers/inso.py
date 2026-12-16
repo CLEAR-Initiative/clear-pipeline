@@ -32,7 +32,7 @@ __all__ = [
     "InsoParseError",
     "InsoReport",
     "build_inso_signal_inputs",
-    "classify_incident",
+    "classify_record",
     "match_country",
     "parse",
     "published_at",
@@ -181,11 +181,11 @@ class EmailAnswer(BaseModel):
     serial: Annotated[str, StringConstraints(strip_whitespace=True)] = Field(
         "", description="The report's reference, copied exactly, suffix included; empty if absent.",
     )
-    country: str = Field("", description="The country named in Location, as written; empty if absent.")
+    country: str = Field("", description="The country named in Location, or the one a monthly report covers, as written; empty if absent.")
     country_in_english: str = Field("", description="The English name of that country; empty if absent.")
     report_date: date | None = Field(None, description="The date in \"Date & Time\"; null if it is missing or incomplete.")
     incidents: list[Incident] = Field(default_factory=list)
-    analysis_text: str | None = Field(None, description="The Analysis and Advice sections, copied exactly; null if absent.")
+    analysis_text: str | None = Field(None, description="The Analysis and Advice sections, or the text of a monthly report, copied exactly; null if absent.")
 
 
 def read_email(report: InsoReport) -> EmailAnswer:
@@ -208,9 +208,18 @@ def _states(text: str, quote: str) -> bool:
     return bool(quote) and re.search(rf"(?<!\w){re.escape(quote)}(?!\w)", text) is not None
 
 
+def _check_monthly_report(report: InsoReport, answer: EmailAnswer) -> None:
+    if not (answer.analysis_text or "").strip():
+        raise InsoParseError("no text found in this MONTHLY_REPORT")
+    if not _states(_squash(f"{report.subject} {report.text}"), _squash(answer.country)):
+        raise InsoParseError(f"country {answer.country!r} is not the one country of this MONTHLY_REPORT")
+
+
 def _check_answer(report: InsoReport, answer: EmailAnswer) -> None:
+    if answer.email_type == "MONTHLY_REPORT":
+        return _check_monthly_report(report, answer)
     if answer.email_type not in _REPORTS_AND_ALERTS:
-        raise InsoParseError(f"email type {answer.email_type} is not a report or an alert")
+        raise InsoParseError(f"email type {answer.email_type} is not a report, an alert or a monthly report")
     if not answer.incidents:
         raise InsoParseError(f"no incident found in this {answer.email_type}")
     text = _squash(report.text)
@@ -336,7 +345,14 @@ def build_inso_signal_inputs(
 ) -> list[dict]:
     inputs = []
     sent = datetime.fromisoformat(report.published_at).date()
-    for ordinal, incident in enumerate(answer.incidents, start=1):
+    incidents = [] if answer.email_type == "MONTHLY_REPORT" else answer.incidents
+    raw_report = {
+        "message_id": report.message_id,
+        "subject": report.subject,
+        "published_at": report.published_at,
+        **answer.model_dump(mode="json", exclude={"incidents", "analysis_text"}),
+    }
+    for ordinal, incident in enumerate(incidents, start=1):
         when = incident_dates(incident, sent)
         input_data: dict = {
             "sourceId": source_id,
@@ -354,14 +370,10 @@ def build_inso_signal_inputs(
                     "end_date": when.end.isoformat() if when.end else None,
                     "end_date_accuracy": when.end_accuracy,
                 },
-                "report": {
-                    "message_id": report.message_id,
-                    "subject": report.subject,
-                    "published_at": report.published_at,
-                    **answer.model_dump(mode="json", exclude={"incidents", "analysis_text"}),
-                },
+                "report": raw_report,
             },
             "countryIds": [country.location_id],
+            "_envelope": {"occurrence": True, "analysis": False},
         }
         if when.start:
             input_data["startDate"], input_data["startDateAccuracy"] = when.start.isoformat(), when.start_accuracy
@@ -374,6 +386,20 @@ def build_inso_signal_inputs(
         if harmed:
             input_data["casualties"] = sum(harmed)
         inputs.append(input_data)
+    analysis_text = (answer.analysis_text or "").strip()
+    if analysis_text:
+        reference = f"{answer.serial}:analysis" if incidents else f"monthly:{country.location_id}:{sent.isoformat()}"
+        inputs.append({
+            "sourceId": source_id,
+            "externalId": f"{ID_PREFIX}{reference}",
+            "publishedAt": report.published_at,
+            "title": report.subject,
+            "description": analysis_text,
+            "severity": None,
+            "rawData": {"report": raw_report},
+            "countryIds": [country.location_id],
+            "_envelope": {"occurrence": False, "analysis": True},
+        })
     return inputs
 
 
@@ -391,7 +417,9 @@ def _event_code(event_type: str) -> str:
     return codes[0]
 
 
-def classify_incident(signal_input: dict) -> SignalClassification:
+def classify_record(signal_input: dict) -> SignalClassification:
+    if "incident" not in signal_input["rawData"]:
+        return SignalClassification(disaster_types=[], relevance=0.0, severity=None, summary=signal_input["title"])
     incident = Incident.model_validate(signal_input["rawData"]["incident"])
     code = _event_code(incident.event_type)
     logger.info(

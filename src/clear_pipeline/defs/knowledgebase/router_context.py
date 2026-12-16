@@ -294,7 +294,8 @@ def _report_id(rec: "IntakeRecord") -> str:
         base = rec.external_id.rsplit(_SEGMENT_SUFFIX, 1)[0]
         prefix = f"{rec.source}:"
         return base[len(prefix):] if base.startswith(prefix) else base
-    return f"{rec.source}:{rec.external_id}"
+    prefix = f"{rec.source}:"
+    return f"{prefix}{rec.external_id.removeprefix(prefix)}"
 
 
 def ingest_intake_records(
@@ -349,7 +350,7 @@ def ingest_intake_records(
     if not prepared:
         return {"records_ingested": 0, "chunks_inserted": 0, "skipped": skipped,
                 "failed": 0, "figures_captured": 0, "figures_merged": 0,
-                "datapoints_extracted": 0, "countries_aggregated": 0}
+                "datapoints_extracted": 0, "countries_aggregated": 0, "failed_ids": []}
 
     # Enrich a DOCUMENT report's chunks (context prefix + extracted params), reusing
     # the weekly enrich functions over the carried chunks — so the context branch
@@ -434,7 +435,7 @@ def ingest_intake_records(
     emb = iter(embeddings)
     records_ingested = 0
     chunks_inserted = 0
-    failed = 0
+    failed_ids: list[str] = []
     figures_captured = 0
     figures_merged = 0
     datapoints_extracted = 0
@@ -471,7 +472,7 @@ def ingest_intake_records(
             )
         except Exception as exc:  # noqa: BLE001 — one bad report, not the batch
             log.warning("[context] upsert failed for %s — skipping: %s", report_id, exc)
-            failed += len(members)
+            failed_ids.extend(rec.external_id for rec, _ in members)
             continue
         records_ingested += len(members)
         chunks_inserted += int(result["chunksInserted"])
@@ -565,7 +566,8 @@ def ingest_intake_records(
         "records_ingested": records_ingested,
         "chunks_inserted": chunks_inserted,
         "skipped": skipped,
-        "failed": failed,
+        "failed": len(failed_ids),
+        "failed_ids": failed_ids,
         "figures_captured": figures_captured,
         "figures_merged": figures_merged,
         "datapoints_extracted": datapoints_extracted,

@@ -89,7 +89,7 @@ def _already_synced(polled_hash: str | None, gold_hash: str | None, pushed_state
     )
 
 
-ROUTER_SOURCES: frozenset[str] = frozenset({"sudan_witness", "reliefweb"})
+ROUTER_SOURCES: frozenset[str] = frozenset({"sudan_witness", "reliefweb", "inso"})
 
 
 def build_gx_source_assets(source: GXSource) -> list:
@@ -354,7 +354,8 @@ def build_gx_source_assets(source: GXSource) -> list:
             q_sidecar = lake.sidecar_key(bronze_row["s3Key"].replace("raw/", "quarantine/", 1))
             if q_sidecar in held:
                 q_meta = lake.read_json(s3, bucket, q_sidecar) or {}
-                lake.write_json(s3, bucket, q_sidecar, {**q_meta, "incidents": [ext_id for _, ext_id in batch]})
+                signals = [ext_id for si, ext_id in batch if (si.get("_envelope") or {}).get("occurrence") is not False]
+                lake.write_json(s3, bucket, q_sidecar, {**q_meta, "incidents": signals, "textPending": False})
             silver_inputs.extend((bronze_row, signal_input, ext_id) for signal_input, ext_id in batch)
 
         rows: list[dict] = []
@@ -480,6 +481,34 @@ def build_gx_source_assets(source: GXSource) -> list:
         )
         return df
 
+    def _hold_unstored_texts(context, rows: list[dict]) -> tuple[int, int]:
+        s3, bucket = _s3()
+        files_failed = 0
+        for row in rows:
+            key = row["signalInput"]["rawS3Key"]
+            error = Quarantined(f"the text of {row['externalId']} is not in the knowledge base")
+            files_failed += _quarantine_record(
+                context, s3, bucket, {"s3Key": key, "externalId": row["externalId"]},
+                lake.read_raw(s3, bucket, key), error, "context",
+            )
+            q_sidecar = lake.sidecar_key(key.replace("raw/", "quarantine/", 1))
+            lake.write_json(s3, bucket, q_sidecar, {**(lake.read_json(s3, bucket, q_sidecar) or {}), "textPending": True})
+        return len(rows), files_failed
+
+    def _release_stored_texts(context, rows: list[dict]) -> None:
+        s3, bucket = _s3()
+        held = lake.list_keys(s3, bucket, f"quarantine/{src}/")
+        for row in rows:
+            q_key = row["signalInput"]["rawS3Key"].replace("raw/", "quarantine/", 1)
+            if q_key not in held:
+                continue
+            incidents = (lake.read_json(s3, bucket, lake.sidecar_key(q_key)) or {}).get("incidents") or []
+            table = iceberg_signals.get_signals_table(src)
+            pushed = {r["externalId"] for r in iceberg_signals.signals_by_external_ids(table, incidents) if r["pushedAt"]}
+            if pushed.issuperset(incidents):
+                lake.delete_record(s3, bucket, q_key)
+                context.log.info("[%s context] released %s from quarantine", src, q_key)
+
     @dg.asset(
         name=f"{src}_context",
         group_name=group,
@@ -518,8 +547,9 @@ def build_gx_source_assets(source: GXSource) -> list:
         from clear_pipeline.defs.knowledgebase.router_context import ingest_intake_records
         from clear_pipeline.providers.embedding import make_embedding_provider
 
+        rows = analysis_df.to_dict("records")
         records = []
-        for row in analysis_df.to_dict("records"):
+        for row in rows:
             rec = IntakeRecord.from_signal_input(
                 row["signalInput"], external_id=row.get("externalId"),
                 source=src, published_at=row.get("publishedAt"),
@@ -527,7 +557,23 @@ def build_gx_source_assets(source: GXSource) -> list:
             rec.event_type = row.get("eventType")
             rec.apply_envelope(row.get("envelope"))
             records.append(rec)
-        summary = ingest_intake_records(records, embedder=make_embedding_provider(), log=context.log)
+        try:
+            summary = ingest_intake_records(records, embedder=make_embedding_provider(), log=context.log)
+        except Exception:
+            if not can_quarantine:
+                raise
+            context.log.exception("[%s context] no text of this run could be stored", src)
+            quarantined, files_failed = _hold_unstored_texts(context, rows)
+            return dg.MaterializeResult(metadata={
+                "analysis_rows": n, "both_rows": both, "ingested": 0, "failed": n, "mode": "active",
+                "quarantined": quarantined, **_file_counts(files_failed=files_failed),
+            })
+        held_counts: dict[str, int] = {}
+        if can_quarantine:
+            failed_ids = set(summary["failed_ids"])
+            quarantined, files_failed = _hold_unstored_texts(context, [r for r in rows if r["externalId"] in failed_ids])
+            held_counts = {"quarantined": quarantined, **_file_counts(files_failed=files_failed)}
+            _release_stored_texts(context, [r for r in rows if r["externalId"] not in failed_ids])
         context.log.info(
             "[%s context] router context ACTIVE — ingested %d/%d analysis row(s) into the "
             "knowledgebase (chunks_inserted=%d skipped=%d failed=%d figures_merged=%d "
@@ -549,6 +595,7 @@ def build_gx_source_assets(source: GXSource) -> list:
                 "datapoints_extracted": summary["datapoints_extracted"],
                 "countries_aggregated": summary["countries_aggregated"],
                 "mode": "active",
+                **held_counts,
             },
         )
 
@@ -716,7 +763,7 @@ def build_gx_source_assets(source: GXSource) -> list:
             types.append(c.type_level_2)
             glides.append(c.disaster_types[0] if c.disaster_types else "ot")
         df["relevanceScore"] = relevances
-        df["eventType"] = types
+        df["eventType"] = pd.Series(types, index=df.index, dtype=object)
         df["glideCode"] = glides
         if source_classify is not None:
             df["severity"] = pd.Series(severities, index=df.index, dtype=object)
@@ -997,7 +1044,12 @@ def build_gx_source_assets(source: GXSource) -> list:
         for prefix, q_key in copies.items():
             if prefix not in landed:
                 continue
-            incidents = (lake.read_json(s3, bucket, lake.sidecar_key(q_key)) or {}).get("incidents") or []
+            q_meta = lake.read_json(s3, bucket, lake.sidecar_key(q_key)) or {}
+            if q_meta.get("textPending"):
+                landed.discard(prefix)
+                context.log.info("[%s push] keeps %s in quarantine: its text is not stored yet", src, q_key)
+                continue
+            incidents = q_meta.get("incidents") or []
             in_gold = {row["externalId"] for row in iceberg_signals.signals_by_external_ids(signals_table, incidents)}
             missing = [ext_id for ext_id in incidents if ext_id not in in_gold or ext_id in waiting_ids]
             if missing:
@@ -1013,7 +1065,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         name=f"{src}_push",
         pool=gold_pool(src),
         group_name=group,
-        deps=[f"{src}_gold"],
+        deps=[f"{src}_gold", *([f"{src}_context"] if router_on and can_quarantine else [])],
         description=(
             "Create new gold signals in clear-api; send revisions and retractions for "
             "sources with an update hook. Event push is stubbed (iceberg_events.py)."
@@ -1209,7 +1261,7 @@ def build_gx_source_assets(source: GXSource) -> list:
     checks = [_bronze_check, _silver_check, _classify_check, _geo_check, _temporal_check, _gold_check]
 
     def _stage_counts(context: dg.AssetCheckExecutionContext, metadata_key: str) -> dict[str, int]:
-        counts = {stage: 0 for stage in ("bronze", *(["extract"] if extract else []), "silver")}
+        counts = {stage: 0 for stage in ("bronze", *(["extract"] if extract else []), "silver", *(["context"] if router_on else []))}
         for entry in context.instance.all_logs(
             context.run.run_id, of_type=dg.DagsterEventType.ASSET_MATERIALIZATION,
         ):

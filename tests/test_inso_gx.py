@@ -11,9 +11,9 @@ import pytest
 from clear_pipeline.defs.gx_pipeline import sources
 from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets
 from clear_pipeline.defs.gx_pipeline.sources import InsoGXSource
-from clear_pipeline.providers import inso, newsletter_mailbox
+from clear_pipeline.providers import clear_api, embedding, inso, newsletter_mailbox, router
 from clear_pipeline.providers.newsletter_mailbox import FolderBatch
-from tests.test_gx_pipeline import FakeS3, _gold_rows
+from tests.test_gx_pipeline import FakeS3, _FakeEmbedder, _gold_rows
 
 GOLDEN = Path(__file__).parent / "golden" / "inso"
 SENDER = "reports@security-reports.example"
@@ -79,6 +79,9 @@ class Harness:
         self.folder = FakeFolder()
         self.llm = FakeLLM()
         self.created: list[dict] = []
+        self.texts: dict[str, dict] = {}
+        self.fail_texts = False
+        self.embedder = _FakeEmbedder()
         self.fail_s3_writes = False
         self.fail_silver = False
         self.fail_raw_for: bytes | None = None
@@ -90,6 +93,12 @@ class Harness:
     def _create(self, data):
         self.created.append(data)
         return {"id": f"sig-{len(self.created)}", **data}
+
+    def _store_text(self, **report):
+        if self.fail_texts:
+            raise clear_api.ClearApiError("clear-api refuses the text")
+        self.texts[report["report_id"]] = report
+        return {"reportId": report["report_id"], "chunksDeleted": 0, "chunksInserted": len(report["chunks"])}
 
     def _source_id(self, name):
         if self.fail_silver:
@@ -103,7 +112,7 @@ class Harness:
             raise OSError("S3 down")
         FakeS3.put_object(self.s3, Bucket, Key, Body, **kw)
 
-    def run(self, *, require_dkim=True) -> dg.ExecuteInProcessResult:
+    def run(self, *, require_dkim=True, replay=False, gate=True) -> dg.ExecuteInProcessResult:
         self.created.clear()
         with (
             patch.object(self.s3, "put_object", side_effect=self._put),
@@ -119,8 +128,14 @@ class Harness:
             patch.object(newsletter_mailbox, "fetch_after", side_effect=self.folder.fetch_after),
             patch.object(newsletter_mailbox, "_redis", self.redis),
             patch.object(inso, "make_llm_provider", return_value=self.llm),
+            patch.object(sources.settings, "router_context_active", True),
+            patch.object(sources.settings, "router_gate_active", gate),
+            patch.object(router.jev, "classify_occurrence_analysis", side_effect=AssertionError("INSO carries its own route")),
+            patch.object(embedding, "make_embedding_provider", return_value=self.embedder),
+            patch.object(clear_api, "upsert_knowledgebase_chunks", side_effect=self._store_text),
         ):
-            return dg.materialize(self.assets + self.checks, raise_on_error=False)
+            run_config = {"ops": {"inso_bronze": {"config": {"replay": True}}}} if replay else None
+            return dg.materialize(self.assets + self.checks, run_config=run_config, raise_on_error=False)
 
     @property
     def gold(self) -> dict:
@@ -400,7 +415,6 @@ def test_not_relevant_scores_zero_and_unknown_severity_stays_null(h):
     pytest.param("05_missing_serial", "extract", "serial", id="missing-serial"),
     pytest.param("06_unknown_country", "silver", "'Republic of Chad' matches no country location", id="unknown-country"),
     pytest.param("12_weekly_list", "extract", "WEEKLY_LIST", id="weekly-list"),
-    pytest.param("13_monthly_report", "extract", "MONTHLY_REPORT", id="monthly-report"),
 ])
 def test_a_quarantined_email_turns_the_run_red_but_the_good_ones_go_through(h, name, stage, reason):
     h.folder.add("02_single_incident", name)
@@ -436,7 +450,7 @@ def test_a_failed_quarantine_copy_at_extract_fails_the_files_check_as_a_warning(
     check = h.check(result, "files_complete")
     assert (check.passed, check.severity) == (False, dg.AssetCheckSeverity.WARN)
     assert {k: v.value for k, v in check.metadata.items()} == {
-        "files_failed": 2, "bronze": 0, "extract": 2, "silver": 0,
+        "files_failed": 2, "bronze": 0, "extract": 2, "silver": 0, "context": 0,
     }
 
 
@@ -566,3 +580,84 @@ def test_every_query_that_feeds_the_drain_asks_for_the_country_name(query):
     from clear_pipeline.providers import clear_api
 
     assert "countries { id name pCode }" in getattr(clear_api, query)
+
+
+ANALYSIS_ID = "inso:SDN/Darfur/IR/20262010/R1:analysis"
+MONTHLY_ID = "inso:monthly:loc-sd:2026-11-02"
+
+
+def test_the_analysis_text_goes_to_the_knowledge_base_and_creates_no_signal(h):
+    h.folder.add("01_multi_incident")
+    assert h.run().success
+
+    ((report_id, report),) = h.texts.items()
+    assert report_id == ANALYSIS_ID
+    assert report["report_title"] == inso.parse(_eml("01_multi_incident")).subject
+    assert report["published_at"] == "2026-10-20T09:30:00+00:00"
+    assert report["s3_key"].startswith("raw/inso/2026-10-20/")
+    (chunk,) = report["chunks"]
+    assert "Mid-October confirmed the trend" in chunk["chunkText"]
+    assert (chunk["locationIds"], chunk["eventTypes"]) == (["loc-sd"], [])
+    assert len(h.created) == 3 and ANALYSIS_ID not in h.gold
+
+
+def test_an_email_without_analysis_stores_no_text(h):
+    h.llm.answers["02_single_incident"]["analysis_text"] = " "
+    h.folder.add("02_single_incident")
+    assert h.run().success
+    assert h.texts == {} and len(h.created) == 1
+
+
+def test_with_the_gate_off_the_analysis_text_is_a_signal_too(h):
+    h.folder.add("01_multi_incident")
+    assert h.run(gate=False).success
+    assert ANALYSIS_ID in h.texts
+    assert len(h.created) == 4 and ANALYSIS_ID in h.gold
+
+
+def test_a_monthly_report_goes_to_the_knowledge_base_and_creates_no_signal(h):
+    h.folder.add("13_monthly_report")
+    assert h.run().success
+    assert "Forty incidents affected NGOs" in h.texts[MONTHLY_ID]["chunks"][0]["chunkText"]
+    assert h.texts[MONTHLY_ID]["chunks"][0]["locationIds"] == ["loc-sd"]
+    assert h.created == [] and h.gold == {}
+
+
+@pytest.mark.parametrize("outage", ["clear-api", "embedding"])
+def test_a_text_that_cannot_be_stored_quarantines_its_email_until_a_replay(h, outage):
+    def down(*_, **__):
+        raise RuntimeError("embedding down")
+
+    h.folder.add("01_multi_incident", "13_monthly_report")
+    h.fail_texts = outage == "clear-api"
+    with patch.object(h.embedder, "embed", side_effect=down if outage == "embedding" else h.embedder.embed), \
+         patch("clear_pipeline.defs.knowledgebase.router_context._SLEEP"):
+        result = h.run()
+
+    check = h.check(result, "quarantine_empty")
+    assert not result.success and check.metadata["context"].value == 2
+    assert {s["stage"] for s in h.quarantine().values()} == {"context"}
+    assert len(h.created) == 3
+    assert h.cursor == "7:2" and h.texts == {}
+
+    h.fail_texts = True
+    assert not h.run(replay=True).success
+    assert len(h.quarantine()) == 2
+
+    h.fail_texts = False
+    assert h.run(replay=True).success
+    assert set(h.texts) == {ANALYSIS_ID, MONTHLY_ID}
+    assert h.created == []
+    assert not [k for k in h.s3.objects if k.startswith("quarantine/")]
+
+
+def test_a_replayed_report_leaves_quarantine_once_its_signals_and_its_text_are_stored(h):
+    serial = h.llm.answers["01_multi_incident"]["serial"]
+    h.llm.answers["01_multi_incident"]["serial"] = ""
+    h.folder.add("01_multi_incident")
+    assert not h.run().success
+
+    h.llm.answers["01_multi_incident"]["serial"] = serial
+    assert h.run(replay=True).success
+    assert ANALYSIS_ID in h.texts and len(h.created) == 3
+    assert h.quarantine() == {}

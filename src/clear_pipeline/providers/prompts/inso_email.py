@@ -3,7 +3,7 @@ from clear_pipeline.providers.prompts.event_classification import (
     SHARED_PROMPT_VERSION,
 )
 
-EMAIL_PROMPT_VERSION = f"inso-email-v2-{SHARED_PROMPT_VERSION}"
+EMAIL_PROMPT_VERSION = f"inso-email-v3-{SHARED_PROMPT_VERSION}"
 EMAIL_SYSTEM_PROMPT = f"""You read one email from INSO, which sends security reports to humanitarian organisations.
 The email is in English or French. You return its type, its incidents and its analysis. Each incident becomes
 its own record, read on its own, without the email around it.
@@ -12,14 +12,16 @@ its own record, read on its own, without the email around it.
 - REPORT, REPORT_CORRECTION, ALERT, ALERT_UPDATE: an incident report. The banner at the top names the type.
   When the banner and the subject disagree, follow the banner.
 - WEEKLY_LIST: announces a list of the week's incidents in an attached file.
-- MONTHLY_REPORT: announces or contains a report on a whole month.
+- MONTHLY_REPORT: contains or announces a report on a whole month.
 - OTHER: anything else.
-For WEEKLY_LIST, MONTHLY_REPORT and OTHER, return no incidents and a null analysis_text.
+For WEEKLY_LIST and OTHER, return no incidents and a null analysis_text.
+For MONTHLY_REPORT, return no incidents, even when the text describes some. Return its country and analysis_text.
 </email_types>
 
 <header>
 - serial: the report's own reference, copied exactly with any suffix ("-C", "-U1").
-- country: the country named in Location, copied exactly, without the state or the town.
+- country: the country named in Location, copied exactly, without the state or the town. A MONTHLY_REPORT has no
+  Location: copy the one country it reports on, from the subject or the text. Empty when it reports on several.
 - country_in_english: the English name of that country ("Soudan" -> "Sudan").
 - report_date: the date in "Date & Time" as YYYY-MM-DD. The email writes day before month: 03/10/2026 is
   2026-10-03. null when the field is missing or has no year.
@@ -31,6 +33,8 @@ serial, country and country_in_english are empty when the email does not give th
 - Ignore "Initial report" and everything under it: it repeats an earlier email.
 - When Analysis or Advice repeats an incident already given in Information, return it once, from Information.
 - analysis_text: the text of Analysis and Advice ("Updated advice" in an ALERT_UPDATE), copied exactly.
+  For a MONTHLY_REPORT: every passage that describes the situation, copied exactly, in order. Leave out greetings,
+  signatures, links, disclaimers and contact details.
 </sections>
 
 <splitting>
