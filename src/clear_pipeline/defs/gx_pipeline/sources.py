@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
 import dagster as dg
+from pydantic import ValidationError
 
 from clear_pipeline.providers import (
     acled,
@@ -27,6 +28,7 @@ from clear_pipeline.defs.gx_pipeline import iceberg_signals, inso_weekly, mailbo
 from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
 from clear_pipeline.defs.gx_pipeline.silver_batch import SilverBatch
 from clear_pipeline.providers.classify import SignalClassification
+from clear_pipeline.providers.llm import EmptyResponseError, TruncatedResponseError, UnusableResponseError
 from clear_pipeline.providers.prompts.inso_email import NARRATIVE_PROMPT_VERSION
 from clear_pipeline.providers.signal import build_signal_input
 from clear_pipeline.signals.config import settings
@@ -527,7 +529,13 @@ class InsoGXSource(MailboxGXSource):
             if answer.email_type == "WEEKLY_LIST":
                 return inso_weekly.read_narratives(inso_weekly.read_excel(record)).model_dump(mode="json")
             return answer.model_dump(mode="json")
-        except inso.InsoParseError as e:
+        except (
+            inso.InsoParseError,
+            EmptyResponseError,
+            TruncatedResponseError,
+            UnusableResponseError,
+            ValidationError,
+        ) as e:
             raise Quarantined(f"extraction: {e}") from e
 
     def resume(self, stored: dict) -> dict | None:

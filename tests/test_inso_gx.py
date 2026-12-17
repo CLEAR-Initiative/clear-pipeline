@@ -13,6 +13,7 @@ from clear_pipeline.defs.gx_pipeline import factory, inso_weekly, sources
 from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets
 from clear_pipeline.defs.gx_pipeline.sources import InsoGXSource
 from clear_pipeline.providers import clear_api, embedding, inso, newsletter_mailbox, router
+from clear_pipeline.providers.llm import EmptyResponseError, TruncatedResponseError, UnusableResponseError
 from clear_pipeline.providers.newsletter_mailbox import FolderBatch
 from tests.test_gx_pipeline import FakeS3, _FakeEmbedder, _gold_rows
 
@@ -60,6 +61,7 @@ class FakeLLM:
         self.narratives: dict[str, dict] = json.loads((GOLDEN / "12_weekly_list.narratives.json").read_text())
         self.calls: list[str] = []
         self.down = False
+        self.errors: dict[str, Exception] = {}
 
     def incident(self, name: str) -> dict:
         return self.answers[name]["incidents"][0]
@@ -73,6 +75,8 @@ class FakeLLM:
             return schema.model_validate(self.narratives[narrative])
         (name,) = [name for text, name in self.texts.items() if text in user]
         self.calls.append(name)
+        if name in self.errors:
+            raise self.errors[name]
         return schema.model_validate(self.answers[name])
 
 
@@ -290,13 +294,24 @@ def test_an_incident_with_no_stated_date_has_no_date_not_the_report_date(h):
 
 
 @pytest.mark.parametrize("field", ["killed", "injured"])
-def test_a_negative_casualty_count_fails_the_run_and_pushes_nothing(h, field):
+def test_a_negative_casualty_count_quarantines_the_email(h, field):
     h.llm.incident("02_single_incident")[field] = -1
     h.folder.add("02_single_incident")
-    result = h.run()
-    assert not result.success
-    assert [e.step_key for e in result.all_events if e.event_type_value == "STEP_FAILURE"] == ["inso_extract"]
+    assert not h.run().success
+    (sidecar,) = h.quarantine().values()
+    assert (sidecar["stage"], field in sidecar["reason"]) == ("extract", True)
     assert h.created == []
+
+
+@pytest.mark.parametrize("error", [TruncatedResponseError, EmptyResponseError, UnusableResponseError])
+def test_an_unusable_answer_quarantines_its_email_and_the_next_ones_go_through(h, error):
+    h.llm.errors["09_alert"] = error("no usable answer")
+    h.folder.add("09_alert", "02_single_incident")
+    assert not h.run().success
+    (sidecar,) = h.quarantine().values()
+    assert (sidecar["stage"], sidecar["imapUid"]) == ("extract", 1)
+    assert [c["externalId"] for c in h.created] == ["inso:SDN/Khartoum/IR/20261410/R1:1"]
+    assert h.cursor == "7:2"
 
 
 def _extracted(h) -> dict[str, dict]:
