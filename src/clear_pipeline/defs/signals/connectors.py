@@ -307,7 +307,7 @@ class GDACSConnector:
 
 class Darfur24Connector:
     source = settings.darfur24_source_name
-    polled = False
+    polled = True
     drained = True
     poll_interval_minutes = settings.darfur24_poll_interval_minutes
 

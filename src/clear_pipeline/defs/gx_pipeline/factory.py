@@ -743,21 +743,24 @@ def build_gx_source_assets(source: GXSource) -> list:
             df["districtKey"] = pd.Series(dtype=object)
             return df
         df["districtKey"] = df["geoparsedData"].map(_district_key)
+        placement_meta: dict[str, int] = {}
         if getattr(source, "places_from_text", False):
-            _place_from_text(context, df)
+            placement_meta = _place_from_text(context, df)
         unresolved = int(df["districtKey"].isna().sum())
-        context.add_output_metadata({"rows": len(df), "unresolved_district": unresolved})
+        context.add_output_metadata(
+            {"rows": len(df), "unresolved_district": unresolved, **placement_meta}
+        )
         return df
 
-    def _place_from_text(context: dg.AssetExecutionContext, df: pd.DataFrame) -> None:
+    def _place_from_text(context: dg.AssetExecutionContext, df: pd.DataFrame) -> dict[str, int]:
         from clear_pipeline.defs.gx_pipeline import text_placement
 
         country = getattr(source, "placement_country", None)
         code = getattr(source, "placement_country_code", None)
         if country is None:
-            return
+            return {"text_placed": 0, "text_failed": 0, "text_kept_at_country": 0}
         place_text = getattr(source, "placement_text", None)
-        placed = 0
+        placed = failed = kept_at_country = 0
         for i in df.index:
             signal_input = dict(df.at[i, "signalInput"] or {})
             text = (place_text(signal_input) if place_text is not None else None) or df.at[i, "description"]
@@ -765,9 +768,11 @@ def build_gx_source_assets(source: GXSource) -> list:
                 df.at[i, "title"], text, country, code, log=context.log,
             )
             if placement is None:
+                failed += 1
                 continue
             loc_id = text_placement.resolved_location_id(placement)
             if not loc_id:
+                kept_at_country += 1
                 continue
             signal_input["locationId"] = loc_id
             df.at[i, "signalInput"] = signal_input
@@ -775,9 +780,10 @@ def build_gx_source_assets(source: GXSource) -> list:
                 df.at[i, "districtKey"] = dk
             placed += 1
         context.log.info(
-            "[%s geo] text placement resolved %d/%d signal(s) beyond country level",
-            src, placed, len(df),
+            "[%s geo] text placement resolved %d/%d signal(s) beyond country level (%d failed, %d kept at country)",
+            src, placed, len(df), failed, kept_at_country,
         )
+        return {"text_placed": placed, "text_failed": failed, "text_kept_at_country": kept_at_country}
 
     def _load_open_gold_event_ids(now: datetime) -> dict[tuple[str, str], str]:
         cutoff = now - timedelta(days=ACTIVE_EVENTS_WINDOW_DAYS)
