@@ -478,6 +478,7 @@ class InsoGXSource(MailboxGXSource):
     _countries: list[dict] | None = field(default=None, repr=False)
 
     id_prefix = inso.ID_PREFIX
+    resolves_district = False
 
     @property
     def source(self) -> str:
