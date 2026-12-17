@@ -760,6 +760,8 @@ def build_gx_source_assets(source: GXSource) -> list:
 
         country = getattr(source, "placement_country", None)
         code = getattr(source, "placement_country_code", None)
+        if country is None:
+            return
         placed = 0
         for i in df.index:
             placement = text_placement.plan_from_text(
