@@ -123,7 +123,10 @@ def _body_text(msg) -> str:
         text = html.unescape(text)
     text = text.replace("\r\n", "\n").replace("\xa0", " ")
     lines = "\n".join(" ".join(line.split()) for line in text.split("\n"))
-    return re.sub(r"\n{3,}", "\n\n", lines).strip()
+    body = re.sub(r"\n{3,}", "\n\n", lines).strip()
+    if not body:
+        raise InsoParseError("empty body")
+    return body
 
 
 def published_at(raw: bytes) -> str:

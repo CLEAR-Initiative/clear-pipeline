@@ -29,6 +29,7 @@ from clear_pipeline.defs.gx_pipeline import mailbox_files
 from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
 from clear_pipeline.providers.classify import SignalClassification
 from clear_pipeline.providers.kb_sources import paths
+from clear_pipeline.providers.llm import EmptyResponseError, TruncatedResponseError, UnusableResponseError
 from clear_pipeline.providers.signal import build_signal_input
 from clear_pipeline.signals.config import settings
 
@@ -525,7 +526,13 @@ class InsoGXSource(MailboxGXSource):
     def extract(self, record: Any) -> dict:
         try:
             return inso.read_email(record).model_dump(mode="json")
-        except inso.InsoParseError as e:
+        except (
+            inso.InsoParseError,
+            EmptyResponseError,
+            TruncatedResponseError,
+            UnusableResponseError,
+            ValidationError,
+        ) as e:
             raise Quarantined(f"extraction: {e}") from e
 
     def pdf_key(self, email_sha: str, extraction: dict) -> str:

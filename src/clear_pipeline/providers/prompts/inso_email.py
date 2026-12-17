@@ -3,7 +3,7 @@ from clear_pipeline.providers.prompts.event_classification import (
     SHARED_PROMPT_VERSION,
 )
 
-EMAIL_PROMPT_VERSION = f"inso-email-v3-{SHARED_PROMPT_VERSION}"
+EMAIL_PROMPT_VERSION = f"inso-email-v5-{SHARED_PROMPT_VERSION}"
 EMAIL_SYSTEM_PROMPT = f"""You read one email from INSO, which sends security reports to humanitarian organisations.
 The email is in English or French. You return its type, its incidents and its analysis. Each incident becomes
 its own record, read on its own, without the email around it.
@@ -32,7 +32,12 @@ serial, country and country_in_english are empty when the email does not give th
 - Incidents come from the whole email: Information ("Updated information" in an ALERT_UPDATE), Analysis and Advice.
 - Ignore "Initial report" and everything under it: it repeats an earlier email.
 - When Analysis or Advice repeats an incident already given in Information, return it once, from Information.
+- In Analysis and Advice, return only an incident with a stated date or period and a specific outcome (people
+  killed, injured or detained, property damaged or looted, or movement or access blocked). Do not return passages
+  that only explain how a conflict began, spread or escalated.
 - analysis_text: the text of Analysis and Advice ("Updated advice" in an ALERT_UPDATE), copied exactly.
+  Copying a passage into analysis_text does not replace returning its incidents: when Analysis or Advice
+  describes such an incident and Information does not give it, return it in incidents too.
   For a MONTHLY_REPORT: every passage that describes the situation, copied exactly, in order. Leave out greetings,
   signatures, links, disclaimers and contact details.
 </sections>
