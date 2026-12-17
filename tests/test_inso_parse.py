@@ -71,6 +71,12 @@ def test_unknown_charset_raises():
         inso.parse(raw)
 
 
+def test_an_empty_body_raises():
+    raw = b"From: a@b.example\nDate: Wed, 14 Oct 2026 16:05:00 +0000\nContent-Type: text/html\n\n<p>&nbsp;</p>\n"
+    with pytest.raises(InsoParseError, match="empty body"):
+        inso.parse(raw)
+
+
 @pytest.mark.parametrize("name", REPORTS_AND_ALERTS)
 def test_every_report_and_alert_layout_passes_the_checks(name):
     assert _read(name).model_dump(mode="json")["serial"] == _answer(name)["serial"]

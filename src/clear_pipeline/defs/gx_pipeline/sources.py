@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
 import dagster as dg
+from pydantic import ValidationError
 
 from clear_pipeline.providers import (
     acled,
@@ -26,6 +27,7 @@ from clear_pipeline.providers.clear_api import (
 from clear_pipeline.defs.gx_pipeline import mailbox_files
 from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
 from clear_pipeline.providers.classify import SignalClassification
+from clear_pipeline.providers.llm import EmptyResponseError, TruncatedResponseError, UnusableResponseError
 from clear_pipeline.providers.signal import build_signal_input
 from clear_pipeline.signals.config import settings
 
@@ -522,7 +524,13 @@ class InsoGXSource(MailboxGXSource):
     def extract(self, record: Any) -> dict:
         try:
             return inso.read_email(record).model_dump(mode="json")
-        except inso.InsoParseError as e:
+        except (
+            inso.InsoParseError,
+            EmptyResponseError,
+            TruncatedResponseError,
+            UnusableResponseError,
+            ValidationError,
+        ) as e:
             raise Quarantined(f"extraction: {e}") from e
 
     def to_silver_inputs(self, record: Any, source_id: str, extraction: dict) -> list[dict]:
