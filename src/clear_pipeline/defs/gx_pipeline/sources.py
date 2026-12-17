@@ -530,9 +530,10 @@ class InsoGXSource(MailboxGXSource):
     def pdf_folder(self, extraction: dict) -> tuple[str, str]:
         answer = inso.EmailAnswer.model_validate(extraction)
         country = self._country(answer.country_in_english)
-        iso3 = _ISO2_TO_ISO3.get(country.iso2 or "")
+        pcode = next(loc.get("pCode") for loc in self._countries or [] if loc["id"] == country.location_id)
+        iso3 = _ISO2_TO_ISO3.get((pcode or "")[:2].lower())
         if iso3 is None:
-            raise ValueError(f"no ISO3 code for country {country.name!r}")
+            raise ValueError(f"no ISO3 code for country {answer.country_in_english!r}")
         return iso3, answer.email_type.lower().replace("_", "-")
 
     def to_silver_inputs(self, record: Any, source_id: str, extraction: dict) -> list[dict]:
