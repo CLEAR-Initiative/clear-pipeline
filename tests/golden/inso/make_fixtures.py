@@ -160,6 +160,24 @@ MONTHLY_REPORT = {
     "banner": "MONTHLY REPORT",
     "sections": [("Overview", ["Forty incidents affected NGOs in October 2026, more than in September."])],
 }
+REPORT = {
+    "date": datetime(2026, 10, 24, 9, 0, tzinfo=UTC),
+    "subject": "SUDAN – WHITE NILE: Crime",
+    "banner": "REPORT",
+    "reference": "SDN/WhiteNile/IR/20262410/R1",
+    "sections": [
+        ("Location", ["Republic of Sudan, White Nile, Kosti", "View on", "map", "13.1600, 32.6600"]),
+        ("Incident", ["Crime"]),
+        ("Date & Time", ["24/10/2026 08:00"]),
+        ("Information", [
+            "On 22 October, armed men robbed an NGO warehouse in Kosti, White Nile State. One guard was injured.",
+            "On 23 October, gunmen stopped a truck near Rabak, White Nile State. No casualties were reported.",
+        ]),
+        ("Analysis", ["Robberies of NGO premises have increased in White Nile."]),
+        ("Advice", ["NGOs should reinforce guard shifts at warehouses."]),
+        ("Issued by", ["Sudan Security Team"]),
+    ],
+}
 HEADING_FIXTURES = {
     "08_report_correction": CORRECTION,
     "09_alert": ALERT,
@@ -167,6 +185,7 @@ HEADING_FIXTURES = {
     "11_alert_update_fr": ALERT_UPDATE_FR,
     "12_weekly_list": WEEKLY_LIST,
     "13_monthly_report": MONTHLY_REPORT,
+    "14_report": REPORT,
 }
 
 

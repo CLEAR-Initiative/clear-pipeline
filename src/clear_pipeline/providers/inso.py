@@ -1,3 +1,4 @@
+import hashlib
 import html
 import logging
 import re
@@ -32,7 +33,7 @@ __all__ = [
     "InsoParseError",
     "InsoReport",
     "build_inso_signal_inputs",
-    "classify_incident",
+    "classify_record",
     "match_country",
     "parse",
     "published_at",
@@ -44,18 +45,24 @@ _REPORTS_AND_ALERTS = ("REPORT", "REPORT_CORRECTION", "ALERT", "ALERT_UPDATE")
 _YEAR_ROLLBACK_SLACK = timedelta(days=7)
 _PROMPT_LEVEL3 = {"other political violence": "po", "other": "ot"}
 _NUMBER_WORDS = {
-    "a": 1, "an": 1, "une": 1,
+    "a": 1, "an": 1, "another": 1, "une": 1,
     **{word: n for words in (
         "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
         "seventeen eighteen nineteen twenty",
-        "un deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize "
-        "dix-sept dix-huit dix-neuf vingt",
+        "un deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize",
     ) for n, word in enumerate(words.split(), start=1)},
+    **{word: n for words in (
+        "twenty thirty forty fifty sixty seventy eighty ninety",
+        "vingt trente quarante cinquante soixante",
+    ) for n, word in zip(range(20, 100, 10), words.split(), strict=False)},
+    "vingts": 20, "hundred": 100, "cent": 100, "cents": 100, "thousand": 1000, "mille": 1000,
 }
+_NUMBER_FILLERS = {"and", "et", "autre", "autres"}
 _THOUSANDS = re.compile(r"(?<=\d)[ ,.](?=\d{3}(?!\d))")
 _NONE_STATED = re.compile(
     r"\b(?:no|none|nobody|neither|nor|without|zero|unharmed|zéro|aucune?|personne|sans|ni|indemnes?)\b",
 )
+_INITIAL_REPORT = re.compile(r"^(?:initial report|rapport initial)\s*:?\s*$", re.IGNORECASE | re.MULTILINE)
 
 
 class InsoParseError(ValueError):
@@ -65,7 +72,6 @@ class InsoParseError(ValueError):
 @dataclass(frozen=True)
 class InsoReport:
     message_id: str | None
-    sender: str
     subject: str
     published_at: str
     text: str
@@ -147,7 +153,6 @@ def parse(raw: bytes) -> InsoReport:
     message_id = msg.get("Message-ID")
     return InsoReport(
         message_id=str(message_id).strip() if message_id else None,
-        sender=addresses[0],
         subject=str(msg.get("Subject", "")).strip(),
         published_at=sent_at,
         text=_body_text(msg),
@@ -183,11 +188,11 @@ class EmailAnswer(BaseModel):
     serial: Annotated[str, StringConstraints(strip_whitespace=True)] = Field(
         "", description="The report's reference, copied exactly, suffix included; empty if absent.",
     )
-    country: str = Field("", description="The country named in Location, as written; empty if absent.")
+    country: str = Field("", description="The country named in Location, or the one a monthly report covers, as written; empty if absent.")
     country_in_english: str = Field("", description="The English name of that country; empty if absent.")
     report_date: date | None = Field(None, description="The date in \"Date & Time\"; null if it is missing or incomplete.")
     incidents: list[Incident] = Field(default_factory=list)
-    analysis_text: str | None = Field(None, description="The Analysis and Advice sections, copied exactly; null if absent.")
+    analysis_text: str | None = Field(None, description="The Analysis and Advice sections, or the text of a monthly report, copied exactly; null if absent.")
 
 
 def read_email(report: InsoReport) -> EmailAnswer:
@@ -210,38 +215,74 @@ def _states(text: str, quote: str) -> bool:
     return bool(quote) and re.search(rf"(?<!\w){re.escape(quote)}(?!\w)", text) is not None
 
 
+def _check_monthly_report(report: InsoReport, answer: EmailAnswer) -> None:
+    if not (answer.analysis_text or "").strip():
+        raise InsoParseError("no text found in this MONTHLY_REPORT")
+    if not _states(_squash(f"{report.subject} {report.text}"), _squash(answer.country)):
+        raise InsoParseError(f"country {answer.country!r} is not the one country of this MONTHLY_REPORT")
+
+
 def _check_answer(report: InsoReport, answer: EmailAnswer) -> None:
+    if answer.email_type == "MONTHLY_REPORT":
+        return _check_monthly_report(report, answer)
     if answer.email_type not in _REPORTS_AND_ALERTS:
-        raise InsoParseError(f"email type {answer.email_type} is not a report or an alert")
+        raise InsoParseError(f"email type {answer.email_type} is not a report, an alert or a monthly report")
     if not answer.incidents:
         raise InsoParseError(f"no incident found in this {answer.email_type}")
     text = _squash(report.text)
     serial = _squash(answer.serial)
-    if not _states(text, serial) or re.search(rf"{re.escape(serial)}[-/]", text):
+    full_reference = rf"(?<![A-Z\d/-]){re.escape(serial)}(?!\w)"
+    if not serial or not re.search(full_reference, text) or re.search(rf"{re.escape(serial)}[-/]", text):
         raise InsoParseError(f"serial {answer.serial!r} is not the full reference in the email")
     if not _states(text, _squash(answer.country)):
         raise InsoParseError(f"country {answer.country!r} is not in the email")
-    analysis = _squash(answer.analysis_text or "")
     sent = datetime.fromisoformat(report.published_at).date()
     for ordinal, incident in enumerate(answer.incidents, start=1):
         try:
-            _check_incident(incident, text, analysis)
-            dates = incident_dates(incident, sent)
-            if answer.report_date and incident_dates(incident, answer.report_date) != dates:
-                raise InsoParseError(f"its year differs between the report ({answer.report_date}) and the email ({sent})")
+            _check_incident(incident, text)
+            incident_dates(incident, answer.report_date or sent, sent)
         except InsoParseError as e:
             raise InsoParseError(f"incident {ordinal}: {e}") from e
 
 
-def _check_incident(incident: Incident, text: str, analysis: str) -> None:
+def _passages(incident: Incident) -> list[str]:
+    return re.split(r"(?<=[.!?:]) ", _squash(incident.source_text))
+
+
+def _only_in_initial_report(report: InsoReport, incident: Incident) -> bool:
+    heading = _INITIAL_REPORT.search(report.text)
+    if heading is None:
+        return False
+    before = _squash(report.text[:heading.start()])
+    return not any(passage in before for passage in _passages(incident))
+
+
+def _check_incident(incident: Incident, text: str) -> None:
     span = _squash(incident.source_text)
-    if not span or span not in text:
+    if not span or any(passage not in text for passage in _passages(incident)):
         raise InsoParseError("source_text is not verbatim from the email")
-    if span in analysis:
-        raise InsoParseError("source_text comes from the analysis")
     _check_count("killed", incident.killed, _squash(incident.killed_words), span)
     _check_count("injured", incident.injured, _squash(incident.injured_words), span)
     _event_code(incident.event_type)
+
+
+def _number_in_words(words: str) -> int | None:
+    total = group = 0
+    for word in re.split(r"[\s-]+", words.casefold()):
+        if word in _NUMBER_FILLERS:
+            continue
+        value = _NUMBER_WORDS.get(word)
+        if value is None:
+            return None
+        if value == 1000:
+            total, group = total + (group or 1) * 1000, 0
+        elif value == 100:
+            group = (group or 1) * 100
+        elif value == 20 and group % 100 == 4:
+            group += 76
+        else:
+            group += value
+    return total + group
 
 
 def _check_count(name: str, count: int | None, words: str, span: str) -> None:
@@ -252,7 +293,7 @@ def _check_count(name: str, count: int | None, words: str, span: str) -> None:
         agrees = str(count) in figures
     else:
         says_none = _NONE_STATED.search(words.casefold()) is not None
-        agrees = says_none == (count == 0) and _NUMBER_WORDS.get(words.casefold(), count) == count
+        agrees = says_none if count == 0 else _number_in_words(words) == count
     if not (agrees and _states(span, words)):
         raise InsoParseError(f"{name} {count} is not stated by {words!r} in source_text")
 
@@ -281,21 +322,21 @@ def _partial(day: int | None, month: int | None, year: int, which: str) -> tuple
         raise InsoParseError(f"impossible incident date {day}/{month}") from e
 
 
-def _year_of(day: int | None, month: int | None, reported: date) -> int:
-    cutoff = reported + _YEAR_ROLLBACK_SLACK
-    if month is None or cutoff.year > reported.year:
+def _year_of(day: int | None, month: int | None, reported: date, sent: date) -> int:
+    if month is None:
         return reported.year
-    after_cutoff = (month, 1 if day is None else day) > (cutoff.month, cutoff.day)
+    cutoff = sent + _YEAR_ROLLBACK_SLACK
+    after_cutoff = (reported.year, month, 1 if day is None else day) > (cutoff.year, cutoff.month, cutoff.day)
     return reported.year - 1 if after_cutoff else reported.year
 
 
-def incident_dates(incident: Incident, reported: date) -> IncidentDates:
+def incident_dates(incident: Incident, reported: date, sent: date) -> IncidentDates:
     start = _partial(
         incident.start_day, incident.start_month,
-        _year_of(incident.start_day, incident.start_month, reported), "start",
+        _year_of(incident.start_day, incident.start_month, reported, sent), "start",
     )
     if start is None:
-        end_year = _year_of(incident.end_day, incident.end_month, reported)
+        end_year = _year_of(incident.end_day, incident.end_month, reported, sent)
     else:
         crosses_new_year = incident.end_month is not None and incident.end_month < start[0].month
         end_year = start[0].year + 1 if crosses_new_year else start[0].year
@@ -315,8 +356,6 @@ def external_id(serial: str, ordinal: int) -> str:
 @dataclass(frozen=True)
 class Country:
     location_id: str
-    name: str
-    iso2: str | None
 
 
 def _normalise_country(name: str) -> str:
@@ -334,9 +373,7 @@ def match_country(country_raw: str, l0s: list[dict]) -> Country | None:
         matches = [loc for loc in named if _normalise_country(loc["name"]) == wanted]
     if len(matches) != 1:
         return None
-    loc = matches[0]
-    pcode = loc.get("pCode")
-    return Country(location_id=loc["id"], name=loc["name"], iso2=pcode[:2].lower() if pcode else None)
+    return Country(location_id=matches[0]["id"])
 
 
 def build_inso_signal_inputs(
@@ -344,8 +381,18 @@ def build_inso_signal_inputs(
 ) -> list[dict]:
     inputs = []
     sent = datetime.fromisoformat(report.published_at).date()
-    for ordinal, incident in enumerate(answer.incidents, start=1):
-        when = incident_dates(incident, sent)
+    incidents = [] if answer.email_type == "MONTHLY_REPORT" else answer.incidents
+    raw_report = {
+        "message_id": report.message_id,
+        "subject": report.subject,
+        "published_at": report.published_at,
+        **answer.model_dump(mode="json", exclude={"incidents", "analysis_text"}),
+    }
+    for ordinal, incident in enumerate(incidents, start=1):
+        if _only_in_initial_report(report, incident):
+            logger.info("[inso] %s dropped: it comes from the initial report", external_id(answer.serial, ordinal))
+            continue
+        when = incident_dates(incident, answer.report_date or sent, sent)
         input_data: dict = {
             "sourceId": source_id,
             "externalId": external_id(answer.serial, ordinal),
@@ -362,15 +409,10 @@ def build_inso_signal_inputs(
                     "end_date": when.end.isoformat() if when.end else None,
                     "end_date_accuracy": when.end_accuracy,
                 },
-                "report": {
-                    "message_id": report.message_id,
-                    "sender": report.sender,
-                    "subject": report.subject,
-                    "published_at": report.published_at,
-                    **answer.model_dump(mode="json", exclude={"incidents", "analysis_text"}),
-                },
+                "report": raw_report,
             },
             "countryIds": [country.location_id],
+            "_envelope": {"occurrence": True, "analysis": False},
         }
         if when.start:
             input_data["startDate"], input_data["startDateAccuracy"] = when.start.isoformat(), when.start_accuracy
@@ -379,9 +421,27 @@ def build_inso_signal_inputs(
         actors = [a for a in incident.event_actors if a != "UNKNOWN"]
         if actors:
             input_data["actors"] = actors
-        if incident.killed is not None:
-            input_data["casualties"] = incident.killed
+        harmed = [count for count in (incident.killed, incident.injured) if count is not None]
+        if harmed:
+            input_data["casualties"] = sum(harmed)
         inputs.append(input_data)
+    if incidents and not inputs:
+        raise InsoParseError("every incident comes from the initial report")
+    analysis_text = (answer.analysis_text or "").strip()
+    if analysis_text:
+        subject_hash = hashlib.sha256(report.subject.encode()).hexdigest()[:8]
+        reference = f"{answer.serial}:analysis" if incidents else f"monthly:{country.location_id}:{sent.isoformat()}:{subject_hash}"
+        inputs.append({
+            "sourceId": source_id,
+            "externalId": f"{ID_PREFIX}{reference}",
+            "publishedAt": report.published_at,
+            "title": report.subject,
+            "description": analysis_text,
+            "severity": None,
+            "rawData": {"report": raw_report},
+            "countryIds": [country.location_id],
+            "_envelope": {"occurrence": False, "analysis": True},
+        })
     return inputs
 
 
@@ -399,7 +459,9 @@ def _event_code(event_type: str) -> str:
     return codes[0]
 
 
-def classify_incident(signal_input: dict) -> SignalClassification:
+def classify_record(signal_input: dict) -> SignalClassification:
+    if "incident" not in signal_input["rawData"]:
+        return SignalClassification(disaster_types=[], relevance=0.0, severity=None, summary=signal_input["title"])
     incident = Incident.model_validate(signal_input["rawData"]["incident"])
     code = _event_code(incident.event_type)
     logger.info(

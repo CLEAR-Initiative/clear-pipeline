@@ -36,6 +36,10 @@ lists every incident of a quarantined record under `incidents` in the
 copy's sidecar. An incident that never reaches gold keeps the copy, and
 each replay sends the record again.
 
-Source: `src/clear_pipeline/defs/gx_pipeline/sources.py:412` (and `:414`,
-`:445`, `:460`, `:463`); `src/clear_pipeline/defs/gx_pipeline/factory.py:156`
-(and `:130`, `:297-301`, `:923-948`, `:962-965`, `:1048`)
+The Analysis and Advice text of an email is not an incident: see
+`inso-text-is-stored-before-push.md` for how it holds and releases the copy.
+
+Source: `src/clear_pipeline/defs/gx_pipeline/sources.py` (`MailboxGXSource`:
+`poll`, `replay_record`, `set_watermark`, `commit_watermark`);
+`src/clear_pipeline/defs/gx_pipeline/factory.py` (`_replay`, `_bronze`,
+`_silver`, `_push`, `_release_quarantine`)

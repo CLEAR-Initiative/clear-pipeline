@@ -36,11 +36,10 @@ source's signal is skipped as `no_blob`, and any other source's signal gets
 `record=None`, so `project` reads the clear-api row.
 
 Source: origin/dev `defs/signals/assets.py:1-11`, `connectors.py:1-46` and
-`connectors.py:86-94`. Applied at HEAD in
-`src/clear_pipeline/defs/signals/connectors.py:38` (`SignalView`),
-`connectors.py:541` (`CONNECTORS`), `factory.py:13` (`build_source_assets`),
-`assets.py:4`, `stages.py:89-103` (`project_signal`) and `stages.py:234-249`
-(drain-time severity).
+`connectors.py:86-94`. Applied in `src/clear_pipeline/defs/signals/`:
+`connectors.py` (`SignalView`, `CONNECTORS`), `factory.py`
+(`build_source_assets`), `assets.py` (`_INGEST_DEFS`) and `stages.py`
+(`project_signal`, `_apply_llm_severity_at_drain`).
 
 ## Known gaps (2026-12-08)
 

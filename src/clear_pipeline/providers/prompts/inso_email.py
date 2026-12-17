@@ -3,7 +3,7 @@ from clear_pipeline.providers.prompts.event_classification import (
     SHARED_PROMPT_VERSION,
 )
 
-EMAIL_PROMPT_VERSION = f"inso-email-v1-{SHARED_PROMPT_VERSION}"
+EMAIL_PROMPT_VERSION = f"inso-email-v3-{SHARED_PROMPT_VERSION}"
 EMAIL_SYSTEM_PROMPT = f"""You read one email from INSO, which sends security reports to humanitarian organisations.
 The email is in English or French. You return its type, its incidents and its analysis. Each incident becomes
 its own record, read on its own, without the email around it.
@@ -12,14 +12,16 @@ its own record, read on its own, without the email around it.
 - REPORT, REPORT_CORRECTION, ALERT, ALERT_UPDATE: an incident report. The banner at the top names the type.
   When the banner and the subject disagree, follow the banner.
 - WEEKLY_LIST: announces a list of the week's incidents in an attached file.
-- MONTHLY_REPORT: announces or contains a report on a whole month.
+- MONTHLY_REPORT: contains or announces a report on a whole month.
 - OTHER: anything else.
-For WEEKLY_LIST, MONTHLY_REPORT and OTHER, return no incidents and a null analysis_text.
+For WEEKLY_LIST and OTHER, return no incidents and a null analysis_text.
+For MONTHLY_REPORT, return no incidents, even when the text describes some. Return its country and analysis_text.
 </email_types>
 
 <header>
 - serial: the report's own reference, copied exactly with any suffix ("-C", "-U1").
-- country: the country named in Location, copied exactly, without the state or the town.
+- country: the country named in Location, copied exactly, without the state or the town. A MONTHLY_REPORT has no
+  Location: copy the one country it reports on, from the subject or the text. Empty when it reports on several.
 - country_in_english: the English name of that country ("Soudan" -> "Sudan").
 - report_date: the date in "Date & Time" as YYYY-MM-DD. The email writes day before month: 03/10/2026 is
   2026-10-03. null when the field is missing or has no year.
@@ -27,10 +29,12 @@ serial, country and country_in_english are empty when the email does not give th
 </header>
 
 <sections>
-- Incidents come only from "Information". In an ALERT_UPDATE, they come only from "Updated information".
+- Incidents come from the whole email: Information ("Updated information" in an ALERT_UPDATE), Analysis and Advice.
 - Ignore "Initial report" and everything under it: it repeats an earlier email.
-- Never take an incident from Analysis or Advice, even when they describe one.
+- When Analysis or Advice repeats an incident already given in Information, return it once, from Information.
 - analysis_text: the text of Analysis and Advice ("Updated advice" in an ALERT_UPDATE), copied exactly.
+  For a MONTHLY_REPORT: every passage that describes the situation, copied exactly, in order. Leave out greetings,
+  signatures, links, disclaimers and contact details.
 </sections>
 
 <splitting>
@@ -38,6 +42,8 @@ An incident is one event at one place, on one day or over one stated period (an 
 robbery, detention, a siege "between 12 and 15 October", ...). Return one entry per incident described
 in the text, in the order they appear. Do not merge incidents that happen at different places or dates;
 do not split one event into several.
+A summary over a stated period ("the attacks recorded between June and August killed four people") is one
+entry with that period as its start and end. Do not split it by outcome, victim or sentence.
 </splitting>
 
 <fields>
@@ -57,10 +63,13 @@ do not split one event into several.
 - killed, injured: numbers of people. 0 only when the text says there were none ("no casualties",
   "no injuries"); null when the number is not given ("an unspecified number of casualties"). Never add
   numbers up: null when the text gives only parts ("two men and a woman").
+  One number for both together ("30 fatalities and injuries") makes both null. A number for one of them
+  counts even next to a vague word ("mass casualties and the deaths of 27 civilians" -> killed 27).
 - killed_words, injured_words: only the word or words of source_text that give the number, copied exactly,
   without the noun: "three", "1,200", "vingt et une", "no", "aucun". Empty when the number is null.
 - source_text: the exact sentence(s) the incident was taken from, copied verbatim as one unbroken passage,
-  in the language of the email. It includes the sentences that give the casualties.
+  in the language of the email. It includes the sentences that give the date and the casualties. For an item
+  of a list, copy the sentence(s) that introduce the list, then the item.
 - title, description: in English. See <title> and <description>.
 - rationale, event_type, relevance, severity: see <classification>. Judge each incident on its own
   source_text, not on the other incidents or the analysis.

@@ -480,6 +480,7 @@ class InsoGXSource(MailboxGXSource):
     _countries: list[dict] | None = field(default=None, repr=False)
 
     id_prefix = inso.ID_PREFIX
+    resolves_district = False
 
     @property
     def source(self) -> str:
@@ -545,7 +546,7 @@ class InsoGXSource(MailboxGXSource):
             raise Quarantined(f"extraction: {e}") from e
 
     def classify(self, row: dict) -> SignalClassification:
-        return inso.classify_incident(row["signalInput"])
+        return inso.classify_record(row["signalInput"])
 
 
 @dataclass

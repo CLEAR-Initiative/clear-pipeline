@@ -1,0 +1,24 @@
+Authentication-Results: mx.mailbox.example; dkim=pass
+ header.d=security-reports.example header.s=s1; dmarc=pass (p=reject)
+ header.from=security-reports.example; spf=pass
+From: SECURITY_REPORTS <reports@security-reports.example>
+To: ingest@clear-pipeline.example
+Subject: [SYNTHETIC] SUDAN =?utf-8?b?4oCT?= WHITE NILE: Crime
+Date: Sat, 24 Oct 2026 09:00:00 +0000
+Message-ID: <synthetic-14_report@security-reports.example>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+MIME-Version: 1.0
+
+<html><head><style>body { font-family: Arial; } .banner { color: #ffffff; }</style></head><body>
+<h1>REPORT</h1>
+<div>Reference: <b>SDN/WhiteNile/IR/20262410/R1</b></div>
+<h3>Location</h3><p>Republic of Sudan, White Nile, Kosti</p><p>View on</p><p>map</p><p>13.1600, 32.6600</p>
+<h3>Incident</h3><p>Crime</p>
+<h3>Date &amp; Time</h3><p>24/10/2026 08:00</p>
+<h3>Information</h3><p>On 22 October, armed men robbed an NGO warehouse in Kosti, White Nile State. One guard was injured.</p><p>On 23 October, gunmen stopped a truck near Rabak, White Nile State. No casualties were reported.</p>
+<h3>Analysis</h3><p>Robberies of NGO premises have increased in White Nile.</p>
+<h3>Advice</h3><p>NGOs should reinforce guard shifts at warehouses.</p>
+<h3>Issued by</h3><p>Sudan Security Team</p>
+<p>SYNTHETIC TEST FIXTURE - not a real security report</p>
+</body></html>
