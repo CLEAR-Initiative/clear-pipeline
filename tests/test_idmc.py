@@ -141,20 +141,39 @@ def test_recommended_figure_retracts_triangulation_in_same_group():
     assert resolve_group([recommended, triangulation]) == {"1": KEEP, "2": RETRACT}
 
 
-def test_all_triangulation_group_keeps_only_most_recent():
+def test_one_place_triangulation_group_keeps_only_most_recent():
     older = _member("1", event_id="ev-1", role="Triangulation", created_at="2026-01-01T00:00:00Z")
     newer = _member("2", event_id="ev-1", role="Triangulation", created_at="2026-01-05T00:00:00Z")
 
     assert resolve_group([older, newer]) == {"1": RETRACT, "2": KEEP}
 
 
-def test_mixed_roles_with_no_recommended_figure_all_keep():
-    """Neither rule applies (no Recommended figure, not ALL Triangulation)
-    — the group is left untouched rather than guessed at."""
-    triangulation = _member("1", event_id="ev-1", role="Triangulation")
-    other = _member("2", event_id="ev-1", role="Some other role")
+def test_triangulation_figures_of_two_places_are_both_kept():
+    place_a_old = _member("1", event_id="ev-1", role="Triangulation", created_at="2026-11-01T00:00:00Z")
+    place_b = _member(
+        "2",
+        event_id="ev-1",
+        role="Triangulation",
+        created_at="2026-11-02T00:00:00Z",
+        locations_coordinates="13.5, 24.8",
+    )
+    place_a_new = _member("3", event_id="ev-1", role="Triangulation", created_at="2026-11-05T00:00:00Z")
 
-    assert resolve_group([triangulation, other]) == {"1": KEEP, "2": KEEP}
+    assert resolve_group([place_a_old, place_b, place_a_new]) == {"1": RETRACT, "2": KEEP, "3": KEEP}
+
+
+def test_an_empty_role_counts_as_triangulation():
+    triangulation = _member("1", event_id="ev-1", role="Triangulation", created_at="2026-01-01T00:00:00Z")
+    empty = _member("2", event_id="ev-1", role=None, created_at="2026-01-05T00:00:00Z")
+
+    assert resolve_group([triangulation, empty]) == {"1": RETRACT, "2": KEEP}
+
+
+def test_a_role_other_than_recommended_counts_as_triangulation():
+    triangulation = _member("1", event_id="ev-1", role="Triangulation", created_at="2026-01-01T00:00:00Z")
+    other = _member("2", event_id="ev-1", role="Some other role", created_at="2026-01-05T00:00:00Z")
+
+    assert resolve_group([triangulation, other]) == {"1": RETRACT, "2": KEEP}
 
 
 def test_row_with_no_event_id_is_not_a_group_member():
@@ -166,12 +185,14 @@ def test_row_with_no_event_id_is_not_a_group_member():
 def test_group_member_reads_the_same_fields_from_a_raw_row():
     """`rawData` holds the raw IDU row, so polled and gold rows normalize
     identically: the basis of any cross-poll verdict."""
-    member = group_member("42", _raw(event_id=7, role="Triangulation", created_at="2026-01-06T00:00:00Z"))
+    raw = _raw(event_id=7, role="Triangulation", created_at="2026-01-06T00:00:00Z")
+    member = group_member("42", raw)
     assert member == {
         "externalId": "42",
         "groupKey": "idmc:eventId:7",  # namespaced — see group_key's docstring
         "role": "Triangulation",
         "createdAt": "2026-01-06T00:00:00Z",
+        "place": (raw["locations_coordinates"], raw["locations_type"]),
     }
 
 

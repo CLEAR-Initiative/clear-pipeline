@@ -1235,3 +1235,37 @@ def test_reliefweb_signals_do_not_need_locating():
     # defer it to the "locating" lane when locating is unavailable.
     assert not isinstance(RELIEFWEB_DRAIN_CONNECTOR, LocatingSource)
     assert stages._needs_locating(_reliefweb_signal_row()) is False
+
+
+import dagster as dg
+
+from clear_pipeline.providers.llm import LLMUnavailableError
+
+_QUEUE_ROW = {"entityType": "event", "entityId": "e1", "locale": "ar"}
+
+
+class TestTranslateDrainOnAccountOutage:
+    def test_drain_stops_instead_of_walking_the_queue(self):
+        with (
+            patch.object(stages, "pending_translations", side_effect=[[], [_QUEUE_ROW]]),
+            patch.dict(stages._CANONICAL_FETCH, {"event": lambda _id: {"title": "x"}}),
+            patch.object(
+                stages, "translate_and_upsert",
+                side_effect=LLMUnavailableError("haiku: credit balance is too low"),
+            ),
+            pytest.raises(LLMUnavailableError),
+            dg.build_asset_context() as ctx,
+        ):
+            stages._drain_translations(ctx)
+
+    def test_drain_still_isolates_one_entity_on_an_ordinary_failure(self):
+        with (
+            patch.object(stages, "pending_translations", side_effect=[[], [_QUEUE_ROW]]),
+            patch.dict(stages._CANONICAL_FETCH, {"event": lambda _id: {"title": "x"}}),
+            patch.object(stages, "translate_and_upsert", side_effect=ValueError("bad field")),
+            dg.build_asset_context() as ctx,
+        ):
+            result = stages._drain_translations(ctx)
+        metadata = result.metadata or {}
+        failed = metadata["failed"]
+        assert getattr(failed, "value", failed) == 1
