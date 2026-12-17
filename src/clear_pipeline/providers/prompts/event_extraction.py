@@ -4,6 +4,13 @@ This is the pipeline's default extractor prompt: given a single alert/signal,
 extract the structured fields of the ONE event it describes, plus operational
 relevance and a 1-5 humanitarian severity.
 
+Deliberately separate from ``SHARED_EVENT_CLASSIFICATION_PROMPT``
+(providers/prompts/event_classification.py), which is the SPECIAL case that
+splits one input into MULTIPLE events (and returns a JSON array). The general
+case here never splits — it returns a single object — matching the pipeline's
+"one signal -> one event" grouping. Keeping the two prompts separate lets each
+be tuned without regressing the other; bump the version on any wording change.
+
 The EVENT TYPE TAXONOMY, relevance guidance and severity rubric are kept in
 sync with the shared prompt's (they encode the same CLEAR domain), but this
 file is self-contained so it carries no dependency on the shared prompt.

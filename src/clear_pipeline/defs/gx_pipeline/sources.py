@@ -471,11 +471,10 @@ class MailboxGXSource(ABC):
 @dataclass
 class InsoGXSource(MailboxGXSource):
     poll_interval_minutes: int = settings.inso_poll_interval_minutes
-    extraction_version: str = inso.EMAIL_PROMPT_VERSION
+    extraction_version: str = inso.EXTRACTION_PROMPT_VERSION
     _countries: list[dict] | None = field(default=None, repr=False)
 
     id_prefix = inso.ID_PREFIX
-    resolves_district = False
 
     @property
     def source(self) -> str:
@@ -508,32 +507,35 @@ class InsoGXSource(MailboxGXSource):
     def api_source_id(self) -> str:
         return get_source_id_by_name(settings.inso_source_name)
 
-    def _country(self, name: str) -> inso.Country:
+    def _country(self, report: inso.InsoReport) -> inso.Country:
         if self._countries is None:
             self._countries = get_locations_by_level(0)
-        country = inso.match_country(name, self._countries)
+        country = inso.match_country(report.country_raw, self._countries)
         if country is None:
-            raise Quarantined(f"country {name!r} matches no country location")
+            raise Quarantined(f"country {report.country_raw!r} matches no country location")
         return country
 
     def to_silver_input(self, record: Any, source_id: str) -> dict:
         raise NotImplementedError("INSO fans out: the factory calls to_silver_inputs")
 
     def extract(self, record: Any) -> dict:
+        self._country(record)
         try:
-            return inso.read_email(record).model_dump(mode="json")
+            incidents = inso.extract_incidents(record)
+            uncovered = inso.check_extraction(record, incidents)
         except inso.InsoParseError as e:
             raise Quarantined(f"extraction: {e}") from e
+        return {"incidents": [i.model_dump() for i in incidents], "uncovered": uncovered}
 
     def to_silver_inputs(self, record: Any, source_id: str, extraction: dict) -> list[dict]:
-        answer = inso.EmailAnswer.model_validate(extraction)
+        incidents = [inso.Incident.model_validate(i) for i in extraction["incidents"]]
         try:
-            return inso.build_inso_signal_inputs(record, answer, source_id, self._country(answer.country_in_english))
+            return inso.build_inso_signal_inputs(record, incidents, source_id, self._country(record))
         except inso.InsoParseError as e:
             raise Quarantined(f"extraction: {e}") from e
 
     def classify(self, row: dict) -> SignalClassification:
-        return inso.classify_record(row["signalInput"])
+        return inso.classify_incident(row["signalInput"])
 
 
 @dataclass

@@ -30,7 +30,7 @@ A 1-5 signal/event magnitude. It is **nullable**: `null` means *unknown* (the so
 
 ### Relevance
 
-A 0-1 score of how likely a Signal reports a real humanitarian occurrence: Jev's `1 - P("none")` over the glide distribution (`providers/jev.py`). The drain's classify step computes it for every Signal it processes, whatever the source; below `settings.relevance_threshold` the Signal is not grouped. The drain stores it on the Signal with its mark (`markSignalsProcessed`), below the threshold too. A Signal the drain never classified keeps a **null** relevance (unknown, never 0). For a source with its own classifier (INSO's email prompt gives 1.0 or 0.0), that answer stays in the source's gold table; the stored relevance is Jev's, the one that decided grouping.
+A 0-1 score of how likely a Signal reports a real humanitarian occurrence: Jev's `1 - P("none")` over the glide distribution (`providers/jev.py`). The drain's classify step computes it for every Signal it processes, whatever the source; below `settings.relevance_threshold` the Signal is not grouped. The drain stores it on the Signal with its mark (`markSignalsProcessed`), below the threshold too. A Signal the drain never classified keeps a **null** relevance (unknown, never 0). For a source with its own classifier (INSO's shared prompt gives 1.0 or 0.0), that answer stays in the source's gold table; the stored relevance is Jev's, the one that decided grouping.
 _Avoid_: confidence (Jev's score for one type), usefulness (a later score built on it)
 
 ### Reports and incidents

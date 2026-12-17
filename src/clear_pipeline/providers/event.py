@@ -492,6 +492,10 @@ EVENT_FIGURES = ("casualties", "populationAffected", "populationDisplaced")
 
 
 def _connector_casualties(members: list[dict]) -> int | None:
+    """The deaths connectors sent as a field on the members (ACLED `fatalities`,
+    INSO `killed`, Dataminr's build-time regex), summed: each such row is its own
+    recorded incident. None when no member has a positive count; the rewrite's
+    figure is used only then."""
     counts = [m["casualties"] for m in members if (m.get("casualties") or 0) > 0]
     return sum(counts) if counts else None
 

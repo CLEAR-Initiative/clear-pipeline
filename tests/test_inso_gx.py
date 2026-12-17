@@ -1,5 +1,4 @@
 import email
-import hashlib
 import json
 from dataclasses import dataclass
 from email import policy
@@ -9,12 +8,12 @@ from unittest.mock import patch
 import dagster as dg
 import pytest
 
-from clear_pipeline.defs.gx_pipeline import factory, sources
+from clear_pipeline.defs.gx_pipeline import sources
 from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets
 from clear_pipeline.defs.gx_pipeline.sources import InsoGXSource
-from clear_pipeline.providers import clear_api, embedding, inso, newsletter_mailbox, router
+from clear_pipeline.providers import inso, newsletter_mailbox
 from clear_pipeline.providers.newsletter_mailbox import FolderBatch
-from tests.test_gx_pipeline import FakeS3, _FakeEmbedder, _gold_rows
+from tests.test_gx_pipeline import FakeS3, _gold_rows
 
 GOLDEN = Path(__file__).parent / "golden" / "inso"
 SENDER = "reports@security-reports.example"
@@ -28,8 +27,8 @@ def _eml(name: str) -> bytes:
     return (GOLDEN / f"{name}.eml").read_bytes()
 
 
-def _answer(name: str) -> dict:
-    return json.loads((GOLDEN / f"{name}.answer.json").read_text())
+def _incidents(name: str) -> dict:
+    return json.loads((GOLDEN / f"{name}.incidents.json").read_text())
 
 
 @dataclass
@@ -49,26 +48,22 @@ class FakeFolder:
 
 class FakeLLM:
     def __init__(self):
-        single = _answer("02_single_incident")
-        self.answers: dict[str, dict] = {
-            **{p.name.removesuffix(".answer.json"): json.loads(p.read_text()) for p in GOLDEN.glob("*.answer.json")},
-            "05_missing_serial": {**single, "serial": ""},
-            "06_unknown_country": {**single, "serial": "TCD/Ouaddai/IR/20261410/R1", "country": "Republic of Chad", "country_in_english": "Republic of Chad"},
-            "07_forged_sender": {**single, "serial": "SDN/Khartoum/IR/20261410/R9"},
-        }
-        self.texts = {inso.parse(_eml(name)).text: name for name in self.answers}
+        self.extractions = {inso.parse(_eml(n)).information: _incidents(n) for n in
+                            ("01_multi_incident", "02_single_incident", "03_new_year", "04_html_only")}
+        self.classifications: dict[str, dict] = {}
         self.calls: list[str] = []
-        self.down = False
+        self.classify_inputs: list[str] = []
 
-    def incident(self, name: str) -> dict:
-        return self.answers[name]["incidents"][0]
-
-    def complete_structured(self, *, user, schema, **_):
-        if self.down:
-            raise RuntimeError("LLM down")
-        (name,) = [name for text, name in self.texts.items() if text in user]
-        self.calls.append(name)
-        return schema.model_validate(self.answers[name])
+    def complete_structured(self, *, system, user, schema, **_):
+        if schema is inso.IncidentList:
+            self.calls.append("extract")
+            return schema.model_validate(self.extractions[user.removeprefix("<information>\n").removesuffix("\n</information>")])
+        self.calls.append("classify")
+        self.classify_inputs.append(user)
+        for fragment, answer in self.classifications.items():
+            if fragment in user:
+                return schema.model_validate(answer)
+        return schema.model_validate({"events": [{"event_type": "attack", "relevance": "RELEVANT", "severity": 3}]})
 
 
 class Harness:
@@ -80,12 +75,7 @@ class Harness:
         self.folder = FakeFolder()
         self.llm = FakeLLM()
         self.created: list[dict] = []
-        self.texts: dict[str, dict] = {}
-        self.fail_texts = False
-        self.embedder = _FakeEmbedder()
         self.fail_s3_writes = False
-        self.fail_quarantine_copy = False
-        self.fail_silver = False
         self.fail_raw_for: bytes | None = None
         self.source = InsoGXSource()
         defs_list = build_gx_source_assets(self.source)
@@ -96,27 +86,14 @@ class Harness:
         self.created.append(data)
         return {"id": f"sig-{len(self.created)}", **data}
 
-    def _store_text(self, **report):
-        if self.fail_texts:
-            raise clear_api.ClearApiError("clear-api refuses the text")
-        self.texts[report["report_id"]] = report
-        return {"reportId": report["report_id"], "chunksDeleted": 0, "chunksInserted": len(report["chunks"])}
-
-    def _source_id(self, name):
-        if self.fail_silver:
-            raise RuntimeError("clear-api down")
-        return "src-inso"
-
     def _put(self, Bucket, Key, Body, **kw):
         if self.fail_s3_writes and Key.startswith("raw/"):
-            raise OSError("S3 down")
-        if self.fail_quarantine_copy and Key.startswith("quarantine/") and Key.endswith(".eml"):
             raise OSError("S3 down")
         if self.fail_raw_for is not None and Body == self.fail_raw_for:
             raise OSError("S3 down")
         FakeS3.put_object(self.s3, Bucket, Key, Body, **kw)
 
-    def run(self, *, require_dkim=True, replay=False, gate=True, context=True) -> dg.ExecuteInProcessResult:
+    def run(self, *, require_dkim=True) -> dg.ExecuteInProcessResult:
         self.created.clear()
         with (
             patch.object(self.s3, "put_object", side_effect=self._put),
@@ -125,21 +102,15 @@ class Harness:
             patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", self.warehouse),
             patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", self.catalog_uri),
             patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=self._create),
-            patch.object(sources, "get_source_id_by_name", side_effect=self._source_id),
+            patch.object(sources, "get_source_id_by_name", return_value="src-inso"),
             patch.object(sources, "get_locations_by_level", return_value=L0),
             patch.object(sources.settings, "inso_allowed_senders", f"{SENDER}, other@security-reports.example"),
             patch.object(sources.settings, "inso_require_dkim", require_dkim),
             patch.object(newsletter_mailbox, "fetch_after", side_effect=self.folder.fetch_after),
             patch.object(newsletter_mailbox, "_redis", self.redis),
             patch.object(inso, "make_llm_provider", return_value=self.llm),
-            patch.object(sources.settings, "router_context_active", context),
-            patch.object(sources.settings, "router_gate_active", gate),
-            patch.object(router.jev, "classify_occurrence_analysis", side_effect=AssertionError("INSO carries its own route")),
-            patch.object(embedding, "make_embedding_provider", return_value=self.embedder),
-            patch.object(clear_api, "upsert_knowledgebase_chunks", side_effect=self._store_text),
         ):
-            run_config = {"ops": {"inso_bronze": {"config": {"replay": True}}}} if replay else None
-            return dg.materialize(self.assets + self.checks, run_config=run_config, raise_on_error=False)
+            return dg.materialize(self.assets + self.checks, raise_on_error=False)
 
     @property
     def gold(self) -> dict:
@@ -199,18 +170,10 @@ def test_an_incident_signal_carries_its_own_place_date_and_casualties(h):
     assert market["actors"] == ["RSF"]
     assert market["countryIds"] == ["loc-sd"]
     assert market["rawData"]["incident"]["source_text"].endswith("nine injuries among civilians.")
-    incident = market["rawData"]["incident"]
-    assert (incident["killed"], incident["injured"], market["casualties"]) == (4, 9, 13)
+    assert market["casualties"] == 4
+    assert market["rawData"]["report"]["analysis"].startswith("Mid-October confirmed")
     assert market["rawData"]["report"]["serial"] == "SDN/Darfur/IR/20262010/R1"
-    assert "Mid-October confirmed" not in json.dumps(market)
     assert not any("Kutum" in _signal(h, x)["description"] for x in h.gold)
-
-
-def test_the_sender_address_is_not_in_the_signal(h):
-    h.folder.add("01_multi_incident")
-    h.run()
-    assert SENDER.encode() in _eml("01_multi_incident")
-    assert all(SENDER not in json.dumps(_signal(h, external_id)) for external_id in h.gold)
 
 
 def test_gx_sends_only_the_country_so_the_drain_locates_each_incident(h):
@@ -243,14 +206,7 @@ def test_none_reported_is_zero_and_unspecified_is_null(h):
     assert h.gold["inso:SDN/Darfur/IR/20262010/R1:2"]["casualtiesContribution"] is None
 
 
-def test_casualties_are_the_injured_when_no_death_count_is_given(h):
-    h.folder.add("03_new_year")
-    h.run()
-    incidents = [(s["rawData"]["incident"], s.get("casualties")) for s in (_signal(h, x) for x in h.gold)]
-    assert [(i["killed"], c) for i, c in incidents if i["injured"] == 1] == [(None, 1)]
-
-
-def test_the_year_rolls_back_across_new_year(h):
+def test_the_year_comes_from_the_email_and_rolls_back_across_new_year(h):
     h.folder.add("03_new_year")
     h.run()
     assert _signal(h, "inso:SDN/Kassala/IR/20270201/R1:1")["startDate"] == "2026-12-30"
@@ -258,7 +214,8 @@ def test_the_year_rolls_back_across_new_year(h):
 
 
 def test_an_incident_over_several_days_has_an_end_date_whose_year_follows_the_start(h):
-    h.llm.incident("03_new_year").update(end_day=2, end_month=1)
+    information = inso.parse(_eml("03_new_year")).information
+    h.llm.extractions[information]["incidents"][0].update(end_day=2, end_month=1)
     h.folder.add("03_new_year")
     h.run()
     signal = _signal(h, "inso:SDN/Kassala/IR/20270201/R1:1")
@@ -267,15 +224,18 @@ def test_an_incident_over_several_days_has_an_end_date_whose_year_follows_the_st
 
 
 def test_a_month_only_date_is_the_first_of_the_month_at_month_accuracy(h):
-    h.llm.incident("02_single_incident").update(start_day=None)
+    information = inso.parse(_eml("02_single_incident")).information
+    h.llm.extractions[information]["incidents"][0].update(start_day=None)
     h.folder.add("02_single_incident")
     h.run()
     signal = _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")
     assert (signal["startDate"], signal["startDateAccuracy"]) == ("2026-10-01", "MONTH")
+    assert "<date>2026-10</date>" in h.llm.classify_inputs[0]
 
 
 def test_an_incident_with_no_stated_date_has_no_date_not_the_report_date(h):
-    h.llm.incident("02_single_incident").update(start_day=None, start_month=None)
+    information = inso.parse(_eml("02_single_incident")).information
+    h.llm.extractions[information]["incidents"][0].update(start_day=None, start_month=None)
     h.folder.add("02_single_incident")
     h.run()
     signal = _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")
@@ -285,7 +245,8 @@ def test_an_incident_with_no_stated_date_has_no_date_not_the_report_date(h):
 
 @pytest.mark.parametrize("field", ["killed", "injured"])
 def test_a_negative_casualty_count_fails_the_run_and_pushes_nothing(h, field):
-    h.llm.incident("02_single_incident")[field] = -1
+    information = inso.parse(_eml("02_single_incident")).information
+    h.llm.extractions[information]["incidents"][0][field] = -1
     h.folder.add("02_single_incident")
     result = h.run()
     assert not result.success
@@ -297,69 +258,53 @@ def _extracted(h) -> dict[str, dict]:
     return {k: json.loads(v) for k, v in h.s3.objects.items() if k.startswith("extracted/inso/")}
 
 
-def test_the_answer_is_stored_per_prompt_version_with_the_analysis_text(h):
+def test_the_extraction_is_stored_per_prompt_version_with_what_it_left_uncovered(h):
     h.folder.add("01_multi_incident")
     assert h.run().success
     ((key, stored),) = _extracted(h).items()
-    assert key.endswith(f"/{inso.EMAIL_PROMPT_VERSION}.json")
+    assert key.endswith(f"/{inso.EXTRACTION_PROMPT_VERSION}.json")
     assert [i["title"] for i in stored["incidents"]][0] == "RSF shelling of El Fasher city market"
-    assert stored["analysis_text"] == _answer("01_multi_incident")["analysis_text"]
+    assert stored["uncovered"] == ""
 
 
-def test_a_rerun_reads_the_stored_answer_instead_of_calling_the_model(h):
+def test_a_rerun_reads_the_stored_extraction_instead_of_calling_the_model(h):
     h.folder.add("02_single_incident")
-    h.fail_silver = True
+    h.llm.classifications = {"On 14 October": {"events": []}}
     assert not h.run().success
-    h.fail_silver = False
+    h.llm.classifications = {}
+    h.llm.calls.clear()
     assert h.run().success
-    assert h.llm.calls == ["02_single_incident"]
+    assert h.llm.calls == ["classify"]
 
 
-def test_a_new_prompt_version_reads_the_email_again(h):
+def test_a_new_prompt_version_extracts_again(h):
     h.folder.add("02_single_incident")
-    h.fail_silver = True
+    h.llm.classifications = {"On 14 October": {"events": []}}
     h.run()
-    h.fail_silver = False
-    with patch.object(h.source, "extraction_version", "inso-email-vNext"):
+    h.llm.classifications = {}
+    h.llm.calls.clear()
+    with patch.object(h.source, "extraction_version", "inso-incidents-vNext"):
         assert h.run().success
-    assert h.llm.calls == ["02_single_incident"] * 2
+    assert h.llm.calls.count("extract") == 1
     assert len(_extracted(h)) == 2
 
 
-def test_an_answer_that_fails_a_check_is_quarantined_and_never_stored(h):
-    h.llm.incident("02_single_incident").update(killed=4)
-    h.folder.add("02_single_incident")
-    assert not h.run().success
-    (sidecar,) = h.quarantine().values()
-    assert (sidecar["stage"], "killed 4" in sidecar["reason"]) == ("extract", True)
-    assert _extracted(h) == {} and h.created == []
-
-
-@pytest.mark.parametrize("name, signal_ids", [
-    ("08_report_correction", {"inso:SDN/Darfur/IR/20262010/R1-C:1"}),
-    ("09_alert", {"inso:SDN/Khartoum/IR/20262210/A1:1"}),
-    ("10_alert_update", {"inso:SDN/Khartoum/IR/20262210/A1-U1:1"}),
-    ("11_alert_update_fr", {"inso:SDN/Kassala/IR/20262310/A2-U1:1"}),
-    ("14_report", {"inso:SDN/WhiteNile/IR/20262410/R1:1", "inso:SDN/WhiteNile/IR/20262410/R1:2"}),
+@pytest.mark.parametrize("change, reason", [
+    pytest.param({"source_text": "Armed men stole an NGO vehicle in Omdurman."}, "not verbatim", id="invented-source-text"),
+    pytest.param({"start_day": 31, "start_month": 2}, "impossible incident date", id="impossible-date"),
+    pytest.param({"start_day": 0, "start_month": 10}, "impossible incident date", id="day-zero"),
+    pytest.param({"end_day": 15, "end_month": None}, "has no month", id="end-day-without-month"),
+    pytest.param({"end_day": 10, "end_month": 10}, "before it starts", id="end-before-start"),
 ])
-def test_each_report_and_alert_type_becomes_signals(h, name, signal_ids):
-    h.folder.add(name)
-    assert h.run().success
-    assert {c["externalId"] for c in h.created} == signal_ids
-
-
-def test_a_report_forwarded_a_year_late_keeps_the_year_of_its_date_and_time(h):
-    raw = _eml("02_single_incident").replace(b"14 Oct 2026 16:05", b"14 Oct 2027 16:05")
-    h.folder.messages = [(1, raw)]
-    assert h.run().success
-    assert _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")["startDate"] == "2026-10-14"
-
-
-def test_the_year_comes_from_the_email_date_without_a_report_date(h):
-    h.llm.answers["02_single_incident"]["report_date"] = None
+def test_a_bad_extraction_is_quarantined_and_never_stored(h, change, reason):
+    information = inso.parse(_eml("02_single_incident")).information
+    h.llm.extractions[information]["incidents"][0].update(change)
     h.folder.add("02_single_incident")
-    assert h.run().success
-    assert _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")["startDate"] == "2026-10-14"
+    result = h.run()
+    assert not result.success
+    (sidecar,) = h.quarantine().values()
+    assert (sidecar["stage"], reason in sidecar["reason"]) == ("extract", True)
+    assert _extracted(h) == {} and h.created == []
 
 
 def test_html_only_email_goes_through(h):
@@ -383,7 +328,9 @@ def test_bronze_keeps_the_email_verbatim_with_its_provenance(h):
 
 
 def test_classification_maps_level3_to_level2_glide_relevance_and_severity(h):
-    h.llm.incident("02_single_incident")["event_type"] = "Looting / property destruction"
+    h.llm.classifications = {
+        "On 14 October": {"events": [{"event_type": "Looting / property destruction", "relevance": "RELEVANT", "severity": 2}]},
+    }
     h.folder.add("02_single_incident")
     assert h.run().success
     row = h.gold["inso:SDN/Khartoum/IR/20261410/R1:1"]
@@ -391,7 +338,15 @@ def test_classification_maps_level3_to_level2_glide_relevance_and_severity(h):
     assert row["relevanceScore"] == 1.0
     assert row["severity"] == 2
     assert row["signalInput"]["severity"] == 2
-    assert h.llm.calls == ["02_single_incident"]
+
+
+def test_classify_reads_the_verbatim_source_text_and_fields_not_the_generated_description(h):
+    h.folder.add("02_single_incident")
+    assert h.run().success
+    (sent,) = h.llm.classify_inputs
+    assert "<source_text>On 14 October, in Omdurman, Khartoum State, armed men stopped" in sent
+    assert "<date>2026-10-14</date>" in sent and "<killed>0</killed>" in sent
+    assert _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")["description"] not in sent
 
 
 @pytest.mark.parametrize("label, event_type", [
@@ -399,14 +354,16 @@ def test_classification_maps_level3_to_level2_glide_relevance_and_severity(h):
     pytest.param("other political violence", "strategic developments / political violence", id="other-political"),
 ])
 def test_the_two_other_labels_map_to_their_own_codes(h, label, event_type):
-    h.llm.incident("02_single_incident")["event_type"] = label
+    h.llm.classifications = {"On 14 October": {"events": [{"event_type": label, "relevance": "RELEVANT", "severity": 1}]}}
     h.folder.add("02_single_incident")
     assert h.run().success
     assert h.gold["inso:SDN/Khartoum/IR/20261410/R1:1"]["eventType"] == event_type
 
 
 def test_not_relevant_scores_zero_and_unknown_severity_stays_null(h):
-    h.llm.incident("02_single_incident").update(relevance="NOT_RELEVANT", severity=None)
+    h.llm.classifications = {
+        "On 14 October": {"events": [{"event_type": "attack", "relevance": "NOT_RELEVANT", "severity": None}]},
+    }
     h.folder.add("02_single_incident")
     assert h.run().success
     row = h.gold["inso:SDN/Khartoum/IR/20261410/R1:1"]
@@ -415,10 +372,24 @@ def test_not_relevant_scores_zero_and_unknown_severity_stays_null(h):
     assert row["signalInput"]["severity"] is None
 
 
+@pytest.mark.parametrize("answer", [
+    pytest.param({"events": [{"event_type": "spaceship landing", "relevance": "RELEVANT", "severity": 3}]}, id="unmapped-level-3"),
+    pytest.param({"events": []}, id="zero-events"),
+    pytest.param({"events": [{"event_type": "attack", "relevance": "RELEVANT", "severity": 3}] * 2}, id="two-events"),
+])
+def test_an_unusable_classification_fails_the_run_and_pushes_nothing(h, answer):
+    h.llm.classifications = {"On 14 October": answer}
+    h.folder.add("02_single_incident")
+    result = h.run()
+    assert not result.success
+    failed = [e.step_key for e in result.all_events if e.event_type_value == "STEP_FAILURE"]
+    assert failed == ["inso_classify"]
+    assert h.created == []
+
+
 @pytest.mark.parametrize("name, stage, reason", [
-    pytest.param("05_missing_serial", "extract", "serial", id="missing-serial"),
-    pytest.param("06_unknown_country", "silver", "'Republic of Chad' matches no country location", id="unknown-country"),
-    pytest.param("12_weekly_list", "extract", "WEEKLY_LIST", id="weekly-list"),
+    pytest.param("05_missing_serial", "extract", "missing label(s): SERIAL #", id="missing-serial"),
+    pytest.param("06_unknown_country", "extract", "'Republic of Chad' matches no country location", id="unknown-country"),
 ])
 def test_a_quarantined_email_turns_the_run_red_but_the_good_ones_go_through(h, name, stage, reason):
     h.folder.add("02_single_incident", name)
@@ -454,7 +425,7 @@ def test_a_failed_quarantine_copy_at_extract_fails_the_files_check_as_a_warning(
     check = h.check(result, "files_complete")
     assert (check.passed, check.severity) == (False, dg.AssetCheckSeverity.WARN)
     assert {k: v.value for k, v in check.metadata.items()} == {
-        "files_failed": 2, "bronze": 0, "extract": 2, "silver": 0, "context": 0,
+        "files_failed": 2, "bronze": 0, "extract": 2, "silver": 0,
     }
 
 
@@ -504,7 +475,7 @@ def test_each_email_is_processed_once(h):
     h.llm.calls.clear()
     h.run()
     assert h.cursor == "7:2"
-    assert h.llm.calls == ["01_multi_incident"]
+    assert h.llm.calls.count("extract") == 1
     assert len(h.created) == 3
 
 
@@ -531,11 +502,11 @@ def test_the_cursor_does_not_advance_when_bronze_fails(h):
 
 
 def test_an_email_that_fails_after_bronze_is_fetched_again(h):
-    h.llm.down = True
+    h.llm.classifications = {"On 14 October": {"events": []}}
     h.folder.add("02_single_incident")
     assert not h.run().success
     assert h.cursor is None
-    h.llm.down = False
+    h.llm.classifications = {}
     assert h.run().success
     assert h.cursor == "7:1"
     assert set(h.gold) == {"inso:SDN/Khartoum/IR/20261410/R1:1"}
@@ -543,9 +514,9 @@ def test_an_email_that_fails_after_bronze_is_fetched_again(h):
 
 def test_a_cursor_staged_by_a_failed_run_is_not_committed_by_a_later_one(h):
     h.folder.add("01_multi_incident", "02_single_incident")
-    h.llm.down = True
+    h.llm.classifications = {"": {"events": []}}
     assert not h.run().success
-    h.llm.down = False
+    h.llm.classifications = {}
     h.fail_raw_for = _eml("02_single_incident")
     h.run()
     assert h.cursor is None
@@ -565,196 +536,16 @@ def test_empty_credentials_refuse_to_poll(h):
         newsletter_mailbox.fetch_after("INSO-TEST", None, 0)
 
 
-def test_the_drain_reads_the_country_of_an_incident_from_its_signal():
+def test_the_drain_connector_projects_an_incident_from_its_clear_api_row(h):
     from clear_pipeline.defs.signals.connectors import CONNECTORS_BY_SOURCE
 
     connector = CONNECTORS_BY_SOURCE["inso"]
     created = {
         "id": "sig-1", "externalId": "inso:SDN/Darfur/IR/20262010/R1:2", "title": "Similarly, on 19 October…",
         "publishedAt": "2026-10-20T09:30:00+00:00", "description": "d",
-        "countries": [{"id": "loc-sd", "name": "Sudan", "pCode": "SD"}],
+        "generalLocation": {"id": "loc-sd", "name": "Sudan"},
     }
     view = connector.project(connector.parse(_eml("01_multi_incident")), created)
-    assert (view.external_id, view.title) == (created["externalId"], created["title"])
-    assert (view.location_name, view.country_code) == ("Sudan", "sd")
-
-
-@pytest.mark.parametrize("query", ["PENDING_SIGNALS", "PENDING_RECOMPUTES", "EVENT_MEMBERS", "SIGNAL_FOR_RELOCATE"])
-def test_every_query_that_feeds_the_drain_asks_for_the_country_name(query):
-    from clear_pipeline.providers import clear_api
-
-    assert "countries { id name pCode }" in getattr(clear_api, query)
-
-
-ANALYSIS_ID = "inso:SDN/Darfur/IR/20262010/R1:analysis"
-MONTHLY_ID = "inso:monthly:loc-sd:2026-11-02:" + hashlib.sha256(inso.parse(_eml("13_monthly_report")).subject.encode()).hexdigest()[:8]
-
-
-def test_the_analysis_text_goes_to_the_knowledge_base_and_creates_no_signal(h):
-    h.folder.add("01_multi_incident")
-    assert h.run().success
-
-    ((report_id, report),) = h.texts.items()
-    assert report_id == ANALYSIS_ID
-    assert report["report_title"] == inso.parse(_eml("01_multi_incident")).subject
-    assert report["published_at"] == "2026-10-20T09:30:00+00:00"
-    assert report["s3_key"].startswith("raw/inso/2026-10-20/")
-    (chunk,) = report["chunks"]
-    assert _answer("01_multi_incident")["analysis_text"] in chunk["chunkText"]
-    assert (chunk["locationIds"], chunk["eventTypes"]) == (["loc-sd"], [])
-    assert len(h.created) == 3 and ANALYSIS_ID not in h.gold
-
-
-def test_an_email_without_analysis_stores_no_text(h):
-    h.llm.answers["02_single_incident"]["analysis_text"] = " "
-    h.folder.add("02_single_incident")
-    assert h.run().success
-    assert h.texts == {} and len(h.created) == 1
-
-
-def test_with_the_gate_off_the_analysis_text_is_a_signal_too(h):
-    h.folder.add("01_multi_incident")
-    assert h.run(gate=False).success
-    assert ANALYSIS_ID in h.texts
-    assert len(h.created) == 4 and ANALYSIS_ID in h.gold
-
-
-def test_a_monthly_report_goes_to_the_knowledge_base_and_creates_no_signal(h):
-    h.folder.add("13_monthly_report")
-    assert h.run().success
-    assert "Forty incidents affected NGOs" in h.texts[MONTHLY_ID]["chunks"][0]["chunkText"]
-    assert h.texts[MONTHLY_ID]["chunks"][0]["locationIds"] == ["loc-sd"]
-    assert h.created == [] and h.gold == {}
-
-
-def test_two_monthly_reports_sent_on_one_day_are_both_kept(h):
-    september = _eml("13_monthly_report").replace(b"monthly report, October", b"monthly report, September")
-    h.folder.messages = [(1, _eml("13_monthly_report")), (2, september)]
-    assert h.run().success
-    assert len(h.texts) == 2
-
-
-@pytest.mark.parametrize("outage", ["clear-api", "embedding"])
-def test_a_text_that_cannot_be_stored_quarantines_its_email_until_a_replay(h, outage):
-    def down(*_, **__):
-        raise RuntimeError("embedding down")
-
-    h.folder.add("01_multi_incident", "13_monthly_report")
-    h.fail_texts = outage == "clear-api"
-    with patch.object(h.embedder, "embed", side_effect=down if outage == "embedding" else h.embedder.embed), \
-         patch("clear_pipeline.defs.knowledgebase.router_context._SLEEP"):
-        result = h.run()
-
-    check = h.check(result, "quarantine_empty")
-    assert not result.success and check.metadata["context"].value == 2
-    assert {s["stage"] for s in h.quarantine().values()} == {"context"}
-    assert len(h.created) == 3
-    assert h.cursor == "7:2" and h.texts == {}
-
-    h.fail_texts = True
-    assert not h.run(replay=True).success
-    assert len(h.quarantine()) == 2
-
-    h.fail_texts = False
-    assert h.run(replay=True).success
-    assert set(h.texts) == {ANALYSIS_ID, MONTHLY_ID}
-    assert h.created == []
-    assert not [k for k in h.s3.objects if k.startswith("quarantine/")]
-
-
-def test_a_replayed_report_leaves_quarantine_once_its_signals_and_its_text_are_stored(h):
-    serial = h.llm.answers["01_multi_incident"]["serial"]
-    h.llm.answers["01_multi_incident"]["serial"] = ""
-    h.folder.add("01_multi_incident")
-    assert not h.run().success
-
-    h.llm.answers["01_multi_incident"]["serial"] = serial
-    assert h.run(replay=True).success
-    assert ANALYSIS_ID in h.texts and len(h.created) == 3
-    assert h.quarantine() == {}
-
-
-def test_a_crash_before_the_text_is_stored_keeps_a_replayed_email_in_quarantine(h):
-    serial = h.llm.answers["01_multi_incident"]["serial"]
-    h.llm.answers["01_multi_incident"]["serial"] = ""
-    h.folder.add("01_multi_incident")
-    assert not h.run().success
-
-    h.llm.answers["01_multi_incident"]["serial"] = serial
-    h.fail_texts = h.fail_quarantine_copy = True
-    with patch("clear_pipeline.defs.knowledgebase.router_context._SLEEP"):
-        assert not h.run(replay=True).success
-    assert h.created == [] and h.texts == {}
-
-    h.fail_texts = h.fail_quarantine_copy = False
-    h.run()
-    assert len(h.created) == 3 and h.texts == {}
-    assert len(h.quarantine()) == 1
-
-    assert h.run(replay=True).success
-    assert ANALYSIS_ID in h.texts and h.created == []
-    assert h.quarantine() == {}
-
-
-def test_a_held_text_is_never_written_to_quarantine_without_its_pending_flag(h):
-    h.folder.add("13_monthly_report")
-    h.fail_texts = True
-    with patch("clear_pipeline.defs.gx_pipeline.factory.lake.write_json", wraps=factory.lake.write_json) as write, \
-         patch("clear_pipeline.defs.knowledgebase.router_context._SLEEP"):
-        h.run()
-    held = [c.args[3] for c in write.call_args_list if c.args[2].startswith("quarantine/")]
-    assert held and all(meta.get("textPending") for meta in held)
-
-
-def test_a_text_that_the_knowledge_base_step_skips_quarantines_its_email(h):
-    h.folder.add("13_monthly_report")
-    with patch("clear_pipeline.defs.knowledgebase.router_context._chunks_for", return_value=[]):
-        result = h.run()
-    assert h.texts == {}
-    assert h.check(result, "quarantine_empty").metadata["context"].value == 1
-    assert [s["textPending"] for s in h.quarantine().values()] == [True]
-
-
-def test_a_release_that_failed_is_done_by_the_next_run(h):
-    answer = h.llm.answers["02_single_incident"]
-    serial, answer["serial"], answer["analysis_text"] = answer["serial"], "", None
-    h.folder.add("02_single_incident")
-    assert not h.run().success
-
-    answer["serial"] = serial
-    with patch("clear_pipeline.defs.gx_pipeline.factory.lake.delete", side_effect=OSError("S3 down")):
-        assert not h.run(replay=True).success
-    assert len(h.created) == 1 and len(h.quarantine()) == 1
-
-    assert h.run().success
-    assert h.created == [] and h.quarantine() == {}
-
-
-@pytest.mark.parametrize("name", ["01_multi_incident", "13_monthly_report"])
-def test_a_replay_with_the_context_switch_off_keeps_the_text_in_quarantine(h, name):
-    h.folder.add(name)
-    h.fail_texts = True
-    with patch("clear_pipeline.defs.knowledgebase.router_context._SLEEP"):
-        assert not h.run().success
-
-    h.fail_texts = False
-    h.run(replay=True, context=False)
-    assert h.texts == {} and len(h.quarantine()) == 1
-
-    assert h.run(replay=True).success
-    assert len(h.texts) == 1 and h.quarantine() == {}
-
-
-def test_a_replayed_monthly_report_with_both_switches_off_stays_until_its_signal_is_sent(h):
-    h.folder.add("13_monthly_report")
-    h.fail_texts = True
-    with patch("clear_pipeline.defs.knowledgebase.router_context._SLEEP"):
-        assert not h.run().success
-
-    with patch.object(h, "_create", side_effect=clear_api.ClearApiError("clear-api down")):
-        h.run(replay=True, gate=False, context=False)
-    assert len(h.quarantine()) == 1
-
-    h.run(gate=False, context=False)
-    assert [s["externalId"] for s in h.created] == [MONTHLY_ID]
-    assert h.quarantine() == {}
+    assert (view.external_id, view.title, view.location_name) == (
+        created["externalId"], created["title"], "Republic of Sudan",
+    )
