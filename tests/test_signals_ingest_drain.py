@@ -102,7 +102,7 @@ EXPECTED_FLAGS = {
     "dataminr": (True, True),
     "acled": (True, True),
     "gdacs": (True, True),
-    "darfur24": (False, True),  # cut over to gx (C-1296): non-polling, still drained
+    "darfur24": (False, True),
     "idmc": (False, True),
     "sudan_witness": (False, True),
     "iom_dtm_flash_alerts": (False, True),
@@ -280,9 +280,7 @@ def testproject_signal_manual_and_sudan_war_x_never_touch_s3():
 
 def test_idmc_has_no_ingest_defs():
     assert factory.build_source_assets(IDMCConnector()) == []
-    # darfur24 is cut over to gx (C-1296): non-polling drain, so no legacy ingest defs
     assert factory.build_source_assets(Darfur24Connector()) == []
-    # polled sources still build their ingest asset + sensor
     for c in (DataminrConnector(), ACLEDConnector(), GDACSConnector()):
         assert len(factory.build_source_assets(c)) == 2
 

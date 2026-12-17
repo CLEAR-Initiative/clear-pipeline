@@ -750,12 +750,6 @@ def build_gx_source_assets(source: GXSource) -> list:
         return df
 
     def _place_from_text(context: dg.AssetExecutionContext, df: pd.DataFrame) -> None:
-        # In-place: override the signal's locationId with the LLM-resolved place
-        # (the country L0 stays as the fallback when the placer does not beat it)
-        # and set districtKey from the placement. Reads clear-api + the LLM, and
-        # with plan=False promotes a named place to an L4 point (a clear-api
-        # find_or_create write). Each signal is best-effort — one failure never
-        # aborts the batch.
         from clear_pipeline.defs.gx_pipeline import text_placement
 
         country = getattr(source, "placement_country", None)

@@ -53,8 +53,6 @@ def test_only_gx_only_jobs_are_polled():
         for s in GX_SOURCES
     }
     assert {src: len(v) for src, v in sensors.items()} == {
-        # darfur24 is cut over to gx (C-1296): legacy Darfur24Connector.polled is
-        # off, so gx now owns its poll. It ships STOPPED — an operator enables it.
         "dataminr": 0, "acled": 0, "darfur24": 1, "idmc": 1, "sudan_witness": 1,
         "iom_dtm_flash_alerts": 1, "inso": 1, "iom_dtm_newsletter": 1,
         # reliefweb sets no poll_interval_minutes → no poll sensor → nothing
