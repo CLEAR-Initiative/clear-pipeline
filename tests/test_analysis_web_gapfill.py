@@ -9,9 +9,15 @@ from clear_pipeline.defs.analysis.sources import (
     CATEGORY_SOCIAL,
     CATEGORY_UNKNOWN,
     classify,
+    is_redirect_url,
     reliability_for,
 )
-from clear_pipeline.defs.analysis.web_gapfill import GapFillLLM, fill_gap, sanitise_text
+from clear_pipeline.defs.analysis.web_gapfill import (
+    FrameContext,
+    GapFillLLM,
+    fill_gap,
+    sanitise_text,
+)
 
 
 # ── source classifier ──────────────────────────────────────────────
@@ -99,3 +105,71 @@ def test_fill_gap_no_results_is_unresolved():
     assert res.status == "unresolved"
     assert res.value == []
     assert res.source_category_used is None
+
+
+def test_is_redirect_url():
+    assert is_redirect_url("https://google.com/goto/abc")
+    assert is_redirect_url("https://www.google.com/url?q=y")
+    assert is_redirect_url("https://l.facebook.com/l.php?u=z")
+    assert not is_redirect_url("https://who.int/report")
+    assert not is_redirect_url("https://news.bbc.co.uk/story")
+
+
+def test_fill_gap_enriches_query_with_frame_but_keeps_requirement():
+    captured = {}
+
+    def _search(query, **k):
+        captured["query"] = query
+        return [BraveResult(url="https://who.int/sudan", title="WHO", snippets=["x"], site_name="WHO")]
+
+    provider = _FakeProvider(GapFillLLM(value=["Central Darfur displacement rose [R1]"], confidence=0.5, status="partial"))
+    fc = FrameContext(
+        scope_label="Central Darfur, Sudan", place_terms=("Central Darfur", "Sudan"),
+        event_terms=("armed conflict",), need_terms=("protection",), period="2026",
+    )
+    res = fill_gap(requirement="How many displaced?", provider=provider, search=_search, frame_context=fc)
+    q = captured["query"]
+    assert "Central Darfur, Sudan" in q
+    assert "How many displaced?" in q
+    assert "armed conflict" in q and "protection" in q and "2026" in q
+    assert res.requirement == "How many displaced?"
+
+
+def test_fill_gap_drops_redirect_and_unpinned_social():
+    def _search(query, **k):
+        return [
+            BraveResult(url="https://google.com/goto/abc", title="redir", snippets=["a"], site_name=None),
+            BraveResult(url="https://facebook.com/post/1", title="fb", snippets=["b"], site_name="FB"),
+            BraveResult(url="https://who.int/s", title="WHO", snippets=["c"], site_name="WHO"),
+        ]
+
+    provider = _FakeProvider(GapFillLLM(value=["ok [R1]"], confidence=0.5, status="partial"))
+    res = fill_gap(requirement="q", provider=provider, search=_search)
+    domains = {s.domain for s in res.sources}
+    assert "who.int" in domains
+    assert "facebook.com" not in domains
+    assert "google.com" not in domains
+
+
+def test_fill_gap_keeps_pinned_social():
+    def _search(query, **k):
+        return [BraveResult(url="https://x.com/unocha", title="OCHA", snippets=["z"], site_name="OCHA")]
+
+    provider = _FakeProvider(GapFillLLM(value=["z [R1]"], confidence=0.5, status="partial"))
+    res = fill_gap(requirement="q", provider=provider, search=_search, pinned_sites={"x.com": CATEGORY_SOCIAL})
+    assert any(s.domain == "x.com" for s in res.sources)
+
+
+def test_fill_gap_filters_findings_not_naming_the_place():
+    def _search(query, **k):
+        return [BraveResult(url="https://who.int/s", title="WHO", snippets=["q"], site_name="WHO")]
+
+    provider = _FakeProvider(GapFillLLM(
+        value=["Sudan saw 10,000 displaced [R1]", "Gaza reported 67,000 killed [R1]"],
+        confidence=0.6, status="resolved",
+    ))
+    fc = FrameContext(scope_label="Sudan", place_terms=("Sudan",), period="2026")
+    res = fill_gap(requirement="q", provider=provider, search=_search, frame_context=fc)
+    texts = [f.text for f in res.value]
+    assert any("Sudan" in t for t in texts)
+    assert not any("Gaza" in t for t in texts)

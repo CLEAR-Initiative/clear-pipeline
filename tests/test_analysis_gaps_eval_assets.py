@@ -168,3 +168,34 @@ def test_web_gapfill_runs_for_unmet_gaps(monkeypatch):
     assert res["attempted"] == 2 and res["resolved"] == 2
     assert len(saved) == 2
     assert all(k.startswith("analysis/gapfill/SDN/") for k in saved)
+
+
+def test_frame_context_country_default_uses_country_name():
+    from clear_pipeline.defs.analysis.frame import country_frame
+
+    frame = country_frame("sdn-a0", window_start="2026-01-01", window_end="2026-12-31")
+    fc = mod._frame_context(frame, "Sudan", 2026)
+    assert fc.scope_label == "Sudan"
+    assert fc.place_terms == ("Sudan",)
+    assert fc.event_terms == ()
+    assert fc.need_terms == ()
+    assert fc.period == "2026"
+
+
+def test_frame_context_custom_frame_adds_area_event_and_needs(monkeypatch):
+    from clear_pipeline.defs.analysis.frame import Frame
+
+    frame = Frame.build(
+        window_start="2026-01-01", location_ids=["loc-nyala"],
+        event_types=["armed conflict"], need_sectors=["protection"],
+    )
+    monkeypatch.setattr(mod.clear_api, "get_locations", lambda: [
+        {"id": "loc-nyala", "name": "Nyala", "parent": {"id": "loc-sd"}},
+        {"id": "loc-sd", "name": "South Darfur", "parent": {"id": "sdn-a0"}},
+        {"id": "sdn-a0", "name": "Sudan", "parent": None},
+    ])
+    fc = mod._frame_context(frame, "Sudan", 2026)
+    assert "Nyala" in fc.place_terms and "Sudan" in fc.place_terms
+    assert fc.event_terms == ("armed conflict",)
+    assert fc.need_terms == ("protection",)
+    assert "Nyala" in fc.scope_label
