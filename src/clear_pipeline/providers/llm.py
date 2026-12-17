@@ -53,6 +53,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -197,6 +198,7 @@ class TruncatedResponseError(RuntimeError):
 _TIMEOUT_ERRORS: tuple[type[BaseException], ...] = (anthropic.APITimeoutError, openai.APITimeoutError)
 
 _STRUCTURED_RETRY_ERRORS: tuple[type[BaseException], ...] = (
+    ValidationError,
     anthropic.RateLimitError,
     anthropic.APIConnectionError,
     anthropic.InternalServerError,
@@ -208,6 +210,15 @@ _STRUCTURED_RETRY_ERRORS: tuple[type[BaseException], ...] = (
 
 def _retry_structured_call(exc: BaseException) -> bool:
     return isinstance(exc, _STRUCTURED_RETRY_ERRORS) and not isinstance(exc, _TIMEOUT_ERRORS)
+
+
+def _carry_retry_usage(retry_state: Any) -> None:
+    provider = retry_state.args[0] if getattr(retry_state, "args", None) else None
+    if provider is None:
+        return
+    provider.retry_usage = _add_usage(
+        getattr(provider, "retry_usage", None), getattr(provider, "last_usage", None),
+    )
 
 
 def run_structured_ladder(
@@ -224,6 +235,7 @@ def run_structured_ladder(
         for cap, timeout in steps:
             tried.append(cap)
             provider.last_usage = None
+            provider.retry_usage = None
             try:
                 return attempt(cap, timeout)
             except TruncatedResponseError:
@@ -237,7 +249,9 @@ def run_structured_ladder(
                     provider.model, cap, steps[len(tried)][0],
                 )
             finally:
-                spent = _add_usage(spent, provider.last_usage)
+                spent = _add_usage(
+                    spent, _add_usage(provider.last_usage, getattr(provider, "retry_usage", None)),
+                )
         raise TruncatedResponseError(f"{provider.model} has no structured attempt to make")
     finally:
         provider.last_usage = spent
@@ -501,6 +515,37 @@ def _forbids_forced_tool_choice(model: str) -> bool:
     return any(name in model for name in _MODELS_WITHOUT_FORCED_TOOL_CHOICE)
 
 
+_PARAMETER_BLOCK = re.compile(r'<parameter name="[^"]*">(.*?)</parameter>', re.DOTALL)
+
+
+def _unwrap_parameter_blocks(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _unwrap_parameter_blocks(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_unwrap_parameter_blocks(item) for item in value]
+    if not isinstance(value, str):
+        return value
+    items = _PARAMETER_BLOCK.findall(value)
+    if not items or _PARAMETER_BLOCK.sub("", value).strip():
+        return value
+    return [item.strip() for item in items]
+
+
+def _validate_with_parameter_repair(schema: type[TModel], payload: Any) -> TModel:
+    try:
+        return schema.model_validate(payload)
+    except ValidationError:
+        repaired = _unwrap_parameter_blocks(payload)
+        if repaired == payload:
+            raise
+        validated = schema.model_validate(repaired)
+        logger.warning(
+            "[LLM] %s tool call wrapped list fields in <parameter> blocks — repaired",
+            schema.__name__,
+        )
+        return validated
+
+
 class AnthropicProvider:
     """Native Anthropic implementation.
 
@@ -519,6 +564,7 @@ class AnthropicProvider:
         self.role = role
         self.model = model
         self.last_usage: dict[str, int] | None = None
+        self.retry_usage: dict[str, int] | None = None
         self.total_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
         self.last_stop_reason: str | None = None
         self._timeout = timeout
@@ -560,6 +606,7 @@ class AnthropicProvider:
         wait=wait_exponential(multiplier=2, min=2, max=60),
         stop=stop_after_attempt(4),
         reraise=True,
+        before_sleep=_carry_retry_usage,
     )
     def _structured_once(
         self,
@@ -621,7 +668,7 @@ class AnthropicProvider:
 
         for block in response.content:
             if block.type == "tool_use" and block.name == tool["name"]:
-                return schema.model_validate(block.input)
+                return _validate_with_parameter_repair(schema, block.input)
 
         # Fallback: the model returned free text instead of the tool
         # (extremely rare with `tool_choice` forcing the tool). Try to
@@ -823,6 +870,7 @@ class OpenAICompatibleProvider:
         self.role = role
         self.model = model
         self.last_usage: dict[str, int] | None = None
+        self.retry_usage: dict[str, int] | None = None
         self.total_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
         self.last_stop_reason: str | None = None
         self._json_schema_mode = json_schema_mode
@@ -908,6 +956,7 @@ class OpenAICompatibleProvider:
         wait=wait_exponential(multiplier=2, min=2, max=60),
         stop=stop_after_attempt(4),
         reraise=True,
+        before_sleep=_carry_retry_usage,
     )
     def _structured_once(
         self,

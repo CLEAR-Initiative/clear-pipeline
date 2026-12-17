@@ -398,3 +398,105 @@ class TestAccountRefusal:
                 fb.complete_text(system="", user="")
         assert fb.complete_text(system="", user="") == "P"
         assert f.calls == 0
+
+
+from pydantic import BaseModel, ValidationError
+
+from clear_pipeline.providers.llm import (
+    _retry_structured_call,
+    _unwrap_parameter_blocks,
+    _validate_with_parameter_repair,
+)
+
+
+class _Sector(BaseModel):
+    top_needs: list[str]
+    note: str = ""
+
+
+_HYBRID = '\n<parameter name="0">Water trucking halted. [R1]</parameter>\n<parameter name="1">Kalma camp below standard. [R5]</parameter>\n'
+
+
+class TestParameterBlockRepair:
+    def test_a_block_string_becomes_a_list(self):
+        assert _unwrap_parameter_blocks(_HYBRID) == [
+            "Water trucking halted. [R1]",
+            "Kalma camp below standard. [R5]",
+        ]
+
+    def test_prose_mentioning_the_tag_is_left_alone(self):
+        prose = 'The model emitted <parameter name="0">x</parameter> and then explained why.'
+        assert _unwrap_parameter_blocks(prose) == prose
+
+    def test_an_unclosed_block_is_left_alone(self):
+        truncated = '\n<parameter name="0">Water trucking halted'
+        assert _unwrap_parameter_blocks(truncated) == truncated
+
+    def test_it_recurses_into_nested_payloads(self):
+        payload = {"a": {"b": _HYBRID}, "c": [_HYBRID]}
+        out = _unwrap_parameter_blocks(payload)
+        assert out["a"]["b"] == ["Water trucking halted. [R1]", "Kalma camp below standard. [R5]"]
+        assert out["c"][0] == ["Water trucking halted. [R1]", "Kalma camp below standard. [R5]"]
+
+    def test_a_hybrid_tool_call_validates_after_repair(self):
+        out = _validate_with_parameter_repair(_Sector, {"top_needs": _HYBRID, "note": "ok"})
+        assert out.top_needs == ["Water trucking halted. [R1]", "Kalma camp below standard. [R5]"]
+        assert out.note == "ok"
+
+    def test_a_healthy_payload_is_untouched(self):
+        out = _validate_with_parameter_repair(_Sector, {"top_needs": ["a", "b"]})
+        assert out.top_needs == ["a", "b"]
+
+    def test_an_unrepairable_payload_reraises(self):
+        with pytest.raises(ValidationError):
+            _validate_with_parameter_repair(_Sector, {"top_needs": 42})
+
+    def test_a_validation_error_is_resampled(self):
+        try:
+            _Sector.model_validate({"top_needs": 42})
+        except ValidationError as exc:
+            assert _retry_structured_call(exc)
+
+
+from types import SimpleNamespace as _NS
+
+from clear_pipeline.providers.llm import _carry_retry_usage, run_structured_ladder
+
+
+class _UsageProvider:
+    def __init__(self):
+        self.model = "m"
+        self.last_usage = None
+        self.retry_usage = None
+
+
+class TestRetryUsageIsBilled:
+    def test_carry_accumulates_each_failed_attempt(self):
+        provider = _UsageProvider()
+        provider.last_usage = {"input_tokens": 7, "output_tokens": 3}
+        _carry_retry_usage(_NS(args=(provider,)))
+        assert provider.retry_usage == {"input_tokens": 7, "output_tokens": 3}
+        provider.last_usage = {"input_tokens": 1, "output_tokens": 1}
+        _carry_retry_usage(_NS(args=(provider,)))
+        assert provider.retry_usage == {"input_tokens": 8, "output_tokens": 4}
+
+    def test_carry_tolerates_a_stateless_retry_state(self):
+        _carry_retry_usage(_NS(args=()))
+
+    def test_the_ladder_bills_a_failed_retry_too(self):
+        provider = _UsageProvider()
+
+        def attempt(cap, timeout):
+            provider.retry_usage = {"input_tokens": 10, "output_tokens": 5}
+            provider.last_usage = {"input_tokens": 100, "output_tokens": 50}
+            return "ok"
+
+        assert run_structured_ladder(
+            provider, attempt, max_tokens=1000, base_seconds=1.0,
+        ) == "ok"
+        assert provider.last_usage == {"input_tokens": 110, "output_tokens": 55}
+
+    def test_a_failed_repair_does_not_claim_success(self, caplog):
+        with caplog.at_level("WARNING"), pytest.raises(ValidationError):
+            _validate_with_parameter_repair(_Sector, {"top_needs": _HYBRID, "note": {"a": 1}})
+        assert "repaired" not in caplog.text
