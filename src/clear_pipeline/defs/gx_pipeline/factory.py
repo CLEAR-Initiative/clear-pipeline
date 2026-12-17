@@ -761,6 +761,7 @@ def build_gx_source_assets(source: GXSource) -> list:
             return {"text_placed": 0, "text_failed": 0, "text_kept_at_country": 0}
         place_text = getattr(source, "placement_text", None)
         placed = failed = kept_at_country = 0
+        resolved: list[tuple[Any, Any]] = []
         for i in df.index:
             signal_input = dict(df.at[i, "signalInput"] or {})
             text = (place_text(signal_input) if place_text is not None else None) or df.at[i, "description"]
@@ -776,9 +777,13 @@ def build_gx_source_assets(source: GXSource) -> list:
                 continue
             signal_input["locationId"] = loc_id
             df.at[i, "signalInput"] = signal_input
+            resolved.append((i, placement))
+            placed += 1
+        if resolved:
+            text_placement.refresh_locations()
+        for i, placement in resolved:
             if (dk := text_placement.district_key(placement)) is not None:
                 df.at[i, "districtKey"] = dk
-            placed += 1
         context.log.info(
             "[%s geo] text placement resolved %d/%d signal(s) beyond country level (%d failed, %d kept at country)",
             src, placed, len(df), failed, kept_at_country,

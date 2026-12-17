@@ -1,5 +1,8 @@
+from unittest.mock import patch
+
 from clear_pipeline.defs.gx_pipeline import text_placement
 from clear_pipeline.defs.gx_pipeline.sources import Darfur24GXSource
+from clear_pipeline.providers import location
 from clear_pipeline.providers.location import PlacedBy, Placement, PlannedLandmark
 
 
@@ -51,6 +54,29 @@ def test_darfur24_gx_source_places_from_text():
     assert Darfur24GXSource.places_from_text is True
     assert Darfur24GXSource.placement_country == "Sudan"
     assert Darfur24GXSource.placement_country_code == "sd"
+
+
+def test_containing_district_refreshes_cache_when_a_new_point_is_absent():
+    district = {"id": "d2", "name": "Nyala", "level": 2, "parent": {"id": "s1"}}
+    before = [district]
+    after = [district, {"id": "p4", "level": 4, "parent": {"id": "d2"}}]
+    location.invalidate_locations_cache()
+    with patch.object(location, "get_locations", side_effect=[before, after]) as m:
+        assert location.containing_district("p4") == "d2"
+        assert m.call_count == 2
+    location.invalidate_locations_cache()
+
+
+def test_containing_district_does_not_refetch_when_the_point_is_present():
+    rows = [
+        {"id": "d2", "level": 2, "parent": {"id": "s1"}},
+        {"id": "p4", "level": 4, "parent": {"id": "d2"}},
+    ]
+    location.invalidate_locations_cache()
+    with patch.object(location, "get_locations", side_effect=[rows]) as m:
+        assert location.containing_district("p4") == "d2"
+        assert m.call_count == 1
+    location.invalidate_locations_cache()
 
 
 def test_darfur24_placement_text_uses_full_article_past_the_display_cutoff():

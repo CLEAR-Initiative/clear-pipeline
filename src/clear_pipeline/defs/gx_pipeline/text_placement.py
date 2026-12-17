@@ -3,7 +3,12 @@ from __future__ import annotations
 import logging
 
 from clear_pipeline.defs.signals.placement import locate_from_text
-from clear_pipeline.providers.location import PlacedBy, Placement, containing_district
+from clear_pipeline.providers.location import (
+    PlacedBy,
+    Placement,
+    containing_district,
+    refresh_locations_cache,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +32,10 @@ def plan_from_text(
     except Exception as exc:
         log.warning("[gx placement] text placement failed, keeping existing location: %s", exc)
         return None
+
+
+def refresh_locations() -> None:
+    refresh_locations_cache()
 
 
 def _best_location_id(placement: Placement) -> str | None:
