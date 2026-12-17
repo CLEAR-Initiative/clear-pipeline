@@ -21,11 +21,13 @@ NOTE: no ``from __future__ import annotations`` — Dagster introspects the
 import os
 import time
 from dataclasses import asdict
+from datetime import datetime, timezone
 
 import dagster as dg
 
 from clear_pipeline.defs.analysis import paths
 from clear_pipeline.defs.analysis.budget import analysis_run_budget, charge
+from clear_pipeline.defs.analysis.frame import country_frame, scope_label
 from clear_pipeline.defs.analysis.evaluation import (
     DEFAULT_EVAL_COMPLETENESS_FLOOR,
     filter_package,
@@ -55,12 +57,44 @@ from clear_pipeline.defs.analysis.store import (
     save_stage_cost,
 )
 from clear_pipeline.defs.analysis.taxonomy import l1_nodes
-from clear_pipeline.defs.analysis.web_gapfill import fill_gap
+from clear_pipeline.defs.analysis.web_gapfill import FrameContext, fill_gap
 from clear_pipeline.defs.reliefweb_partitions import country_partitions
+from clear_pipeline.providers import clear_api
 from clear_pipeline.providers.llm import make_llm_provider
 from clear_pipeline.providers.web_search import WebSearchError, resolve_web_search
 
 _WINDOW_KIND = "yearly"
+
+
+def _calendar_year_window(year: int) -> tuple[str, str]:
+    start = datetime(year, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+    end = datetime(year, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+    return start.isoformat(), end.isoformat()
+
+
+def _frame_context(frame, country_name: str, year: int) -> FrameContext:
+    period = str(year)
+    if frame is None or frame.is_country_default:
+        return FrameContext(
+            scope_label=country_name,
+            place_terms=(country_name,) if country_name else (),
+            period=period,
+        )
+    scope, area_names = country_name, []
+    try:
+        locations = {loc["id"]: loc for loc in clear_api.get_locations() if loc.get("id")}
+        scope = scope_label(frame.location_ids, locations)
+        area_names = [locations[lid]["name"] for lid in frame.location_ids if lid in locations]
+    except Exception:
+        scope, area_names = country_name, []
+    place_terms = tuple(dict.fromkeys([*area_names, country_name])) if country_name else tuple(area_names)
+    return FrameContext(
+        scope_label=scope or country_name,
+        place_terms=place_terms,
+        event_terms=tuple(frame.event_types),
+        need_terms=tuple(frame.need_sectors),
+        period=period,
+    )
 
 # Judge triage band: a node whose self-rated completeness is within this much
 # ABOVE the floor is still uncertain enough to judge (padding catch); clearly
@@ -295,6 +329,29 @@ def analysis_web_gapfill(context: dg.AssetExecutionContext) -> dict:
     budget = analysis_run_budget()
     domain_cache: dict[str, int] = {}
 
+    year = datetime.now(timezone.utc).year
+    try:
+        country_row = {
+            (c.get("iso3") or "").lower(): c for c in clear_api.get_pipeline_countries()
+        }.get(iso3.lower())
+        country_name = (country_row or {}).get("name") or iso3
+        country_id = (
+            clear_api.resolve_country_location_id(country_name, pcode=(country_row or {}).get("pcode"))
+            if country_row else None
+        )
+        window_start, window_end = _calendar_year_window(year)
+        frame = country_frame(country_id, window_start=window_start, window_end=window_end) if country_id else None
+    except Exception:
+        context.log.warning("[analysis_web_gapfill] %s: frame lookup failed; using iso3", iso3, exc_info=True)
+        country_name, frame = iso3, None
+    frame_context = _frame_context(frame, country_name, year)
+    drop_social = os.environ.get("ANALYSIS_WEB_GAPFILL_DROP_SOCIAL", "1") not in ("0", "false", "False")
+    context.log.info(
+        "[analysis_web_gapfill] %s: scope=%r, event=%s, needs=%s, drop_social=%s",
+        iso3, frame_context.scope_label, list(frame_context.event_terms),
+        list(frame_context.need_terms), drop_social,
+    )
+
     to_fill = gaps[:max_gaps]  # gaps are pre-ranked worst-first
     context.log.info(
         "[analysis_web_gapfill] %s: %d gaps, filling up to %d via %s",
@@ -317,6 +374,7 @@ def analysis_web_gapfill(context: dg.AssetExecutionContext) -> dict:
             gf = fill_gap(
                 requirement=requirement, provider=provider, budget=budget, search=search,
                 freshness="py", pinned_sites=pinned, domain_cache=domain_cache,
+                frame_context=frame_context, drop_social=drop_social,
             )
         except WebSearchError as exc:
             context.log.warning("[analysis_web_gapfill] %s %s: search failed (%s)", iso3, node_key, exc)
