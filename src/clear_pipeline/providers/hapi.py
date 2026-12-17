@@ -79,8 +79,8 @@ def fetch(
     location_code: str,
     location_filter: str = "location_code",
     extra_params: dict[str, Any] | None = None,
-    page_limit: int = 1000,
-    timeout: float = 60.0,
+    page_limit: int = 10000,
+    timeout: float = 120.0,
 ) -> list[dict]:
     """GET every row for ``path`` scoped to one ISO3, paging through HAPI's
     ``limit``/``offset`` until a short page ends the run.
@@ -103,7 +103,10 @@ def fetch(
         }
         if extra_params:
             params.update(extra_params)
-        resp = http_retry.get(url, params=params, headers=_headers(), timeout=timeout)
+        resp = http_retry.get(
+            url, params=params, headers=_headers(), timeout=timeout,
+            retries=8, backoff_base=2.0,
+        )
         page = resp.json().get("data") or []
         rows.extend(r for r in page if isinstance(r, dict))
         logger.info(

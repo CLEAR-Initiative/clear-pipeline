@@ -181,3 +181,48 @@ def test_operational_presence_rollup_dedupes_orgs_and_counts_types():
 def test_operational_presence_skips_rows_without_admin2():
     blobs = hapi.build_operational_presence_blobs([{"sector_code": "PRO", "org_acronym": "X"}])
     assert blobs == {}
+
+
+class _FakeResponse:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def json(self):
+        return {"data": self._rows}
+
+
+def test_fetch_pages_at_hapis_cap_and_stops_on_a_short_page(monkeypatch):
+    calls = []
+
+    def fake_get(url, **kw):
+        calls.append(kw)
+        offset = kw["params"]["offset"]
+        limit = kw["params"]["limit"]
+        remaining = 25000 - offset
+        return _FakeResponse([{"i": offset + n} for n in range(max(0, min(limit, remaining)))])
+
+    monkeypatch.setattr(hapi.http_retry, "get", fake_get)
+    monkeypatch.setenv("HAPI_APP_IDENTIFIER", "test-identifier")
+
+    rows = hapi.fetch("affected-people/humanitarian-needs", location_code="SDN")
+
+    assert len(rows) == 25000
+    assert [c["params"]["limit"] for c in calls] == [10000, 10000, 10000]
+    assert [c["params"]["offset"] for c in calls] == [0, 10000, 20000]
+
+
+def test_fetch_gives_hapi_a_minute_scale_retry_budget(monkeypatch):
+    calls = []
+
+    def fake_get(url, **kw):
+        calls.append(kw)
+        return _FakeResponse([])
+
+    monkeypatch.setattr(hapi.http_retry, "get", fake_get)
+    monkeypatch.setenv("HAPI_APP_IDENTIFIER", "test-identifier")
+
+    hapi.fetch("affected-people/refugees-persons-of-concern", location_code="SDN")
+
+    assert calls[0]["retries"] == 8
+    assert calls[0]["backoff_base"] == 2.0
+    assert calls[0]["timeout"] == 120.0
