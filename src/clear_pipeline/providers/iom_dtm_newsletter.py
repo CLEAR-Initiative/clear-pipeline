@@ -67,7 +67,7 @@ class Displacement(BaseModel):
     is_additional: bool = Field(False, description="True when the number comes on top of an earlier one.")
     origin: str = Field(description="The places the people left, copied exactly.")
     destinations: list[str] = Field(default_factory=list, description="The places they went to, copied exactly.")
-    cause: str | None = Field(None, description="Why they left, copied exactly; null if not stated.")
+    causes: list[str] = Field(default_factory=list, description="Each reason they left, copied exactly.")
     source_text: str = Field(description="Every sentence about this displacement, copied exactly and in order.")
 
 
@@ -129,7 +129,7 @@ def _check_displacement(newsletter: Newsletter, displacement: Displacement) -> N
     span = _squash(displacement.source_text)
     if not span or span not in _squash(newsletter.text):
         raise NewsletterError("source_text is not verbatim from the email")
-    quotes = {"origin": [displacement.origin], "cause": [displacement.cause or ""], "destinations": displacement.destinations}
+    quotes = {"origin": [displacement.origin], "causes": displacement.causes, "destinations": displacement.destinations}
     for name, values in quotes.items():
         for value in values:
             if _squash(value) not in span:

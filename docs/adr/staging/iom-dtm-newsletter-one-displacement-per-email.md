@@ -27,7 +27,9 @@ of the current template would refuse every email after a change of layout. An
 answer that fails a check puts the email in quarantine:
 
 - The subject must agree with the type: "Flash Alert", with or without "Focused".
-- The description, origin, cause and destinations must be copied from the email.
+- The description, origin, causes and destinations must be copied from the email.
+  Each cause is a separate quote, because one email can give two causes in
+  different sentences.
 - The email must state exactly the numbers of people and households of the answer.
   A second number means a displacement that the model missed.
 - The description must state exactly the days of the answer. A sentence about a

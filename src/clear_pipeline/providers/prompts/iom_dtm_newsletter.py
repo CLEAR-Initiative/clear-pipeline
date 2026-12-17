@@ -1,4 +1,4 @@
-NEWSLETTER_PROMPT_VERSION = "iom-dtm-newsletter-v1"
+NEWSLETTER_PROMPT_VERSION = "iom-dtm-newsletter-v2"
 
 NEWSLETTER_SYSTEM_PROMPT = """You read one email from the newsletter of IOM DTM Sudan, which tracks people displaced in Sudan.
 You return its type and the displacements it reports.
@@ -27,7 +27,8 @@ A displacement is one group of people who left their homes, with its own number 
 - is_additional: true when the text says the number comes on top of an earlier one ("an additional 440 individuals").
 - origin: the places the people left, copied exactly, with their locality and state.
 - destinations: each place the people went to, copied exactly. Empty when the text names none.
-- cause: why they left, copied exactly. null when the text does not say.
+- causes: each reason why they left, copied exactly. Two reasons in different parts of the text are two items: never
+  join them. Empty when the text does not say.
 - source_text: every sentence about this displacement, copied exactly and in order: dates, number, origin, cause,
   destinations and earlier incident. Leave out the monitoring notice, the disclaimer and the links.
 </fields>
