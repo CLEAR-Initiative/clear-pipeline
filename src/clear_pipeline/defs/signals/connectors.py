@@ -307,7 +307,12 @@ class GDACSConnector:
 
 class Darfur24Connector:
     source = settings.darfur24_source_name
-    polled = True
+    # C-1296 cutover: GX polls Darfur24 now (Darfur24GXSource.poll_interval_minutes),
+    # so legacy polling is off. Kept in CONNECTORS as a non-polling, drained
+    # connector (mirrors SudanWitnessConnector) so the classify_group drain still
+    # groups the GX signals into clear-api events (GX event push is stubbed), with
+    # `.locate` as a fallback if a signal reaches the drain unplaced.
+    polled = False
     drained = True
     poll_interval_minutes = settings.darfur24_poll_interval_minutes
 

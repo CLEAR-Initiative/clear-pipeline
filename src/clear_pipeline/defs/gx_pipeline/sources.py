@@ -167,6 +167,12 @@ class Darfur24GXSource:
     placement_country: ClassVar[str] = settings.darfur24_default_country
     placement_country_code: ClassVar[str] = settings.darfur24_country_code
 
+    # C-1296 cutover: GX now polls Darfur24 (legacy Darfur24Connector.polled is
+    # off). Ships STOPPED so the cutover goes live only when an operator enables
+    # the `darfur24_gx` poll sensor in the Dagster UI — see Manual deploy steps.
+    poll_interval_minutes: ClassVar[int] = settings.darfur24_poll_interval_minutes
+    poll_default_status: ClassVar[dg.DefaultSensorStatus] = dg.DefaultSensorStatus.STOPPED
+
     @property
     def source(self) -> str:
         return settings.darfur24_source_name
