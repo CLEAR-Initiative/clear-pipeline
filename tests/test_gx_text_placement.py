@@ -42,6 +42,23 @@ def test_planned_landmark_falls_back_to_its_containing_area(monkeypatch):
     assert text_placement.district_key(landmark) == "south_darfur"
 
 
+def test_refresh_locations_is_best_effort(monkeypatch):
+    def boom():
+        raise RuntimeError("locations unavailable")
+
+    monkeypatch.setattr(text_placement, "refresh_locations_cache", boom)
+    assert text_placement.refresh_locations() is None
+
+
+def test_district_key_is_best_effort_when_the_lookup_raises(monkeypatch):
+    def boom(_location_id):
+        raise RuntimeError("locations unavailable")
+
+    monkeypatch.setattr(text_placement, "containing_district", boom)
+    point = Placement(location_id="point-123", placed_by=PlacedBy.POINT, area_id="a_state")
+    assert text_placement.district_key(point) is None
+
+
 def test_plan_from_text_is_best_effort(monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("llm unavailable")

@@ -780,9 +780,9 @@ def build_gx_source_assets(source: GXSource) -> list:
             resolved.append((i, placement))
             placed += 1
         if resolved:
-            text_placement.refresh_locations()
+            text_placement.refresh_locations(log=context.log)
         for i, placement in resolved:
-            if (dk := text_placement.district_key(placement)) is not None:
+            if (dk := text_placement.district_key(placement, log=context.log)) is not None:
                 df.at[i, "districtKey"] = dk
         context.log.info(
             "[%s geo] text placement resolved %d/%d signal(s) beyond country level (%d failed, %d kept at country)",

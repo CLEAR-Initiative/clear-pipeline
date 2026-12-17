@@ -34,8 +34,12 @@ def plan_from_text(
         return None
 
 
-def refresh_locations() -> None:
-    refresh_locations_cache()
+def refresh_locations(log: logging.Logger | None = None) -> None:
+    log = log or logger
+    try:
+        refresh_locations_cache()
+    except Exception as exc:
+        log.warning("[gx placement] refreshing locations failed, keeping cached locations: %s", exc)
 
 
 def _best_location_id(placement: Placement) -> str | None:
@@ -50,7 +54,12 @@ def resolved_location_id(placement: Placement) -> str | None:
     return _best_location_id(placement)
 
 
-def district_key(placement: Placement) -> str | None:
+def district_key(placement: Placement, log: logging.Logger | None = None) -> str | None:
     if placement.placed_by not in _RESOLVED:
         return None
-    return containing_district(_best_location_id(placement))
+    log = log or logger
+    try:
+        return containing_district(_best_location_id(placement))
+    except Exception as exc:
+        log.warning("[gx placement] district lookup failed, grouping by existing key: %s", exc)
+        return None
