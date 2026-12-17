@@ -18,6 +18,7 @@ from tests.test_gx_pipeline import FakeS3, _FakeEmbedder, _gold_rows
 
 GOLDEN = Path(__file__).parent / "golden" / "inso"
 SENDER = "reports@security-reports.example"
+PIPELINE_COUNTRIES = [{"name": "Sudan", "iso3": "SDN", "pcode": "SD"}]
 L0 = [
     {"id": "loc-sd", "name": "Sudan", "level": 0, "pCode": "SD"},
     {"id": "loc-af", "name": "Afghanistan", "level": 0, "pCode": "AF"},
@@ -88,6 +89,7 @@ class Harness:
         self.fail_silver = False
         self.fail_raw_for: bytes | None = None
         self.fail_pdf_for: bytes | None = None
+        self.pdf_write_failures = 0
         self.source = InsoGXSource()
         defs_list = build_gx_source_assets(self.source)
         self.assets = [d for d in defs_list if isinstance(d, dg.AssetsDefinition)]
@@ -118,6 +120,9 @@ class Harness:
             raise OSError("S3 down")
         if self.fail_quarantine_copy and Key.startswith("quarantine/") and Key.endswith(".eml"):
             raise OSError("S3 down")
+        if self.pdf_write_failures and Key.startswith("inso/pdfs/"):
+            self.pdf_write_failures -= 1
+            raise OSError("S3 down")
         if self.fail_raw_for is not None and Body == self.fail_raw_for:
             raise OSError("S3 down")
         FakeS3.put_object(self.s3, Bucket, Key, Body, **kw)
@@ -133,6 +138,7 @@ class Harness:
             patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=self._create),
             patch.object(sources, "get_source_id_by_name", side_effect=self._source_id),
             patch.object(sources, "get_locations_by_level", return_value=L0),
+            patch.object(sources, "get_pipeline_countries", return_value=PIPELINE_COUNTRIES),
             patch.object(sources.settings, "inso_allowed_senders", f"{SENDER}, other@security-reports.example"),
             patch.object(sources.settings, "inso_require_dkim", require_dkim),
             patch.object(newsletter_mailbox, "fetch_after", side_effect=self.folder.fetch_after),
@@ -607,6 +613,7 @@ def _pdf_counts(result) -> dict[str, int]:
     ("08_report_correction", "report-correction"),
     ("09_alert", "alert"),
     ("10_alert_update", "alert-update"),
+    ("13_monthly_report", "monthly-report"),
 ])
 def test_an_email_has_a_pdf_under_its_country_and_type(h, name, format_slug):
     h.folder.add(name)
@@ -624,6 +631,34 @@ def test_a_failed_render_is_counted_and_stops_neither_the_signals_nor_the_other_
     assert len(h.created) == 4
     assert len(_pdfs(h)) == 1
     assert _pdf_counts(result) == {"rendered": 1, "reused": 0, "failed": 1}
+    check = h.check(result, "pdf_complete")
+    assert (check.passed, check.severity) == (False, dg.AssetCheckSeverity.WARN)
+
+
+def test_an_email_from_a_country_outside_the_pipeline_countries_is_counted_as_failed(h):
+    h.folder.add("02_single_incident")
+    with patch(f"{__name__}.PIPELINE_COUNTRIES", []):
+        result = h.run()
+    assert result.success and len(h.created) == 1
+    assert _pdfs(h) == {}
+    assert _pdf_counts(result) == {"rendered": 0, "reused": 0, "failed": 1}
+
+
+def test_the_pdfs_are_rendered_after_the_push(h):
+    h.folder.add("02_single_incident")
+    steps = [e.step_key for e in h.run().all_events if e.event_type_value == "STEP_START"]
+    assert steps.index("inso_pdf") > steps.index("inso_push")
+
+
+def test_an_s3_error_on_a_pdf_is_retried(tmp_path, fake_redis):
+    with patch.object(factory, "GX_RETRY_POLICY", dg.RetryPolicy(max_retries=1)):
+        h = Harness(tmp_path, fake_redis)
+    h.folder.add("02_single_incident")
+    h.pdf_write_failures = 1
+    result = h.run()
+    assert result.success and len(h.created) == 1
+    assert len(_pdfs(h)) == 1
+    assert _pdf_counts(result) == {"rendered": 1, "reused": 0, "failed": 0}
 
 
 def test_a_rerun_keeps_the_pdf_it_already_has(h):

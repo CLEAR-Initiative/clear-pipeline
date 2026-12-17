@@ -15,6 +15,7 @@ from PIL import Image
 __all__ = ["MessageFile", "message_files", "message_pdf"]
 
 _MAX_DECORATION_PX = 300
+_PDF_PAGE = "@page { size: A4; margin: 1cm }"
 _VERBATIM = policy.default.clone(refold_source="none")
 
 
@@ -111,7 +112,7 @@ def message_files(raw: bytes) -> list[MessageFile]:
 
 
 def message_pdf(raw: bytes) -> bytes:
-    from weasyprint import HTML
+    from weasyprint import CSS, HTML
     from weasyprint.urls import URLFetcher, URLFetcherResponse
 
     message = BytesParser(policy=policy.default).parsebytes(raw)
@@ -121,7 +122,7 @@ def message_pdf(raw: bytes) -> bytes:
     html = _html(body)
     if body.get_content_type() == "text/plain":
         html = f'<pre style="white-space: pre-wrap">{escape(html)}</pre>'
-    parts = {_content_id(part): part for part in cast("Iterator[EmailMessage]", message.walk())}
+    parts = {_content_id(part): part for part in _leaves(message)}
 
     class EmbeddedOnlyFetcher(URLFetcher):
         def fetch(self, url, headers=None):
@@ -130,4 +131,7 @@ def message_pdf(raw: bytes) -> bytes:
                 return URLFetcherResponse(url, _content(part), {"Content-Type": part.get_content_type()})
             return super().fetch(url, headers)
 
-    return HTML(string=html, url_fetcher=EmbeddedOnlyFetcher(allowed_protocols=("data",))).write_pdf()
+    fetcher = EmbeddedOnlyFetcher(allowed_protocols=("data",))
+    return HTML(string=html, url_fetcher=fetcher, media_type="screen").write_pdf(
+        stylesheets=[CSS(string=_PDF_PAGE)], presentational_hints=True,
+    )

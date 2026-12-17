@@ -21,6 +21,7 @@ from clear_pipeline.providers import (
 )
 from clear_pipeline.providers.clear_api import (
     get_locations_by_level,
+    get_pipeline_countries,
     get_source_id_by_name,
 )
 from clear_pipeline.defs.gx_pipeline import mailbox_files
@@ -28,8 +29,6 @@ from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
 from clear_pipeline.providers.classify import SignalClassification
 from clear_pipeline.providers.signal import build_signal_input
 from clear_pipeline.signals.config import settings
-
-_ISO2_TO_ISO3 = {"sd": "sdn", "af": "afg", "ve": "ven"}
 
 
 class Quarantined(Exception):
@@ -475,6 +474,7 @@ class InsoGXSource(MailboxGXSource):
     poll_interval_minutes: int = settings.inso_poll_interval_minutes
     extraction_version: str = inso.EMAIL_PROMPT_VERSION
     _countries: list[dict] | None = field(default=None, repr=False)
+    _pipeline_countries: list[dict] | None = field(default=None, repr=False)
 
     id_prefix = inso.ID_PREFIX
     resolves_district = False
@@ -531,10 +531,12 @@ class InsoGXSource(MailboxGXSource):
         answer = inso.EmailAnswer.model_validate(extraction)
         country = self._country(answer.country_in_english)
         pcode = next(loc.get("pCode") for loc in self._countries or [] if loc["id"] == country.location_id)
-        iso3 = _ISO2_TO_ISO3.get((pcode or "")[:2].lower())
+        if self._pipeline_countries is None:
+            self._pipeline_countries = get_pipeline_countries()
+        iso3 = next((c["iso3"] for c in self._pipeline_countries if pcode and c["pcode"] == pcode[:2].upper()), None)
         if iso3 is None:
-            raise ValueError(f"no ISO3 code for country {answer.country_in_english!r}")
-        return iso3, answer.email_type.lower().replace("_", "-")
+            raise Quarantined(f"{answer.country_in_english!r} is not a pipeline country")
+        return iso3.lower(), answer.email_type.lower().replace("_", "-")
 
     def to_silver_inputs(self, record: Any, source_id: str, extraction: dict) -> list[dict]:
         answer = inso.EmailAnswer.model_validate(extraction)

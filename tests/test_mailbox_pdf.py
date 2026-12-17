@@ -1,5 +1,7 @@
+import email
 import io
 import socket
+from email import policy
 from unittest.mock import patch
 
 import pdfplumber
@@ -26,6 +28,27 @@ def _read(pdf: bytes) -> tuple[str, int]:
 def test_the_pdf_shows_the_html_body_and_its_embedded_image():
     raw = _email('<p>Synthetic body</p><img src="cid:map@x">', inline=[("map.png", "map@x", _png(64, 42))])
     assert _read(message_pdf(raw)) == ("Synthetic body", 1)
+
+
+def test_the_pdf_follows_the_html_attributes_and_the_screen_styles():
+    html = (
+        "<style>@media screen { .print { display: none } }</style>"
+        '<table bgcolor="#ff0000"><tr><td>Body</td></tr></table><p class="print">Print only</p>'
+    )
+    with pdfplumber.open(io.BytesIO(message_pdf(_email(html)))) as opened:
+        (page,) = opened.pages
+        assert page.extract_text() == "Body"
+        assert (1, 0, 0) in {rect["non_stroking_color"] for rect in page.rects}
+
+
+def test_an_image_of_an_attached_email_does_not_replace_the_image_of_the_email():
+    message = email.message_from_bytes(
+        _email('<img src="cid:map@x">', inline=[("map.png", "map@x", _png(64, 42))]), policy=policy.default,
+    )
+    attached = _email('<img src="cid:map@x">', inline=[("map.png", "map@x", _png(200, 100))])
+    message.add_attachment(email.message_from_bytes(attached, policy=policy.default))
+    with pdfplumber.open(io.BytesIO(message_pdf(message.as_bytes()))) as opened:
+        assert [image["srcsize"] for page in opened.pages for image in page.images] == [(64, 42)]
 
 
 def test_a_web_image_or_a_local_file_is_never_read(tmp_path):

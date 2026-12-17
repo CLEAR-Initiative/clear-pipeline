@@ -331,27 +331,48 @@ def build_gx_source_assets(source: GXSource) -> list:
             ins={"extract_df": dg.AssetIn(key=f"{src}_extract")},
             description=(
                 f"Render each {src} email as a PDF under S3 {src}/pdfs/, as readable evidence. "
-                "A failed render is logged and counted, and never stops the Signals."
+                "It runs after the push, so a render that fails or hangs does not hold the Signals of its run. "
+                "An email that cannot be rendered is logged and counted; an S3 or clear-api error is retried."
             ),
+            op_tags={"dagster/priority": "-1"},
+            retry_policy=GX_RETRY_POLICY,
+            check_specs=[dg.AssetCheckSpec(
+                name="pdf_complete", asset=f"{src}_pdf",
+                description="Warns when this run could not render the PDF of an email.",
+            )],
         )
         def _pdf(context: dg.AssetExecutionContext, extract_df: pd.DataFrame) -> dg.MaterializeResult:
             s3, bucket = _s3()
             rendered = reused = failed = 0
             for row in extract_df.to_dict("records"):
                 email_sha = row["externalId"]
+                answer = lake.read_json(s3, bucket, row["extractionKey"])
                 try:
-                    iso3, format_slug = pdf_folder(lake.read_json(s3, bucket, row["extractionKey"]))
-                    key = paths.pdf_key(src, iso3, format_slug, email_sha, f"{email_sha}.pdf")
-                    if lake.exists(s3, bucket, key):
-                        reused += 1
-                        continue
-                    pdf = mailbox_files.message_pdf(lake.read_raw(s3, bucket, row["s3Key"]))
-                    lake.write_raw(s3, bucket, key, pdf, "application/pdf")
-                    rendered += 1
+                    iso3, format_slug = pdf_folder(answer)
+                except Quarantined as e:
+                    context.log.error("[%s pdf] no folder for email %s: %s", src, email_sha, e)
+                    failed += 1
+                    continue
+                key = paths.pdf_key(src, iso3, format_slug, email_sha, f"{email_sha}.pdf")
+                if lake.exists(s3, bucket, key):
+                    reused += 1
+                    continue
+                raw = lake.read_raw(s3, bucket, row["s3Key"])
+                try:
+                    pdf = mailbox_files.message_pdf(raw)
                 except Exception:
                     context.log.exception("[%s pdf] failed to render email %s", src, email_sha)
                     failed += 1
-            return dg.MaterializeResult(metadata={"rendered": rendered, "reused": reused, "failed": failed})
+                    continue
+                lake.write_raw(s3, bucket, key, pdf, "application/pdf")
+                rendered += 1
+            return dg.MaterializeResult(
+                metadata={"rendered": rendered, "reused": reused, "failed": failed},
+                check_results=[dg.AssetCheckResult(
+                    check_name="pdf_complete", passed=failed == 0, severity=dg.AssetCheckSeverity.WARN,
+                    metadata={"failed": failed},
+                )],
+            )
 
         pdf_assets.append(_pdf)
 
