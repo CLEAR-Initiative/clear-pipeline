@@ -1,0 +1,31 @@
+{
+  "email_type": "REPORT",
+  "serial": "SDN/Khartoum/IR/20261410/R1",
+  "report_date": "2026-10-14",
+  "incidents": [
+    {
+      "start_day": 14,
+      "start_month": 10,
+      "admin1": "Khartoum",
+      "locality": null,
+      "place": "Omdurman",
+      "event_actors": [
+        "UNKNOWN"
+      ],
+      "killed": 0,
+      "injured": 0,
+      "source_text": "On 14 October, in Omdurman, Khartoum State, armed men stopped an NGO vehicle at an informal checkpoint and stole two phones and cash. No injuries were reported.",
+      "title": "Armed men rob NGO vehicle at checkpoint in Omdurman",
+      "description": "On 14 October, armed men stopped an NGO vehicle at an informal checkpoint in Omdurman, Khartoum State, and stole two phones and cash. No injuries were reported.",
+      "rationale": "r",
+      "event_type": "looting / property destruction",
+      "relevance": "RELEVANT",
+      "severity": 2,
+      "killed_words": "No",
+      "injured_words": "No"
+    }
+  ],
+  "analysis_text": "Informal checkpoints have increased on secondary roads in Omdurman.\n\nBased on the above, the following is recommended:\n\n* NGOs should use primary roads and travel in convoys of at least two vehicles.",
+  "country": "Republic of Sudan",
+  "country_in_english": "Republic of Sudan"
+}

@@ -1,0 +1,27 @@
+Authentication-Results: mx.mailbox.example; dkim=pass
+ header.d=security-reports.example header.s=s1; dmarc=pass (p=reject)
+ header.from=security-reports.example; spf=pass
+From: SECURITY_REPORTS <reports@security-reports.example>
+To: ingest@clear-pipeline.example
+Subject: [SYNTHETIC] ALERT UPDATE =?utf-8?b?4oCTIFNVREFOIOKAkw==?= KHARTOUM:
+ Crime
+Date: Thu, 22 Oct 2026 15:00:00 +0000
+Message-ID: <synthetic-10_alert_update@security-reports.example>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+MIME-Version: 1.0
+
+<html><head><style>body { font-family: Arial; } .banner { color: #ffffff; }</style></head><body>
+<h1>ALERT UPDATE</h1>
+<div>Reference: <b>SDN/Khartoum/IR/20262210/A1-U1</b></div>
+<h3>Location</h3><p>Republic of Sudan, Khartoum, Omdurman</p><p>View on</p><p>map</p><p>15.6000, 32.4000</p>
+<h3>Incident</h3><p>Crime</p>
+<h3>Date &amp; Time</h3><p>22/10/2026 07:00</p>
+<h3>Updated information</h3><p>On 22 October, police recovered the stolen NGO vehicle in Omdurman and arrested two men.</p>
+<h3>Updated advice</h3><p>NGOs can resume movements in Omdurman.</p>
+<h3>Initial report</h3>
+<h3>Information</h3><p>On 22 October, armed men robbed an NGO vehicle in Omdurman, Khartoum State. No casualties were reported.</p>
+<h3>Advice</h3><p>NGOs should suspend movements in Omdurman.</p>
+<h3>Issued by</h3><p>Sudan Security Team</p>
+<p>SYNTHETIC TEST FIXTURE - not a real security report</p>
+</body></html>

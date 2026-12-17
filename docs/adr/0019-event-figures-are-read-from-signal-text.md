@@ -46,7 +46,8 @@ else fills them.**
   the rewrite only.
 - A figure read from the text is the **largest count one signal reports**,
   never a sum across signals: an event groups reports of one incident.
-- Casualties count deaths only. People affected is a count the text gives as
+- Casualties count deaths only, except for INSO: see
+  [INSO's casualties](staging/inso-casualties-add-up-killed-and-injured.md). People affected is a count the text gives as
   affected, impacted or in need, never the population of a place.
 - A figure no signal reports stays **null** (ADR-0010, carried by ADR-0018).
   There is no historical per-event-type value and no constant.

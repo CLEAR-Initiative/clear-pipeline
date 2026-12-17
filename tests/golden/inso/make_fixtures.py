@@ -89,6 +89,105 @@ FIXTURES = {
     "07_forged_sender": FORGED_SENDER,
 }
 
+STYLE = "body { font-family: Arial; } .banner { color: #ffffff; }"
+CORRECTION = {
+    "date": datetime(2026, 10, 21, 10, 0, tzinfo=UTC),
+    "subject": "SUDAN – DARFUR: Conflict Impact Civilians",
+    "banner": "REPORT CORRECTION",
+    "reference": "SDN/Darfur/IR/20262010/R1-C",
+    "sections": [
+        ("Location", ["Republic of Sudan, North Darfur, El Fasher", "View on", "map", "13.6000, 25.3000"]),
+        ("Incident", ["Conflict Impact Civilians"]),
+        ("Date & Time", ["20/10/2026 09:30"]),
+        ("Information", ["On 18 October, the RSF shelled a market in El Fasher, North Darfur. Three civilians were killed and twenty-one were injured."]),
+        ("Analysis", ["On 02 October, a drone strike on Kutum killed five civilians. Shelling of markets is likely to continue."]),
+        ("Advice", ["NGOs should avoid markets in El Fasher."]),
+        ("Issued by", ["Sudan Security Team"]),
+    ],
+}
+ALERT = {
+    "date": datetime(2026, 10, 22, 7, 15, tzinfo=UTC),
+    "subject": "ALERT – SUDAN – KHARTOUM: Crime",
+    "banner": "ALERT",
+    "reference": "SDN/Khartoum/IR/20262210/A1",
+    "sections": [
+        ("Location", ["Republic of Sudan, Khartoum, Omdurman", "View on", "map", "15.6000, 32.4000"]),
+        ("Incident", ["Crime"]),
+        ("Date & Time", ["22/10/2026 07:00"]),
+        ("Information", ["On 22 October, armed men robbed an NGO vehicle in Omdurman, Khartoum State. No casualties were reported."]),
+        ("Advice", ["NGOs should suspend movements in Omdurman."]),
+        ("Issued by", ["Sudan Security Team"]),
+    ],
+}
+ALERT_UPDATE = {
+    **ALERT,
+    "date": datetime(2026, 10, 22, 15, 0, tzinfo=UTC),
+    "subject": "ALERT UPDATE – SUDAN – KHARTOUM: Crime",
+    "banner": "ALERT UPDATE",
+    "reference": "SDN/Khartoum/IR/20262210/A1-U1",
+    "sections": [
+        *ALERT["sections"][:3],
+        ("Updated information", ["On 22 October, police recovered the stolen NGO vehicle in Omdurman and arrested two men."]),
+        ("Updated advice", ["NGOs can resume movements in Omdurman."]),
+        ("Initial report", []),
+        *ALERT["sections"][3:],
+    ],
+}
+ALERT_UPDATE_FR = {
+    "date": datetime(2026, 10, 23, 12, 0, tzinfo=UTC),
+    "subject": "MISE À JOUR – SOUDAN – KASSALA : Conflit",
+    "banner": "MISE À JOUR DE L'ALERTE",
+    "reference": "SDN/Kassala/IR/20262310/A2-U1",
+    "sections": [
+        ("Localisation", ["Soudan, Kassala", "Voir", "sur la carte", "15.4500, 36.4000"]),
+        ("Incident", ["Conflit"]),
+        ("Date et heure", ["23/10/2026 11:00"]),
+        ("Informations mises à jour", ["Le 23 octobre, une frappe de drone à Kassala a tué trois civils. Aucun blessé n'a été signalé."]),
+        ("Conseils mis à jour", ["Les ONG doivent éviter le centre de Kassala."]),
+        ("Rapport initial", ["Le 23 octobre, une explosion a été entendue à Kassala."]),
+        ("Publié par", ["Équipe Soudan"]),
+    ],
+}
+WEEKLY_LIST = {
+    "date": datetime(2026, 10, 26, 6, 0, tzinfo=UTC),
+    "subject": "Sudan: weekly incident list",
+    "banner": "WEEKLY INCIDENT LIST",
+    "sections": [("Summary", ["The attached file lists 12 incidents recorded between 19 and 25 October 2026."])],
+}
+MONTHLY_REPORT = {
+    "date": datetime(2026, 11, 2, 6, 0, tzinfo=UTC),
+    "subject": "Sudan: monthly report, October 2026",
+    "banner": "MONTHLY REPORT",
+    "sections": [("Overview", ["Forty incidents affected NGOs in October 2026, more than in September."])],
+}
+REPORT = {
+    "date": datetime(2026, 10, 24, 9, 0, tzinfo=UTC),
+    "subject": "SUDAN – WHITE NILE: Crime",
+    "banner": "REPORT",
+    "reference": "SDN/WhiteNile/IR/20262410/R1",
+    "sections": [
+        ("Location", ["Republic of Sudan, White Nile, Kosti", "View on", "map", "13.1600, 32.6600"]),
+        ("Incident", ["Crime"]),
+        ("Date & Time", ["24/10/2026 08:00"]),
+        ("Information", [
+            "On 22 October, armed men robbed an NGO warehouse in Kosti, White Nile State. One guard was injured.",
+            "On 23 October, gunmen stopped a truck near Rabak, White Nile State. No casualties were reported.",
+        ]),
+        ("Analysis", ["Robberies of NGO premises have increased in White Nile."]),
+        ("Advice", ["NGOs should reinforce guard shifts at warehouses."]),
+        ("Issued by", ["Sudan Security Team"]),
+    ],
+}
+HEADING_FIXTURES = {
+    "08_report_correction": CORRECTION,
+    "09_alert": ALERT,
+    "10_alert_update": ALERT_UPDATE,
+    "11_alert_update_fr": ALERT_UPDATE_FR,
+    "12_weekly_list": WEEKLY_LIST,
+    "13_monthly_report": MONTHLY_REPORT,
+    "14_report": REPORT,
+}
+
 
 def _fields(r: dict) -> list[tuple[str, str | list[str] | None]]:
     fields: list[tuple[str, str | list[str] | None]] = [
@@ -145,16 +244,32 @@ def _html(r: dict) -> str:
     )
 
 
+def _headings_html(r: dict) -> str:
+    reference = f"<div>Reference: <b>{r['reference']}</b></div>" if "reference" in r else ""
+    sections = "\n".join(
+        f"<h3>{html.escape(heading)}</h3>" + "".join(f"<p>{html.escape(p)}</p>" for p in paragraphs)
+        for heading, paragraphs in r["sections"]
+    )
+    return (
+        f"<html><head><style>{STYLE}</style></head><body>\n"
+        f"<h1>{html.escape(r['banner'])}</h1>\n{reference}\n{sections}\n<p>{BANNER}</p>\n</body></html>\n"
+    )
+
+
 def build(name: str, r: dict) -> bytes:
     msg = EmailMessage()
     if (auth := r.get("auth", AUTH_PASS)) is not None:
         msg["Authentication-Results"] = auth
     msg["From"] = SENDER
     msg["To"] = RECIPIENT
-    msg["Subject"] = f"[SYNTHETIC] SECURITY REPORT – {r['subject_place']}: {r['incident_type']}"
+    msg["Subject"] = "[SYNTHETIC] " + (
+        r["subject"] if "subject" in r else f"SECURITY REPORT – {r['subject_place']}: {r['incident_type']}"
+    )
     msg["Date"] = format_datetime(r["date"])
     msg["Message-ID"] = f"<synthetic-{name}@security-reports.example>"
-    if r.get("html_only"):
+    if "sections" in r:
+        msg.set_content(_headings_html(r), subtype="html", cte="8bit")
+    elif r.get("html_only"):
         msg.set_content(_html(r), subtype="html", cte="base64")
     else:
         msg.set_content(_plain(r), cte="base64")
@@ -163,6 +278,6 @@ def build(name: str, r: dict) -> bytes:
 
 
 if __name__ == "__main__":
-    for name, report in FIXTURES.items():
+    for name, report in (FIXTURES | HEADING_FIXTURES).items():
         (OUT / f"{name}.eml").write_bytes(build(name, report))
         print(f"wrote {name}.eml")

@@ -1,0 +1,29 @@
+{
+  "email_type": "ALERT",
+  "serial": "SDN/Khartoum/IR/20262210/A1",
+  "report_date": "2026-10-22",
+  "incidents": [
+    {
+      "start_day": 22,
+      "start_month": 10,
+      "admin1": null,
+      "locality": null,
+      "place": "Omdurman",
+      "event_actors": [],
+      "killed": 0,
+      "injured": 0,
+      "source_text": "On 22 October, armed men robbed an NGO vehicle in Omdurman, Khartoum State. No casualties were reported.",
+      "title": "Armed men rob NGO vehicle in Omdurman",
+      "description": "On 22 October, armed men robbed an NGO vehicle in Omdurman, Khartoum State. No casualties were reported.",
+      "rationale": "r",
+      "event_type": "looting / property destruction",
+      "relevance": "RELEVANT",
+      "severity": 2,
+      "killed_words": "No",
+      "injured_words": "No"
+    }
+  ],
+  "analysis_text": "NGOs should suspend movements in Omdurman.",
+  "country": "Republic of Sudan",
+  "country_in_english": "Republic of Sudan"
+}

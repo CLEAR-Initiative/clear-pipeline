@@ -1930,6 +1930,7 @@ _PENDING_SIGNAL_FIELDS = """
     originLocation { id name level ancestorIds }
     destinationLocation { id name level ancestorIds }
     generalLocation { id name level ancestorIds geometry pointType }
+    countries { id name pCode }
     locationCorrectedAt
     events { id title types severity casualties populationAffected }
 """
@@ -1984,7 +1985,7 @@ query EventMembers($eventId: String!, $first: Int) {
     magnitude
     magnitudeUnit
     actors
-    countries { id }
+    countries { id name pCode }
     publishedAt
     url
     rawS3Key
@@ -2581,6 +2582,7 @@ query BackfillSignal($id: String!) {
     originLocation { id name level ancestorIds }
     destinationLocation { id name level ancestorIds }
     generalLocation { id name level ancestorIds geometry pointType }
+    countries { id name pCode }
   }
 }
 """
