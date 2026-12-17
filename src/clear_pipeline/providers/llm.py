@@ -212,6 +212,15 @@ def _retry_structured_call(exc: BaseException) -> bool:
     return isinstance(exc, _STRUCTURED_RETRY_ERRORS) and not isinstance(exc, _TIMEOUT_ERRORS)
 
 
+def _carry_retry_usage(retry_state: Any) -> None:
+    provider = retry_state.args[0] if getattr(retry_state, "args", None) else None
+    if provider is None:
+        return
+    provider.retry_usage = _add_usage(
+        getattr(provider, "retry_usage", None), getattr(provider, "last_usage", None),
+    )
+
+
 def run_structured_ladder(
     provider: Any,
     attempt: Callable[[int, float], TModel],
@@ -226,6 +235,7 @@ def run_structured_ladder(
         for cap, timeout in steps:
             tried.append(cap)
             provider.last_usage = None
+            provider.retry_usage = None
             try:
                 return attempt(cap, timeout)
             except TruncatedResponseError:
@@ -239,7 +249,9 @@ def run_structured_ladder(
                     provider.model, cap, steps[len(tried)][0],
                 )
             finally:
-                spent = _add_usage(spent, provider.last_usage)
+                spent = _add_usage(
+                    spent, _add_usage(provider.last_usage, getattr(provider, "retry_usage", None)),
+                )
         raise TruncatedResponseError(f"{provider.model} has no structured attempt to make")
     finally:
         provider.last_usage = spent
@@ -526,11 +538,12 @@ def _validate_with_parameter_repair(schema: type[TModel], payload: Any) -> TMode
         repaired = _unwrap_parameter_blocks(payload)
         if repaired == payload:
             raise
+        validated = schema.model_validate(repaired)
         logger.warning(
             "[LLM] %s tool call wrapped list fields in <parameter> blocks — repaired",
             schema.__name__,
         )
-        return schema.model_validate(repaired)
+        return validated
 
 
 class AnthropicProvider:
@@ -551,6 +564,7 @@ class AnthropicProvider:
         self.role = role
         self.model = model
         self.last_usage: dict[str, int] | None = None
+        self.retry_usage: dict[str, int] | None = None
         self.total_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
         self.last_stop_reason: str | None = None
         self._timeout = timeout
@@ -592,6 +606,7 @@ class AnthropicProvider:
         wait=wait_exponential(multiplier=2, min=2, max=60),
         stop=stop_after_attempt(4),
         reraise=True,
+        before_sleep=_carry_retry_usage,
     )
     def _structured_once(
         self,
@@ -855,6 +870,7 @@ class OpenAICompatibleProvider:
         self.role = role
         self.model = model
         self.last_usage: dict[str, int] | None = None
+        self.retry_usage: dict[str, int] | None = None
         self.total_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
         self.last_stop_reason: str | None = None
         self._json_schema_mode = json_schema_mode
@@ -940,6 +956,7 @@ class OpenAICompatibleProvider:
         wait=wait_exponential(multiplier=2, min=2, max=60),
         stop=stop_after_attempt(4),
         reraise=True,
+        before_sleep=_carry_retry_usage,
     )
     def _structured_once(
         self,

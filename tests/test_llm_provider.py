@@ -456,3 +456,47 @@ class TestParameterBlockRepair:
             _Sector.model_validate({"top_needs": 42})
         except ValidationError as exc:
             assert _retry_structured_call(exc)
+
+
+from types import SimpleNamespace as _NS
+
+from clear_pipeline.providers.llm import _carry_retry_usage, run_structured_ladder
+
+
+class _UsageProvider:
+    def __init__(self):
+        self.model = "m"
+        self.last_usage = None
+        self.retry_usage = None
+
+
+class TestRetryUsageIsBilled:
+    def test_carry_accumulates_each_failed_attempt(self):
+        provider = _UsageProvider()
+        provider.last_usage = {"input_tokens": 7, "output_tokens": 3}
+        _carry_retry_usage(_NS(args=(provider,)))
+        assert provider.retry_usage == {"input_tokens": 7, "output_tokens": 3}
+        provider.last_usage = {"input_tokens": 1, "output_tokens": 1}
+        _carry_retry_usage(_NS(args=(provider,)))
+        assert provider.retry_usage == {"input_tokens": 8, "output_tokens": 4}
+
+    def test_carry_tolerates_a_stateless_retry_state(self):
+        _carry_retry_usage(_NS(args=()))
+
+    def test_the_ladder_bills_a_failed_retry_too(self):
+        provider = _UsageProvider()
+
+        def attempt(cap, timeout):
+            provider.retry_usage = {"input_tokens": 10, "output_tokens": 5}
+            provider.last_usage = {"input_tokens": 100, "output_tokens": 50}
+            return "ok"
+
+        assert run_structured_ladder(
+            provider, attempt, max_tokens=1000, base_seconds=1.0,
+        ) == "ok"
+        assert provider.last_usage == {"input_tokens": 110, "output_tokens": 55}
+
+    def test_a_failed_repair_does_not_claim_success(self, caplog):
+        with caplog.at_level("WARNING"), pytest.raises(ValidationError):
+            _validate_with_parameter_repair(_Sector, {"top_needs": _HYBRID, "note": {"a": 1}})
+        assert "repaired" not in caplog.text
