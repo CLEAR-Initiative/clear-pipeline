@@ -1,8 +1,11 @@
+import io
+import zipfile
 from dataclasses import replace
 from datetime import datetime
 from unittest.mock import Mock, patch
 
 import pytest
+from openpyxl import load_workbook
 
 from clear_pipeline.defs.gx_pipeline import inso_weekly
 from clear_pipeline.providers import inso
@@ -41,8 +44,27 @@ def test_a_weekly_row_without_a_usable_value_is_refused_by_its_number(column, va
 
 def test_an_unreadable_excel_file_is_refused():
     report = replace(_weekly_report(), excel_files=(b"not a workbook",))
-    with pytest.raises(InsoParseError, match="cannot be opened"):
+    with pytest.raises(InsoParseError, match="cannot be read"):
         inso_weekly.read_excel(report)
+
+
+@pytest.mark.parametrize("part", ["xl/workbook.xml", "xl/worksheets/sheet1.xml"])
+def test_an_excel_file_with_a_broken_xml_part_is_refused(part):
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(weekly_excel(WEEKLY_HEADER, WEEKLY_ROWS))) as good, zipfile.ZipFile(out, "w") as bad:
+        for name in good.namelist():
+            bad.writestr(name, good.read(name)[:-20] if name == part else good.read(name))
+    with pytest.raises(InsoParseError, match="cannot be read"):
+        inso_weekly.read_excel(replace(_weekly_report(), excel_files=(out.getvalue(),)))
+
+
+def test_a_stray_cell_far_away_does_not_widen_every_row():
+    workbook = load_workbook(io.BytesIO(weekly_excel(WEEKLY_HEADER, WEEKLY_ROWS)))
+    workbook.worksheets[1].cell(row=200_000, column=16_000, value="x")
+    out = io.BytesIO()
+    workbook.save(out)
+    incidents, acronyms = inso_weekly._sheets(out.getvalue())
+    assert (len(incidents), [len(row) for _number, row in acronyms]) == (6, [2, 16_000])
 
 
 def test_a_figure_the_narrative_does_not_state_is_left_empty_and_stays_out_of_the_log(caplog):
@@ -217,3 +239,13 @@ def test_two_weekly_lists_that_share_a_row_both_go_through_in_one_run(h):
     _send(h, _weekly_eml(WEEKLY_ROWS[1:3]))
     assert h.run().success
     assert (len(h.created), h.quarantine()) == (3, {})
+
+
+@pytest.mark.parametrize("one_file", [True, False])
+def test_an_id_first_seen_with_two_dates_in_one_run_raises_one_alert(h, one_file):
+    moved = _changed(WEEKLY_ROWS[0], Date=datetime(2026, 10, 27))
+    for rows in [[WEEKLY_ROWS[0], moved]] if one_file else [[WEEKLY_ROWS[0]], [moved]]:
+        _send(h, _weekly_eml(rows))
+    with patch.object(inso_weekly, "capture_message") as alert:
+        assert h.run().success
+    assert (len(h.created), alert.call_count) == (2, 1)

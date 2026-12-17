@@ -61,22 +61,27 @@ class WeeklyList(BaseModel):
         return all(row.incident or not row.cells for row in self.rows)
 
 
-def _sheets(excel: bytes) -> list[list[tuple]]:
+def _sheets(excel: bytes) -> list[list[tuple[int, tuple]]]:
     try:
-        workbook = load_workbook(io.BytesIO(excel), data_only=True)
-    except (InvalidFileException, zipfile.BadZipFile, KeyError, ValueError, OSError) as e:
-        raise InsoParseError(f"the Excel file cannot be opened: {e}") from e
-    return [list(sheet.iter_rows(values_only=True)) for sheet in workbook.worksheets]
+        workbook = load_workbook(io.BytesIO(excel), read_only=True, data_only=True)
+        sheets = []
+        for sheet in workbook.worksheets:
+            sheet.reset_dimensions()
+            rows = enumerate(sheet.iter_rows(values_only=True), start=1)
+            sheets.append([(number, row) for number, row in rows if any(cell is not None for cell in row)])
+        return sheets
+    except (InvalidFileException, zipfile.BadZipFile, KeyError, ValueError, OSError, SyntaxError) as e:
+        raise InsoParseError(f"the Excel file cannot be read: {type(e).__name__}") from e
 
 
-def _table(sheets: list[list[tuple]]) -> tuple[dict[str, int], list[tuple[int, tuple]]]:
+def _table(sheets: list[list[tuple[int, tuple]]]) -> tuple[dict[str, int], list[tuple[int, tuple]]]:
     found: dict[str, int] = {}
     for rows in sheets:
-        for number, row in enumerate(rows, start=1):
+        for position, (_number, row) in enumerate(rows, start=1):
             names = {squash(str(cell)).casefold(): index for index, cell in enumerate(row) if cell is not None}
             columns = {name: names[name.casefold()] for name in _COLUMNS if name.casefold() in names}
             if len(columns) == len(_COLUMNS):
-                return columns, list(enumerate(rows[number:], start=number + 1))
+                return columns, rows[position:]
             found = max(found, columns, key=len)
     missing = [name for name in _COLUMNS if name not in found]
     raise InsoParseError(f"the Excel file has no column {', '.join(missing)}")
@@ -110,7 +115,7 @@ def read_excel(report: InsoReport) -> WeeklyList:
     if len(report.excel_files) != 1:
         raise InsoParseError(f"expected one Excel file in this WEEKLY_LIST, got {len(report.excel_files)}")
     columns, table = _table(_sheets(report.excel_files[0]))
-    rows = [(number, {name: cells[index] for name, index in columns.items()}) for number, cells in table]
+    rows = [(number, {name: cells[index] if index < len(cells) else None for name, index in columns.items()}) for number, cells in table]
     filled = [_row(number, values) for number, values in rows if any(v is not None for v in values.values())]
     if not filled:
         raise InsoParseError("the Excel file has no incident")
@@ -200,11 +205,13 @@ def _clash(signal: dict, known: dict) -> str | None:
     return f"same ID and date as the known Signal {known['externalId']} ({source}): {', '.join(differs)}"
 
 
-def _alert_on_moved_ids(inputs: list[dict], stored: dict[str, dict]) -> None:
-    known_ids = {signal["rawData"]["weekly_id"] for signal in stored.values()}
-    moved = sum(
-        signal["externalId"] not in stored and signal["rawData"]["weekly_id"] in known_ids for signal in inputs
-    )
+def _alert_on_moved_ids(inputs: list[dict], known: dict[str, dict]) -> None:
+    known_ids = {signal["rawData"].get("weekly_id") for signal in known.values()}
+    new = {signal["externalId"]: signal["rawData"]["weekly_id"] for signal in inputs if signal["externalId"] not in known}
+    moved = 0
+    for weekly_id in new.values():
+        moved += weekly_id in known_ids
+        known_ids.add(weekly_id)
     if moved:
         capture_message(
             f"INSO weekly list: {moved} of {len(inputs)} row(s) reuse a known ID with another date",
@@ -219,7 +226,7 @@ def silver_batch(
         _signal_input(report, source_id, row.number, row.cells, row.incident)
         for row in weekly.rows if row.cells and row.incident
     ]
-    _alert_on_moved_ids(inputs, stored)
+    _alert_on_moved_ids(inputs, {**stored, **seen})
     refused = {str(row.number): row.refused for row in weekly.rows if row.refused}
     this_run = dict(seen)
     kept = []
