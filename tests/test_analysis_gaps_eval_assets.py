@@ -153,6 +153,8 @@ def test_web_gapfill_skips_without_api_key(monkeypatch):
 
 
 def test_web_gapfill_runs_for_unmet_gaps(monkeypatch):
+    from datetime import datetime, timezone
+
     monkeypatch.setenv("S3_BUCKET", "b")
     monkeypatch.setenv("SERPER_API_KEY", "sk")  # default provider is serper
     saved = {}
@@ -160,7 +162,12 @@ def test_web_gapfill_runs_for_unmet_gaps(monkeypatch):
         stack.enter_context(patch.object(mod, "_s3", return_value=MagicMock()))
         stack.enter_context(patch.object(mod, "load_json", side_effect=_load_json_for(_GAPS_DOC)))
         stack.enter_context(patch.object(mod, "make_llm_provider", return_value=MagicMock()))
-        stack.enter_context(patch.object(mod, "fill_gap", side_effect=_fake_fill))
+        stack.enter_context(patch.object(
+            mod.clear_api, "get_pipeline_countries",
+            return_value=[{"iso3": "SDN", "name": "Sudan", "pcode": "SD"}],
+        ))
+        stack.enter_context(patch.object(mod.clear_api, "resolve_country_location_id", return_value="sdn-a0"))
+        ff = stack.enter_context(patch.object(mod, "fill_gap", side_effect=_fake_fill))
         stack.enter_context(patch.object(mod, "save_json",
                                          side_effect=lambda s3, bucket, key, payload: saved.update({key: payload})))
         res = mod.analysis_web_gapfill(dg.build_asset_context(partition_key="SDN"))
@@ -168,6 +175,10 @@ def test_web_gapfill_runs_for_unmet_gaps(monkeypatch):
     assert res["attempted"] == 2 and res["resolved"] == 2
     assert len(saved) == 2
     assert all(k.startswith("analysis/gapfill/SDN/") for k in saved)
+    fc = ff.call_args_list[0].kwargs["frame_context"]
+    assert fc.scope_label == "Sudan"
+    assert fc.place_terms == ("Sudan",)
+    assert fc.period == str(datetime.now(timezone.utc).year)
 
 
 def test_frame_context_country_default_uses_country_name():

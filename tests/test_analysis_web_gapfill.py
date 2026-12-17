@@ -173,3 +173,30 @@ def test_fill_gap_filters_findings_not_naming_the_place():
     texts = [f.text for f in res.value]
     assert any("Sudan" in t for t in texts)
     assert not any("Gaza" in t for t in texts)
+
+
+def test_fill_gap_rejects_a_sibling_country_that_embeds_the_target():
+    def _search(query, **k):
+        return [BraveResult(url="https://who.int/s", title="WHO", snippets=["q"], site_name="WHO")]
+
+    provider = _FakeProvider(GapFillLLM(
+        value=["South Sudan reported 10,000 displaced [R1]", "Sudan saw renewed clashes [R1]"],
+        confidence=0.6, status="resolved",
+    ))
+    fc = FrameContext(scope_label="Sudan", place_terms=("Sudan",), period="2026")
+    res = fill_gap(requirement="q", provider=provider, search=_search, frame_context=fc)
+    texts = [f.text for f in res.value]
+    assert any("Sudan saw renewed clashes" in t for t in texts)
+    assert not any("South Sudan" in t for t in texts)
+
+
+def test_fill_gap_keeps_a_directional_area_that_is_a_place_term():
+    def _search(query, **k):
+        return [BraveResult(url="https://who.int/s", title="WHO", snippets=["q"], site_name="WHO")]
+
+    provider = _FakeProvider(GapFillLLM(
+        value=["South Darfur saw 1,000 new arrivals [R1]"], confidence=0.6, status="resolved",
+    ))
+    fc = FrameContext(scope_label="South Darfur, Sudan", place_terms=("South Darfur", "Sudan"), period="2026")
+    res = fill_gap(requirement="q", provider=provider, search=_search, frame_context=fc)
+    assert [f.text for f in res.value] == ["South Darfur saw 1,000 new arrivals"]

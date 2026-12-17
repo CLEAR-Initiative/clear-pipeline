@@ -119,11 +119,24 @@ def _build_query(requirement: str, fc: FrameContext | None) -> str:
     return " ".join(p for p in parts if p).strip()
 
 
+_DIRECTIONAL_PREFIXES = frozenset(
+    {"south", "north", "west", "east", "central", "southern", "northern", "western", "eastern"}
+)
+
+
 def _mentions_place(text: str, place_terms: tuple[str, ...]) -> bool:
     if not place_terms:
         return True
     low = text.lower()
-    return any(term.lower() in low for term in place_terms)
+    terms = {t.lower() for t in place_terms if t}
+    for term in terms:
+        for m in re.finditer(rf"\b{re.escape(term)}\b", low):
+            preceding = low[: m.start()].split()
+            prev_word = preceding[-1] if preceding else ""
+            if prev_word in _DIRECTIONAL_PREFIXES and f"{prev_word} {term}" not in terms:
+                continue
+            return True
+    return False
 
 
 def _empty(requirement: str, model: str) -> GapFillResult:
