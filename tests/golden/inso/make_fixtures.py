@@ -1,8 +1,11 @@
 import html
+import io
 from email.message import EmailMessage
 from email.utils import format_datetime
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time
 from pathlib import Path
+
+from openpyxl import Workbook
 
 OUT = Path(__file__).parent
 SENDER = "SECURITY_REPORTS <reports@security-reports.example>"
@@ -148,11 +151,39 @@ ALERT_UPDATE_FR = {
         ("Publié par", ["Équipe Soudan"]),
     ],
 }
+WEEKLY_HEADER = [
+    "Date", "Time", "State", "Locality", "Settlement", "Narrative of Precise Location", "Latitude", "Longitude",
+    "Narrative", "Actor 1 (Perpetrator 2)", "Act 2", "Humanitarian Involved? (Y/N)", "ID",
+]
+WEEKLY_ROWS = [
+    [datetime(2026, 10, 19), time(14, 30), "North Darfur", "El Fasher", "El Fasher", None, 13.6279, 25.3494,
+     "A drone strike hit a market in El Fasher. Three civilians were killed and 12 were injured.", "Unknown", "Drone strike", "No", "SYN:10001A01"],
+    [datetime(2026, 10, 21), None, "Khartoum", "Omdurman", "Omdurman", None, 15.6445, 32.4777,
+     "Armed men robbed an NGO vehicle in Omdurman.", "Unknown", "Robbery", "Yes", "SYN:10002A02"],
+    [datetime(2026, 10, 22), None, "South Darfur", "Nyala", "Nyala", "Near the fuel depot", 12.0489, 24.8807,
+     "Shelling damaged a fuel depot in Nyala. No casualties were reported.", "Unknown", "Shelling", "No", "SYN:10003A03"],
+    [datetime(2026, 10, 6), None, "Kassala", "Kassala", "Kassala", None, 15.451, 36.4,
+     "Armed men robbed an NGO vehicle in Omdurman.", "Unknown", "Robbery", "Yes", "SYN:10004A04"],
+]
+
+
+def weekly_excel(header: list, rows: list[list]) -> bytes:
+    workbook = Workbook()
+    incidents = workbook.worksheets[0]
+    for row in ([BANNER], [], header, *rows):
+        incidents.append(row)
+    workbook.create_sheet("Acronyms").append(["NGO", "Non-governmental organisation"])
+    out = io.BytesIO()
+    workbook.save(out)
+    return out.getvalue()
+
+
 WEEKLY_LIST = {
     "date": datetime(2026, 10, 26, 6, 0, tzinfo=UTC),
     "subject": "Sudan: weekly incident list",
     "banner": "WEEKLY INCIDENT LIST",
-    "sections": [("Summary", ["The attached file lists 12 incidents recorded between 19 and 25 October 2026."])],
+    "sections": [("Summary", ["The attached file lists 4 incidents recorded between 19 and 25 October 2026."])],
+    "excel": (WEEKLY_HEADER, WEEKLY_ROWS),
 }
 MONTHLY_REPORT = {
     "date": datetime(2026, 11, 2, 6, 0, tzinfo=UTC),
@@ -274,6 +305,11 @@ def build(name: str, r: dict) -> bytes:
     else:
         msg.set_content(_plain(r), cte="base64")
         msg.add_alternative(_html(r), subtype="html", cte="base64")
+    if "excel" in r:
+        msg.add_attachment(
+            weekly_excel(*r["excel"]), maintype="application",
+            subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet", filename="weekly_incident_list.xlsx",
+        )
     return msg.as_bytes()
 
 

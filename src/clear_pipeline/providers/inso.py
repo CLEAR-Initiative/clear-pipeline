@@ -8,7 +8,7 @@ from email import policy
 from email.parser import BytesParser
 from email.utils import getaddresses, parsedate_to_datetime
 from html.parser import HTMLParser
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -33,11 +33,15 @@ __all__ = [
     "InsoParseError",
     "InsoReport",
     "build_inso_signal_inputs",
+    "casualties",
+    "check_count",
     "classify_record",
+    "event_code",
     "match_country",
     "parse",
     "published_at",
     "read_email",
+    "squash",
 ]
 
 _REPORTS_AND_ALERTS = ("REPORT", "REPORT_CORRECTION", "ALERT", "ALERT_UPDATE")
@@ -75,6 +79,7 @@ class InsoReport:
     subject: str
     published_at: str
     text: str
+    excel_files: tuple[bytes, ...] = ()
 
 
 class _HtmlText(HTMLParser):
@@ -156,6 +161,10 @@ def parse(raw: bytes) -> InsoReport:
         subject=str(msg.get("Subject", "")).strip(),
         published_at=sent_at,
         text=_body_text(msg),
+        excel_files=tuple(
+            cast("bytes", part.get_payload(decode=True)) for part in msg.walk()
+            if (part.get_filename() or "").lower().endswith(".xlsx")
+        ),
     )
 
 
@@ -207,7 +216,7 @@ def read_email(report: InsoReport) -> EmailAnswer:
     return answer
 
 
-def _squash(text: str) -> str:
+def squash(text: str) -> str:
     return " ".join(text.split())
 
 
@@ -218,23 +227,25 @@ def _states(text: str, quote: str) -> bool:
 def _check_monthly_report(report: InsoReport, answer: EmailAnswer) -> None:
     if not (answer.analysis_text or "").strip():
         raise InsoParseError("no text found in this MONTHLY_REPORT")
-    if not _states(_squash(f"{report.subject} {report.text}"), _squash(answer.country)):
+    if not _states(squash(f"{report.subject} {report.text}"), squash(answer.country)):
         raise InsoParseError(f"country {answer.country!r} is not the one country of this MONTHLY_REPORT")
 
 
 def _check_answer(report: InsoReport, answer: EmailAnswer) -> None:
+    if answer.email_type == "WEEKLY_LIST":
+        return None
     if answer.email_type == "MONTHLY_REPORT":
         return _check_monthly_report(report, answer)
     if answer.email_type not in _REPORTS_AND_ALERTS:
         raise InsoParseError(f"email type {answer.email_type} is not a report, an alert or a monthly report")
     if not answer.incidents:
         raise InsoParseError(f"no incident found in this {answer.email_type}")
-    text = _squash(report.text)
-    serial = _squash(answer.serial)
+    text = squash(report.text)
+    serial = squash(answer.serial)
     full_reference = rf"(?<![A-Z\d/-]){re.escape(serial)}(?!\w)"
     if not serial or not re.search(full_reference, text) or re.search(rf"{re.escape(serial)}[-/]", text):
         raise InsoParseError(f"serial {answer.serial!r} is not the full reference in the email")
-    if not _states(text, _squash(answer.country)):
+    if not _states(text, squash(answer.country)):
         raise InsoParseError(f"country {answer.country!r} is not in the email")
     sent = datetime.fromisoformat(report.published_at).date()
     for ordinal, incident in enumerate(answer.incidents, start=1):
@@ -246,24 +257,24 @@ def _check_answer(report: InsoReport, answer: EmailAnswer) -> None:
 
 
 def _passages(incident: Incident) -> list[str]:
-    return re.split(r"(?<=[.!?:]) ", _squash(incident.source_text))
+    return re.split(r"(?<=[.!?:]) ", squash(incident.source_text))
 
 
 def _only_in_initial_report(report: InsoReport, incident: Incident) -> bool:
     heading = _INITIAL_REPORT.search(report.text)
     if heading is None:
         return False
-    before = _squash(report.text[:heading.start()])
+    before = squash(report.text[:heading.start()])
     return not any(passage in before for passage in _passages(incident))
 
 
 def _check_incident(incident: Incident, text: str) -> None:
-    span = _squash(incident.source_text)
+    span = squash(incident.source_text)
     if not span or any(passage not in text for passage in _passages(incident)):
         raise InsoParseError("source_text is not verbatim from the email")
-    _check_count("killed", incident.killed, _squash(incident.killed_words), span)
-    _check_count("injured", incident.injured, _squash(incident.injured_words), span)
-    _event_code(incident.event_type)
+    check_count("killed", incident.killed, squash(incident.killed_words), span)
+    check_count("injured", incident.injured, squash(incident.injured_words), span)
+    event_code(incident.event_type)
 
 
 def _number_in_words(words: str) -> int | None:
@@ -285,7 +296,7 @@ def _number_in_words(words: str) -> int | None:
     return total + group
 
 
-def _check_count(name: str, count: int | None, words: str, span: str) -> None:
+def check_count(name: str, count: int | None, words: str, span: str) -> None:
     if count is None:
         return
     figures = re.findall(r"\d+", _THOUSANDS.sub("", words))
@@ -376,6 +387,11 @@ def match_country(country_raw: str, l0s: list[dict]) -> Country | None:
     return Country(location_id=matches[0]["id"])
 
 
+def casualties(incident: Incident) -> dict[str, int]:
+    harmed = [count for count in (incident.killed, incident.injured) if count is not None]
+    return {"casualties": sum(harmed)} if harmed else {}
+
+
 def build_inso_signal_inputs(
     report: InsoReport, answer: EmailAnswer, source_id: str, country: Country,
 ) -> list[dict]:
@@ -421,10 +437,7 @@ def build_inso_signal_inputs(
         actors = [a for a in incident.event_actors if a != "UNKNOWN"]
         if actors:
             input_data["actors"] = actors
-        harmed = [count for count in (incident.killed, incident.injured) if count is not None]
-        if harmed:
-            input_data["casualties"] = sum(harmed)
-        inputs.append(input_data)
+        inputs.append({**input_data, **casualties(incident)})
     if incidents and not inputs:
         raise InsoParseError("every incident comes from the initial report")
     analysis_text = (answer.analysis_text or "").strip()
@@ -452,7 +465,7 @@ def _level3_codes() -> dict[str, list[str]]:
     return {**out, **{label: [code] for label, code in _PROMPT_LEVEL3.items()}}
 
 
-def _event_code(event_type: str) -> str:
+def event_code(event_type: str) -> str:
     codes = _level3_codes().get(event_type.strip().casefold(), [])
     if len(codes) != 1:
         raise InsoParseError(f"level-3 type {event_type!r} maps to {codes or 'no'} taxonomy code(s)")
@@ -463,7 +476,7 @@ def classify_record(signal_input: dict) -> SignalClassification:
     if "incident" not in signal_input["rawData"]:
         return SignalClassification(disaster_types=[], relevance=0.0, severity=None, summary=signal_input["title"])
     incident = Incident.model_validate(signal_input["rawData"]["incident"])
-    code = _event_code(incident.event_type)
+    code = event_code(incident.event_type)
     logger.info(
         "[inso classify] %s: type=%s relevance=%s severity=%s rationale=%s",
         signal_input["externalId"], incident.event_type, incident.relevance, incident.severity, incident.rationale,

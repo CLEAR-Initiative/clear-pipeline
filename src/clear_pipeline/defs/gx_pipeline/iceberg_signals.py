@@ -1,7 +1,8 @@
 import json
 
 import pandas as pd
-from pyiceberg.expressions import In
+from pyiceberg.expressions import In, StartsWith
+from pyiceberg.expressions.literals import literal
 from pyiceberg.schema import Schema
 from pyiceberg.types import BooleanType, DoubleType, LongType, NestedField, StringType
 
@@ -154,6 +155,13 @@ def signals_by_external_ids(table, external_ids: list[str]) -> list[dict]:
         return []
     df = table.scan(row_filter=In(term="externalId", literals=external_ids)).to_pandas()
     return [_from_column_dict(row) for row in df.to_dict("records")]
+
+
+def signal_inputs_by_prefix(table, prefix: str) -> list[dict]:
+    df = table.scan(
+        row_filter=StartsWith(term="externalId", value=literal(prefix)), selected_fields=("signalInputJson",),
+    ).to_pandas()
+    return [json.loads(value) for value in df["signalInputJson"]]
 
 
 def grouping_keys(table, external_ids: list[str]) -> dict[str, tuple[str | None, str | None]]:

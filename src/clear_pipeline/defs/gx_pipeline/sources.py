@@ -23,9 +23,11 @@ from clear_pipeline.providers.clear_api import (
     get_locations_by_level,
     get_source_id_by_name,
 )
-from clear_pipeline.defs.gx_pipeline import mailbox_files
+from clear_pipeline.defs.gx_pipeline import iceberg_signals, inso_weekly, mailbox_files
 from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
+from clear_pipeline.defs.gx_pipeline.silver_batch import SilverBatch
 from clear_pipeline.providers.classify import SignalClassification
+from clear_pipeline.providers.prompts.inso_email import NARRATIVE_PROMPT_VERSION
 from clear_pipeline.providers.signal import build_signal_input
 from clear_pipeline.signals.config import settings
 
@@ -471,7 +473,7 @@ class MailboxGXSource(ABC):
 @dataclass
 class InsoGXSource(MailboxGXSource):
     poll_interval_minutes: int = settings.inso_poll_interval_minutes
-    extraction_version: str = inso.EMAIL_PROMPT_VERSION
+    extraction_version: str = f"{inso.EMAIL_PROMPT_VERSION}-{NARRATIVE_PROMPT_VERSION}"
     _countries: list[dict] | None = field(default=None, repr=False)
 
     id_prefix = inso.ID_PREFIX
@@ -517,18 +519,38 @@ class InsoGXSource(MailboxGXSource):
         return country
 
     def to_silver_input(self, record: Any, source_id: str) -> dict:
-        raise NotImplementedError("INSO fans out: the factory calls to_silver_inputs")
+        raise NotImplementedError("INSO fans out: the factory calls to_silver_batch")
 
     def extract(self, record: Any) -> dict:
         try:
-            return inso.read_email(record).model_dump(mode="json")
+            answer = inso.read_email(record)
+            if answer.email_type == "WEEKLY_LIST":
+                return inso_weekly.read_narratives(inso_weekly.read_excel(record)).model_dump(mode="json")
+            return answer.model_dump(mode="json")
         except inso.InsoParseError as e:
             raise Quarantined(f"extraction: {e}") from e
 
-    def to_silver_inputs(self, record: Any, source_id: str, extraction: dict) -> list[dict]:
+    def resume(self, stored: dict) -> dict | None:
+        if stored["email_type"] != "WEEKLY_LIST":
+            return None
+        weekly = inso_weekly.WeeklyList.model_validate(stored)
+        return None if weekly.complete else inso_weekly.read_narratives(weekly).model_dump(mode="json")
+
+    def to_silver_batch(
+        self, record: Any, source_id: str, extraction: dict, seen: dict[str, dict],
+    ) -> SilverBatch:
+        if extraction["email_type"] == "WEEKLY_LIST":
+            stored = iceberg_signals.signal_inputs_by_prefix(
+                iceberg_signals.get_signals_table(self.source), inso_weekly.WEEKLY_ID_PREFIX,
+            )
+            return inso_weekly.silver_batch(
+                record, inso_weekly.WeeklyList.model_validate(extraction), source_id,
+                seen=seen, stored={signal["externalId"]: signal for signal in stored},
+            )
         answer = inso.EmailAnswer.model_validate(extraction)
+        country = self._country(answer.country_in_english)
         try:
-            return inso.build_inso_signal_inputs(record, answer, source_id, self._country(answer.country_in_english))
+            return SilverBatch(inso.build_inso_signal_inputs(record, answer, source_id, country))
         except inso.InsoParseError as e:
             raise Quarantined(f"extraction: {e}") from e
 

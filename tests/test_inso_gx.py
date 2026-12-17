@@ -9,7 +9,7 @@ from unittest.mock import patch
 import dagster as dg
 import pytest
 
-from clear_pipeline.defs.gx_pipeline import factory, sources
+from clear_pipeline.defs.gx_pipeline import factory, inso_weekly, sources
 from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets
 from clear_pipeline.defs.gx_pipeline.sources import InsoGXSource
 from clear_pipeline.providers import clear_api, embedding, inso, newsletter_mailbox, router
@@ -57,6 +57,7 @@ class FakeLLM:
             "07_forged_sender": {**single, "serial": "SDN/Khartoum/IR/20261410/R9"},
         }
         self.texts = {inso.parse(_eml(name)).text: name for name in self.answers}
+        self.narratives: dict[str, dict] = json.loads((GOLDEN / "12_weekly_list.narratives.json").read_text())
         self.calls: list[str] = []
         self.down = False
 
@@ -66,6 +67,10 @@ class FakeLLM:
     def complete_structured(self, *, user, schema, **_):
         if self.down:
             raise RuntimeError("LLM down")
+        if user.startswith("<narrative>"):
+            narrative = user.removeprefix("<narrative>\n").removesuffix("\n</narrative>")
+            self.calls.append(narrative)
+            return schema.model_validate(self.narratives[narrative])
         (name,) = [name for text, name in self.texts.items() if text in user]
         self.calls.append(name)
         return schema.model_validate(self.answers[name])
@@ -132,6 +137,7 @@ class Harness:
             patch.object(newsletter_mailbox, "fetch_after", side_effect=self.folder.fetch_after),
             patch.object(newsletter_mailbox, "_redis", self.redis),
             patch.object(inso, "make_llm_provider", return_value=self.llm),
+            patch.object(inso_weekly, "make_llm_provider", return_value=self.llm),
             patch.object(sources.settings, "router_context_active", context),
             patch.object(sources.settings, "router_gate_active", gate),
             patch.object(router.jev, "classify_occurrence_analysis", side_effect=AssertionError("INSO carries its own route")),
@@ -301,7 +307,7 @@ def test_the_answer_is_stored_per_prompt_version_with_the_analysis_text(h):
     h.folder.add("01_multi_incident")
     assert h.run().success
     ((key, stored),) = _extracted(h).items()
-    assert key.endswith(f"/{inso.EMAIL_PROMPT_VERSION}.json")
+    assert key.endswith(f"/{h.source.extraction_version}.json")
     assert [i["title"] for i in stored["incidents"]][0] == "RSF shelling of El Fasher city market"
     assert stored["analysis_text"] == _answer("01_multi_incident")["analysis_text"]
 
@@ -418,7 +424,6 @@ def test_not_relevant_scores_zero_and_unknown_severity_stays_null(h):
 @pytest.mark.parametrize("name, stage, reason", [
     pytest.param("05_missing_serial", "extract", "serial", id="missing-serial"),
     pytest.param("06_unknown_country", "silver", "'Republic of Chad' matches no country location", id="unknown-country"),
-    pytest.param("12_weekly_list", "extract", "WEEKLY_LIST", id="weekly-list"),
 ])
 def test_a_quarantined_email_turns_the_run_red_but_the_good_ones_go_through(h, name, stage, reason):
     h.folder.add("02_single_incident", name)
