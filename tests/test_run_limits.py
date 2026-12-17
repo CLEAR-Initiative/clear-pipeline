@@ -8,7 +8,7 @@ from clear_pipeline.defs.analysis.automation import drain_analysis_automations_j
 from clear_pipeline.defs.analysis.stages import drain_analysis_requests_job
 from clear_pipeline.defs.ground.stages import ground_hotline_enrich_job
 from clear_pipeline.defs.ground.transcribe import ground_transcribe_job
-from clear_pipeline.defs.gx_pipeline.mailbox_pdf import mailbox_pdf_job
+from clear_pipeline.defs.gx_pipeline.inso_pdf import inso_pdf_job
 from clear_pipeline.defs.location_metadata.assets import (
     location_metadata_daily_job,
     location_metadata_monthly_job,
@@ -49,7 +49,7 @@ def test_rejects_non_positive_caps():
         (location_metadata_daily_job, 7200),
         (location_metadata_monthly_job, 7200),
         (location_metadata_usgs_job, 1800),
-        (mailbox_pdf_job, 3000),
+        (inso_pdf_job, 3000),
     ],
     ids=lambda v: getattr(v, "name", v),
 )

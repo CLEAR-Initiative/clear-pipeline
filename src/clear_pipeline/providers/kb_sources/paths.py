@@ -34,6 +34,10 @@ def pdf_key(source: str, iso3: str, format_slug: str, report_id: str, filename: 
     return f"{pdf_prefix(source, iso3, format_slug)}{report_id}/{filename}"
 
 
+def pdf_report_id(key: str) -> str:
+    return key.split("/")[-2]
+
+
 def text_prefix(source: str, iso3: str, format_slug: str) -> str:
     return f"{source}/kb/text/{iso3}/{format_slug}"
 

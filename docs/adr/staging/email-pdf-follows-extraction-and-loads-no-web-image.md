@@ -36,5 +36,5 @@ email as evidence.
   can be a tracking pixel, which tells the sender that the email was opened. The
   INSO logo is a web image in some emails, so it can be missing from the PDF.
 
-Source: `src/clear_pipeline/defs/gx_pipeline/mailbox_pdf.py`;
-`src/clear_pipeline/defs/gx_pipeline/mailbox_files.py` (`message_pdf`)
+Source: `src/clear_pipeline/defs/gx_pipeline/inso_pdf.py`;
+`src/clear_pipeline/defs/gx_pipeline/mailbox_pdf.py` (`render_pdf`)

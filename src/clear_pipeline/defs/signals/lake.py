@@ -25,6 +25,11 @@ def raw_key(
     return f"{layer}/{source}/{day}/{safe}.{ext}"
 
 
+def revision_day_and_id(key: str) -> tuple[str, str]:
+    _layer, _source, day, external_id, _revision = key.split("/")
+    return day, external_id
+
+
 def sidecar_key(key: str) -> str:
     return f"{key.rsplit('.', 1)[0]}.meta.json"
 
