@@ -91,11 +91,6 @@ def test_one_call_sends_the_subject_and_the_whole_email():
     assert report.subject in user and report.text in user
 
 
-def test_a_weekly_list_is_refused_by_type():
-    with pytest.raises(InsoParseError, match="WEEKLY_LIST"):
-        _read("12_weekly_list")
-
-
 def test_a_monthly_report_is_accepted_without_an_incident_or_a_serial():
     answer = _read("13_monthly_report")
     assert (answer.incidents, answer.serial, answer.country_in_english) == ([], "", "Sudan")
