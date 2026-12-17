@@ -11,7 +11,7 @@ from urllib.parse import unquote
 
 from PIL import Image
 
-__all__ = ["MessageFile", "message_files"]
+__all__ = ["MessageFile", "message_files", "content_id", "message_leaves", "part_content", "part_html"]
 
 _MAX_DECORATION_PX = 300
 _VERBATIM = policy.default.clone(refold_source="none")
@@ -38,16 +38,16 @@ class _CidAltTexts(HTMLParser):
             self.by_cid[unquote(src[4:])] = values.get("alt")
 
 
-def _leaves(part: EmailMessage) -> Iterator[EmailMessage]:
+def message_leaves(part: EmailMessage) -> Iterator[EmailMessage]:
     whole = part.get_content_disposition() == "attachment" or part.get_content_type() == "message/rfc822"
     if part.is_multipart() and not whole:
         for child in cast("list[EmailMessage]", part.get_payload()):
-            yield from _leaves(child)
+            yield from message_leaves(child)
     else:
         yield part
 
 
-def _content(part: EmailMessage) -> bytes:
+def part_content(part: EmailMessage) -> bytes:
     if part.is_multipart():
         whole = part
         if part.get_content_type() == "message/rfc822":
@@ -56,11 +56,15 @@ def _content(part: EmailMessage) -> bytes:
     return cast("bytes", part.get_payload(decode=True))
 
 
-def _html(part: EmailMessage) -> str:
+def part_html(part: EmailMessage) -> str:
     try:
         return part.get_content()
     except LookupError:
-        return _content(part).decode("utf-8", "replace")
+        return part_content(part).decode("utf-8", "replace")
+
+
+def content_id(part: EmailMessage) -> str | None:
+    return str(part.get("Content-ID", "")).strip().strip("<>") or None
 
 
 def _is_attachment(part: EmailMessage) -> bool:
@@ -82,21 +86,21 @@ def _is_decoration(image: bytes) -> bool:
 
 def message_files(raw: bytes) -> list[MessageFile]:
     message = BytesParser(policy=policy.default).parsebytes(raw)
-    leaves = [(part, _is_attachment(part)) for part in _leaves(message)]
+    leaves = [(part, _is_attachment(part)) for part in message_leaves(message)]
     alt_texts = _CidAltTexts()
     for part, attached in leaves:
         if part.get_content_type() == "text/html" and not attached:
-            alt_texts.feed(_html(part))
+            alt_texts.feed(part_html(part))
     files: dict[str, MessageFile] = {}
     for part, attached in leaves:
         if not attached and part.get_content_maintype() != "image":
             continue
-        content = _content(part)
+        content = part_content(part)
         inline_meta = {}
         if not attached:
             if _is_decoration(content):
                 continue
-            cid = str(part.get("Content-ID", "")).strip().strip("<>") or None
+            cid = content_id(part)
             inline_meta = {"contentId": cid, "altText": alt_texts.by_cid.get(cid or "")}
         sha256 = hashlib.sha256(content).hexdigest()
         files.setdefault(
