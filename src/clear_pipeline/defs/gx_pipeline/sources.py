@@ -23,12 +23,10 @@ from clear_pipeline.providers import (
 from clear_pipeline.providers.clear_api import (
     get_locations_by_level,
     get_source_id_by_name,
-    resolve_iso3_by_country_pcode,
 )
 from clear_pipeline.defs.gx_pipeline import mailbox_files
 from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
 from clear_pipeline.providers.classify import SignalClassification
-from clear_pipeline.providers.kb_sources import paths
 from clear_pipeline.providers.llm import EmptyResponseError, TruncatedResponseError, UnusableResponseError
 from clear_pipeline.providers.signal import build_signal_input
 from clear_pipeline.signals.config import settings
@@ -534,18 +532,6 @@ class InsoGXSource(MailboxGXSource):
             ValidationError,
         ) as e:
             raise Quarantined(f"extraction: {e}") from e
-
-    def pdf_key(self, email_sha: str, extraction: dict) -> str:
-        try:
-            answer = inso.EmailAnswer.model_validate(extraction)
-        except ValidationError as e:
-            raise Quarantined(f"the stored answer does not fit the current schema ({e.error_count()} errors)") from e
-        pcode = self._country(answer.country_in_english).pcode
-        iso3 = resolve_iso3_by_country_pcode(pcode) if pcode else None
-        if iso3 is None:
-            raise Quarantined(f"{answer.country_in_english!r} is not a pipeline country")
-        email_type = answer.email_type.lower().replace("_", "-")
-        return paths.pdf_key(self.source, iso3.lower(), email_type, email_sha, f"{email_sha}.pdf")
 
     def to_silver_inputs(self, record: Any, source_id: str, extraction: dict) -> list[dict]:
         answer = inso.EmailAnswer.model_validate(extraction)

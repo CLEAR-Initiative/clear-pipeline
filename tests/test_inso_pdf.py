@@ -1,17 +1,13 @@
 import hashlib
-import json
 from typing import cast
 from unittest.mock import patch
 
 import dagster as dg
 import pytest
 
-from clear_pipeline.defs.gx_pipeline import inso_pdf, sources
+from clear_pipeline.defs.gx_pipeline import inso_pdf
 from clear_pipeline.defs.gx_pipeline.mailbox_pdf import RenderFailed
-from clear_pipeline.providers import clear_api
-from tests.test_inso_gx import L0, Harness, _eml
-
-PIPELINE_COUNTRIES = [{"name": "Sudan", "iso3": "SDN", "pcode": "SD"}]
+from tests.test_inso_gx import Harness, _eml
 
 
 @pytest.fixture
@@ -27,7 +23,7 @@ def _pdfs(h) -> dict[str, bytes]:
     return {k: v for k, v in h.s3.objects.items() if k.startswith("inso/pdfs/")}
 
 
-def _render_pdfs(h, *, unreadable: str | None = None, countries=PIPELINE_COUNTRIES) -> dict:
+def _render_pdfs(h, *, unreadable: str | None = None) -> dict:
     def render(raw):
         if unreadable and raw == _eml(unreadable):
             raise RenderFailed("stopped after 60 seconds")
@@ -36,8 +32,6 @@ def _render_pdfs(h, *, unreadable: str | None = None, countries=PIPELINE_COUNTRI
     with (
         patch.object(inso_pdf.lake, "s3_client", return_value=h.s3),
         patch.object(inso_pdf.settings, "s3_bucket", "test-bucket"),
-        patch.object(sources, "get_locations_by_level", return_value=L0),
-        patch.object(clear_api, "get_pipeline_countries", return_value=countries),
         patch.object(inso_pdf, "render_pdf", side_effect=render),
     ):
         result = cast(dg.MaterializeResult, inso_pdf.inso_pdf(dg.build_asset_context()))
@@ -47,18 +41,25 @@ def _render_pdfs(h, *, unreadable: str | None = None, countries=PIPELINE_COUNTRI
     return counts
 
 
-@pytest.mark.parametrize("name, email_type", [
-    ("02_single_incident", "report"),
-    ("08_report_correction", "report-correction"),
-    ("09_alert", "alert"),
-    ("10_alert_update", "alert-update"),
-    ("13_monthly_report", "monthly-report"),
+@pytest.mark.parametrize("name", [
+    pytest.param("02_single_incident", id="report"),
+    pytest.param("12_weekly_list", id="weekly-list"),
+    pytest.param("05_missing_serial", id="quarantined-at-extract"),
+    pytest.param("06_unknown_country", id="quarantined-at-silver"),
 ])
-def test_an_ingested_email_gets_a_pdf_under_its_country_and_type(h, name, email_type):
+def test_each_email_in_bronze_gets_one_pdf_named_by_its_day_and_sha(h, name):
     h.folder.add(name)
     h.run()
+    (raw_key,) = [k for k in h.s3.objects if k.startswith("raw/") and k.endswith(f"/{_sha(name)}.eml")]
+    day = raw_key.split("/")[2]
     assert _render_pdfs(h) == {"rendered": 1, "failed": 0}
-    assert _pdfs(h) == {f"inso/pdfs/sdn/{email_type}/{_sha(name)}/{_sha(name)}.pdf": b"%PDF-" + _eml(name)}
+    assert _pdfs(h) == {f"inso/pdfs/{day}/{_sha(name)}.pdf": b"%PDF-" + _eml(name)}
+    assert _render_pdfs(h) == {"rendered": 0, "failed": 0}
+
+
+def test_an_email_attached_to_an_email_gets_no_pdf(h):
+    h.s3.put_object("test-bucket", "raw/inso/2026-10-14/abc/files/def.eml", b"attached")
+    assert _render_pdfs(h) == {"rendered": 0, "failed": 0}
 
 
 def test_an_email_that_cannot_be_rendered_is_tried_again_and_does_not_stop_the_others(h):
@@ -67,33 +68,6 @@ def test_an_email_that_cannot_be_rendered_is_tried_again_and_does_not_stop_the_o
     assert _render_pdfs(h, unreadable="01_multi_incident") == {"rendered": 1, "failed": 1}
     assert _render_pdfs(h) == {"rendered": 1, "failed": 0}
     assert len(_pdfs(h)) == 2
-
-
-def test_an_email_from_a_country_outside_the_pipeline_countries_gets_no_pdf(h):
-    h.folder.add("02_single_incident")
-    h.run()
-    assert _render_pdfs(h, countries=[]) == {"rendered": 0, "failed": 1}
-    assert _pdfs(h) == {}
-
-
-def test_an_email_extracted_twice_gets_one_pdf_from_the_newest_answer(h):
-    h.folder.add("02_single_incident")
-    h.run()
-    ((key, answer),) = [(k, json.loads(v)) for k, v in h.s3.objects.items() if k.startswith("extracted/")]
-    newer = key.rsplit("/", 1)[0] + "/0-newer.json"
-    h.s3.put_object("test-bucket", newer, json.dumps({**answer, "email_type": "ALERT"}))
-    assert _render_pdfs(h) == {"rendered": 1, "failed": 0}
-    h.s3.put_object("test-bucket", key, json.dumps(answer))
-    assert _render_pdfs(h) == {"rendered": 0, "failed": 0}
-    assert list(_pdfs(h)) == [f"inso/pdfs/sdn/alert/{_sha('02_single_incident')}/{_sha('02_single_incident')}.pdf"]
-
-
-def test_an_answer_that_does_not_fit_the_current_schema_is_counted_as_failed(h):
-    h.folder.add("02_single_incident")
-    h.run()
-    (key,) = [k for k in h.s3.objects if k.startswith("extracted/")]
-    h.s3.put_object("test-bucket", key, json.dumps({"email_type": "OLD_TYPE"}))
-    assert _render_pdfs(h) == {"rendered": 0, "failed": 1}
 
 
 def test_a_run_of_the_signals_renders_no_pdf(h):
