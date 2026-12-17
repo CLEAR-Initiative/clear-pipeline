@@ -251,3 +251,34 @@ def test_a_leap_day_end_without_a_start_rolls_back_too():
 def test_a_leap_day_in_a_non_leap_report_year_is_still_impossible():
     with pytest.raises(InsoParseError, match="impossible incident date"):
         _dates(date(2025, 2, 25), start_day=29, start_month=2)
+
+
+COPIED_EN = "On 22 October, armed men robbed an NGO vehicle in Omdurman, Khartoum State. No casualties were reported."
+COPIED_FR = "Le 23 octobre, une explosion a été entendue à Kassala."
+
+
+def _signal_ids(name: str, *quotes: str) -> list[str]:
+    answer = _answer(name)
+    [incident] = answer["incidents"]
+    uncounted = {"killed": None, "injured": None, "killed_words": "", "injured_words": ""}
+    answer["incidents"] = [{**incident, **uncounted, "source_text": quote} for quote in quotes]
+    inputs = inso.build_inso_signal_inputs(
+        inso.parse(_eml(name)), inso.EmailAnswer.model_validate(answer), "source", inso.Country("sudan"),
+    )
+    return [i["externalId"].removeprefix(f"inso:{answer['serial']}:") for i in inputs]
+
+
+@pytest.mark.parametrize("name, copied", [("10_alert_update", COPIED_EN), ("11_alert_update_fr", COPIED_FR)])
+def test_an_incident_copied_from_the_initial_report_becomes_no_signal(name, copied):
+    [incident] = _answer(name)["incidents"]
+    assert _signal_ids(name, copied, incident["source_text"]) == ["2", "analysis"]
+
+
+def test_an_incident_quoted_partly_from_the_update_is_kept():
+    [incident] = _answer("10_alert_update")["incidents"]
+    assert _signal_ids("10_alert_update", f"{incident['source_text']} {COPIED_EN}") == ["1", "analysis"]
+
+
+def test_an_email_whose_incidents_all_come_from_the_initial_report_is_refused():
+    with pytest.raises(InsoParseError, match="initial report"):
+        _signal_ids("10_alert_update", COPIED_EN)

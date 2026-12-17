@@ -62,6 +62,7 @@ _THOUSANDS = re.compile(r"(?<=\d)[ ,.](?=\d{3}(?!\d))")
 _NONE_STATED = re.compile(
     r"\b(?:no|none|nobody|neither|nor|without|zero|unharmed|zéro|aucune?|personne|sans|ni|indemnes?)\b",
 )
+_INITIAL_REPORT = re.compile(r"^(?:initial report|rapport initial)\s*:?\s*$", re.IGNORECASE | re.MULTILINE)
 
 
 class InsoParseError(ValueError):
@@ -244,9 +245,21 @@ def _check_answer(report: InsoReport, answer: EmailAnswer) -> None:
             raise InsoParseError(f"incident {ordinal}: {e}") from e
 
 
+def _passages(incident: Incident) -> list[str]:
+    return re.split(r"(?<=[.!?:]) ", _squash(incident.source_text))
+
+
+def _only_in_initial_report(report: InsoReport, incident: Incident) -> bool:
+    heading = _INITIAL_REPORT.search(report.text)
+    if heading is None:
+        return False
+    before = _squash(report.text[:heading.start()])
+    return not any(passage in before for passage in _passages(incident))
+
+
 def _check_incident(incident: Incident, text: str) -> None:
     span = _squash(incident.source_text)
-    if not span or any(passage not in text for passage in re.split(r"(?<=[.!?:]) ", span)):
+    if not span or any(passage not in text for passage in _passages(incident)):
         raise InsoParseError("source_text is not verbatim from the email")
     _check_count("killed", incident.killed, _squash(incident.killed_words), span)
     _check_count("injured", incident.injured, _squash(incident.injured_words), span)
@@ -376,6 +389,9 @@ def build_inso_signal_inputs(
         **answer.model_dump(mode="json", exclude={"incidents", "analysis_text"}),
     }
     for ordinal, incident in enumerate(incidents, start=1):
+        if _only_in_initial_report(report, incident):
+            logger.info("[inso] %s dropped: it comes from the initial report", external_id(answer.serial, ordinal))
+            continue
         when = incident_dates(incident, answer.report_date or sent, sent)
         input_data: dict = {
             "sourceId": source_id,
@@ -409,6 +425,8 @@ def build_inso_signal_inputs(
         if harmed:
             input_data["casualties"] = sum(harmed)
         inputs.append(input_data)
+    if incidents and not inputs:
+        raise InsoParseError("every incident comes from the initial report")
     analysis_text = (answer.analysis_text or "").strip()
     if analysis_text:
         subject_hash = hashlib.sha256(report.subject.encode()).hexdigest()[:8]
