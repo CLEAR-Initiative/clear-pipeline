@@ -53,6 +53,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -197,6 +198,7 @@ class TruncatedResponseError(RuntimeError):
 _TIMEOUT_ERRORS: tuple[type[BaseException], ...] = (anthropic.APITimeoutError, openai.APITimeoutError)
 
 _STRUCTURED_RETRY_ERRORS: tuple[type[BaseException], ...] = (
+    ValidationError,
     anthropic.RateLimitError,
     anthropic.APIConnectionError,
     anthropic.InternalServerError,
@@ -501,6 +503,36 @@ def _forbids_forced_tool_choice(model: str) -> bool:
     return any(name in model for name in _MODELS_WITHOUT_FORCED_TOOL_CHOICE)
 
 
+_PARAMETER_BLOCK = re.compile(r'<parameter name="[^"]*">(.*?)</parameter>', re.DOTALL)
+
+
+def _unwrap_parameter_blocks(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _unwrap_parameter_blocks(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_unwrap_parameter_blocks(item) for item in value]
+    if not isinstance(value, str):
+        return value
+    items = _PARAMETER_BLOCK.findall(value)
+    if not items or _PARAMETER_BLOCK.sub("", value).strip():
+        return value
+    return [item.strip() for item in items]
+
+
+def _validate_with_parameter_repair(schema: type[TModel], payload: Any) -> TModel:
+    try:
+        return schema.model_validate(payload)
+    except ValidationError:
+        repaired = _unwrap_parameter_blocks(payload)
+        if repaired == payload:
+            raise
+        logger.warning(
+            "[LLM] %s tool call wrapped list fields in <parameter> blocks — repaired",
+            schema.__name__,
+        )
+        return schema.model_validate(repaired)
+
+
 class AnthropicProvider:
     """Native Anthropic implementation.
 
@@ -621,7 +653,7 @@ class AnthropicProvider:
 
         for block in response.content:
             if block.type == "tool_use" and block.name == tool["name"]:
-                return schema.model_validate(block.input)
+                return _validate_with_parameter_repair(schema, block.input)
 
         # Fallback: the model returned free text instead of the tool
         # (extremely rare with `tool_choice` forcing the tool). Try to
