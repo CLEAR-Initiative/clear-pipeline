@@ -756,17 +756,19 @@ def build_gx_source_assets(source: GXSource) -> list:
         code = getattr(source, "placement_country_code", None)
         if country is None:
             return
+        place_text = getattr(source, "placement_text", None)
         placed = 0
         for i in df.index:
+            signal_input = dict(df.at[i, "signalInput"] or {})
+            text = (place_text(signal_input) if place_text is not None else None) or df.at[i, "description"]
             placement = text_placement.plan_from_text(
-                df.at[i, "title"], df.at[i, "description"], country, code, log=context.log,
+                df.at[i, "title"], text, country, code, log=context.log,
             )
             if placement is None:
                 continue
             loc_id = text_placement.resolved_location_id(placement)
             if not loc_id:
                 continue
-            signal_input = dict(df.at[i, "signalInput"] or {})
             signal_input["locationId"] = loc_id
             df.at[i, "signalInput"] = signal_input
             if (dk := text_placement.district_key(placement)) is not None:

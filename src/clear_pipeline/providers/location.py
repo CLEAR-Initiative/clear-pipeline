@@ -128,6 +128,19 @@ def _country_scoped_locations(country: str) -> list[dict]:
     return scoped
 
 
+def containing_district(location_id: str | None) -> str | None:
+    if not location_id:
+        return None
+    by_id = {loc["id"]: loc for loc in _get_locations() if loc.get("id")}
+    node, seen = by_id.get(location_id), set()
+    while node is not None and node["id"] not in seen:
+        if (node.get("level") or 0) == 2:
+            return node["id"]
+        seen.add(node["id"])
+        node = by_id.get((node.get("parent") or {}).get("id") or "")
+    return None
+
+
 # Normalised admin-0 name → locations.id (cached in memory, like _locations_cache)
 _country_ids_cache: dict[str, str] | None = None
 

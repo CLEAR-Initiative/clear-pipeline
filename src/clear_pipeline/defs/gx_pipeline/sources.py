@@ -204,6 +204,9 @@ class Darfur24GXSource:
     def to_silver_input(self, record: Any, source_id: str) -> dict:
         return darfur24.build_darfur24_signal_input(record, source_id, self._resolve_location_id())
 
+    def placement_text(self, signal_input: dict) -> str | None:
+        return darfur24.article_text({"raw": (signal_input or {}).get("rawData")})
+
     def mark_seen(self, external_id: str) -> None:
         darfur24.mark_seen(external_id)
 

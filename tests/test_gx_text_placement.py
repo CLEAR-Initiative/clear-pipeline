@@ -15,13 +15,22 @@ def test_none_placement_is_treated_as_unresolved():
     assert text_placement.district_key(nowhere) is None
 
 
-def test_area_placement_overrides_location_and_sets_district():
+def test_area_placement_overrides_location_and_resolves_its_district(monkeypatch):
+    monkeypatch.setattr(text_placement, "containing_district", {"nyala": "south_darfur"}.get)
     area = Placement(location_id="nyala", placed_by=PlacedBy.AREA_CHOSEN, area_id="nyala")
     assert text_placement.resolved_location_id(area) == "nyala"
-    assert text_placement.district_key(area) == "nyala"
+    assert text_placement.district_key(area) == "south_darfur"
 
 
-def test_planned_landmark_falls_back_to_its_containing_area():
+def test_district_key_is_the_point_district_not_the_search_area(monkeypatch):
+    monkeypatch.setattr(text_placement, "containing_district", {"point-123": "real_district"}.get)
+    point = Placement(location_id="point-123", placed_by=PlacedBy.POINT, area_id="a_state")
+    assert text_placement.resolved_location_id(point) == "point-123"
+    assert text_placement.district_key(point) == "real_district"
+
+
+def test_planned_landmark_falls_back_to_its_containing_area(monkeypatch):
+    monkeypatch.setattr(text_placement, "containing_district", {"south_darfur": "south_darfur"}.get)
     landmark = Placement(
         location_id="placeholder", placed_by=PlacedBy.POINT, area_id="south_darfur",
         planned_landmark=PlannedLandmark(name="a-landmark", lat=0.0, lng=0.0, kind="facility"),
@@ -42,3 +51,13 @@ def test_darfur24_gx_source_places_from_text():
     assert Darfur24GXSource.places_from_text is True
     assert Darfur24GXSource.placement_country == "Sudan"
     assert Darfur24GXSource.placement_country_code == "sd"
+
+
+def test_darfur24_placement_text_uses_full_article_past_the_display_cutoff():
+    place = "Tawila"
+    raw_html = "<p>" + ("x " * 400) + place + " and more</p>"
+    signal_input = {"description": "x " * 200, "rawData": {"description": raw_html}}
+    text = Darfur24GXSource().placement_text(signal_input)
+    assert text is not None
+    assert place in text
+    assert len(text) > 500

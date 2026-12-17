@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 
 from clear_pipeline.defs.signals.placement import locate_from_text
-from clear_pipeline.providers.location import PlacedBy, Placement
+from clear_pipeline.providers.location import PlacedBy, Placement, containing_district
 
 logger = logging.getLogger(__name__)
 
@@ -44,4 +44,4 @@ def resolved_location_id(placement: Placement) -> str | None:
 def district_key(placement: Placement) -> str | None:
     if placement.placed_by not in _RESOLVED:
         return None
-    return placement.area_id or placement.location_id
+    return containing_district(_best_location_id(placement))
