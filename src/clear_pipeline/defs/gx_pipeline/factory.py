@@ -402,7 +402,6 @@ def build_gx_source_assets(source: GXSource) -> list:
             signal_input["rawS3Key"] = bronze_row["s3Key"]
             intake = IntakeRecord.from_signal_input(
                 signal_input, external_id=ext_id, source=src,
-                published_at=bronze_row["publishedAt"],
             )
             signal_input = intake.to_signal_input()
 
@@ -412,7 +411,7 @@ def build_gx_source_assets(source: GXSource) -> list:
             rows.append({
                 "externalId": ext_id,
                 "signalId": sid,
-                "publishedAt": bronze_row["publishedAt"],
+                "publishedAt": intake.published_at,
                 "title": intake.title,
                 "description": intake.lead,
                 "severity": intake.severity,
