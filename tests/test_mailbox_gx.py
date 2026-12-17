@@ -639,11 +639,6 @@ def test_a_source_without_silver_hooks_gets_no_extract_asset(h):
     assert "fake_mailbox_extract" not in names
 
 
-def test_the_iom_dtm_newsletter_quarantines_every_email_until_its_parser_ships():
-    with pytest.raises(Quarantined, match="no parser yet"):
-        IomDtmNewsletterGXSource().parse(b"")
-
-
 def test_the_iom_dtm_newsletter_is_published_when_our_mailbox_received_it():
     raw = (
         b"Received: from smtp-4-9001.mail.infomaniak.ch by mda-3-0433.mail.infomaniak.ch; Thu, 10 Dec 2026 14:42:23 +0100\r\n"

@@ -231,7 +231,7 @@ _DRAIN_SEVERITY_WRITE_ATTEMPTS = 3
 
 
 def _drain_time_severity_sources() -> frozenset[str]:
-    names = [settings.sudan_war_x_source_name]
+    names = [settings.sudan_war_x_source_name, settings.iom_dtm_newsletter_source_name]
     names.extend(
         n.strip()
         for n in settings.manual_trusted_source_names.split(",")

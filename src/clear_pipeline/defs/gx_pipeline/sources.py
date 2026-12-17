@@ -17,6 +17,7 @@ from clear_pipeline.providers import (
     idmc,
     inso,
     iom_dtm_flash_alerts,
+    iom_dtm_newsletter,
     newsletter_mailbox,
     sudan_witness,
 )
@@ -569,8 +570,11 @@ class InsoGXSource(MailboxGXSource):
 @dataclass
 class IomDtmNewsletterGXSource(MailboxGXSource):
     poll_interval_minutes: int = settings.iom_dtm_newsletter_poll_interval_minutes
+    extraction_version: str = iom_dtm_newsletter.NEWSLETTER_PROMPT_VERSION
+    _country_id: str | None = field(default=None, repr=False)
 
-    id_prefix = "iom_dtm_newsletter:"
+    id_prefix = iom_dtm_newsletter.ID_PREFIX
+    resolves_district = False
 
     @property
     def api_source_name(self) -> str:
@@ -596,13 +600,40 @@ class IomDtmNewsletterGXSource(MailboxGXSource):
         return newsletter_mailbox.received_at(record["raw"])
 
     def parse(self, raw: bytes) -> Any:
-        raise Quarantined("no parser yet")
+        try:
+            return iom_dtm_newsletter.parse(raw)
+        except iom_dtm_newsletter.NewsletterError as e:
+            raise Quarantined(f"parse: {e}") from e
 
     def api_source_id(self) -> str:
         return get_source_id_by_name(self.api_source_name)
 
+    def _sudan_id(self) -> str:
+        if self._country_id is None:
+            country = inso.match_country(iom_dtm_newsletter.COUNTRY, get_locations_by_level(0))
+            if country is None:
+                raise Quarantined(f"country {iom_dtm_newsletter.COUNTRY!r} matches no country location")
+            self._country_id = country.location_id
+        return self._country_id
+
     def to_silver_input(self, record: Any, source_id: str) -> dict:
-        raise NotImplementedError("no parser yet")
+        raise NotImplementedError("the IOM DTM newsletter can skip an email: the factory calls to_silver_inputs")
+
+    def extract(self, record: Any) -> dict:
+        try:
+            return iom_dtm_newsletter.read_newsletter(record).model_dump(mode="json")
+        except (
+            iom_dtm_newsletter.NewsletterError,
+            EmptyResponseError,
+            TruncatedResponseError,
+            UnusableResponseError,
+            ValidationError,
+        ) as e:
+            raise Quarantined(f"extraction: {e}") from e
+
+    def to_silver_inputs(self, record: Any, source_id: str, extraction: dict) -> list[dict]:
+        answer = iom_dtm_newsletter.NewsletterAnswer.model_validate(extraction)
+        return iom_dtm_newsletter.build_signal_inputs(record, answer, source_id, self._sudan_id())
 
 
 GX_SOURCES: list[GXSource] = [
