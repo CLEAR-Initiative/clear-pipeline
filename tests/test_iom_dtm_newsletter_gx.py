@@ -9,7 +9,7 @@ from clear_pipeline.defs.gx_pipeline import sources
 from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets
 from clear_pipeline.defs.gx_pipeline.sources import IomDtmNewsletterGXSource
 from clear_pipeline.defs.signals import connectors, stages
-from clear_pipeline.defs.signals.connectors import CONNECTORS_BY_SOURCE
+from clear_pipeline.defs.signals.connectors import CONNECTORS_BY_SOURCE, IomDtmNewsletterConnector
 from clear_pipeline.providers import iom_dtm_newsletter, newsletter_mailbox
 from clear_pipeline.providers.llm import UnusableResponseError
 from clear_pipeline.providers.location import PlacedBy, Placement
@@ -44,7 +44,9 @@ FOCUSED = {"email_type": "FOCUSED", "displacements": []}
 OTHER = {"email_type": "OTHER", "displacements": []}
 
 
-def _eml(subject: str = SUBJECT, campaign: str | None = "mailchimpabc123.0011223344", uid: int = 1) -> bytes:
+def _eml(
+    subject: str = SUBJECT, campaign: str | None = "mailchimpabc123.0011223344", uid: int = 1, extra: str = "",
+) -> bytes:
     msg = EmailMessage()
     msg["Authentication-Results"] = "mx.example; dkim=pass header.d=displacement.example"
     msg["Received"] = "by mx.example; Wed, 09 Dec 2026 18:00:00 +0000"
@@ -56,7 +58,7 @@ def _eml(subject: str = SUBJECT, campaign: str | None = "mailchimpabc123.0011223
         msg["X-Campaign"] = campaign
     msg.set_content("plain")
     body = PARAGRAPH.replace("previously reported incident", '<a href="https://x.example">previously reported incident</a>')
-    msg.add_alternative(f"<html><body><p>Early Warning</p><p>{body}</p><p>Disclaimer.</p></body></html>", subtype="html")
+    msg.add_alternative(f"<html><body><p>Early Warning</p><p>{body}</p><p>{extra}</p><p>Disclaimer.</p></body></html>", subtype="html")
     return msg.as_bytes()
 
 
@@ -150,7 +152,7 @@ def test_a_focused_flash_alert_is_skipped_without_quarantine(h):
 
 @pytest.mark.parametrize(("answer", "reason"), [
     (OTHER, "email type OTHER is not handled"),
-    (FOCUSED, "read as a Focused Flash Alert"),
+    (FOCUSED, "read as FOCUSED, but the subject is"),
     ({**EARLY_WARNING, "displacements": [DISPLACEMENT, DISPLACEMENT]}, "expected one displacement, got 2"),
     ({**EARLY_WARNING, "displacements": []}, "expected one displacement, got 0"),
     (UnusableResponseError("no usable answer"), "no usable answer"),
@@ -163,24 +165,48 @@ def test_an_email_we_do_not_handle_is_quarantined(h, answer, reason):
 
 
 @pytest.mark.parametrize(("change", "reason"), [
-    ({"individuals": 1186}, "individuals 1186 is not in source_text"),
+    ({"individuals": 1186}, "individuals 1186, but the email states [1185]"),
     ({"individuals": None}, "no number of people or households"),
-    ({"households": 200}, "households 200 is not in source_text"),
+    ({"individuals": 2026}, "individuals 2026, but the email states [1185]"),
+    ({"individuals": None, "households": 1185}, "individuals None, but the email states [1185]"),
+    ({"households": 200}, "households 200, but the email states []"),
     ({"source_text": "An invented sentence about 1,185 individuals."}, "not verbatim"),
     ({"origin": "Elsewhere"}, "origin 'Elsewhere' is not in source_text"),
     ({"origin": " "}, "no origin"),
     ({"cause": "floods"}, "cause 'floods' is not in source_text"),
     ({"destinations": ["Elsewhere"]}, "destinations 'Elsewhere' is not in source_text"),
-    ({"start_date": "2026-12-05", "end_date": None}, "date 2026-12-05 is not in source_text"),
+    ({"start_date": "2026-12-05", "end_date": None}, "but source_text states [(7, 12), (8, 12)]"),
     ({"start_date": "2026-12-08", "end_date": "2026-12-07"}, "before it starts"),
     ({"start_date": "2027-12-07", "end_date": None}, "does not fit an email sent on"),
     ({"start_date": None}, "has no start date"),
+    ({"start_date": None, "end_date": None}, "but source_text states [(7, 12), (8, 12)]"),
+    ({"end_date": None}, "but source_text states [(7, 12), (8, 12)]"),
+    ({"start_date": "2026-12-06", "end_date": None}, "but source_text states [(7, 12), (8, 12)]"),
+    ({"start_date": "2026-11-07", "end_date": "2026-11-08"}, "but source_text states [(7, 12), (8, 12)]"),
 ])
 def test_an_answer_the_email_does_not_support_is_quarantined(h, change, reason):
     answer = {**EARLY_WARNING, "displacements": [{**DISPLACEMENT, **change}]}
     assert not h.run(_eml(), answer=answer).success
     (stored,) = h.quarantine_reasons()
     assert reason in stored
+    assert h.created == []
+
+
+@pytest.mark.parametrize("subject", [
+    "DTM Sudan Focused Flash Alert: Test Region (update 09)", "DTM Sudan Cross-Border Monitoring Report (7)",
+])
+def test_another_type_read_as_an_early_warning_is_quarantined(h, subject):
+    assert not h.run(_eml(subject), answer=EARLY_WARNING).success
+    (stored,) = h.quarantine_reasons()
+    assert "read as EARLY_WARNING, but the subject is" in stored
+    assert h.created == []
+
+
+def test_a_second_displacement_the_model_missed_is_quarantined(h):
+    extra = "On 8 December 2026, 300 individuals were displaced from Thirdville locality due to floods."
+    assert not h.run(_eml(extra=extra), answer=EARLY_WARNING).success
+    (stored,) = h.quarantine_reasons()
+    assert "individuals 1185, but the email states [300, 1185]" in stored
     assert h.created == []
 
 
@@ -200,7 +226,7 @@ def test_a_quarantined_email_becomes_a_signal_on_replay(h):
 
 
 def test_the_drain_locates_the_signal_from_its_text_inside_sudan():
-    connector = CONNECTORS_BY_SOURCE["iom-dtm-newsletter"]
+    connector = IomDtmNewsletterConnector()
     created = {
         "id": "sig-1", "externalId": "iom_dtm_newsletter:0011223344:1", "title": SUBJECT, "description": PARAGRAPH,
         "publishedAt": "2026-12-09T17:17:40+00:00", "countries": [{"id": "loc-sd", "name": "Sudan", "pCode": "SD"}],
@@ -210,5 +236,6 @@ def test_the_drain_locates_the_signal_from_its_text_inside_sudan():
     locate.assert_called_once_with(SUBJECT, PARAGRAPH, "Sudan", country_code="sd", plan=False)
 
 
-def test_the_drain_scores_the_severity():
+def test_the_drain_knows_the_source_and_scores_its_severity():
+    assert isinstance(CONNECTORS_BY_SOURCE["iom-dtm-newsletter"], IomDtmNewsletterConnector)
     assert "iom-dtm-newsletter" in stages._drain_time_severity_sources()
