@@ -159,6 +159,14 @@ class Darfur24GXSource:
 
     id_prefix = darfur24.ID_PREFIX
 
+    # C-2174: resolve each article's location from its text in `_geo` (free-text
+    # branch of the shared placement hook), the way the legacy drain does with
+    # `Darfur24Connector.locate`. Without this the GX adapter pins every article
+    # to the country L0 row (`_resolve_location_id`).
+    places_from_text: ClassVar[bool] = True
+    placement_country: ClassVar[str] = settings.darfur24_default_country
+    placement_country_code: ClassVar[str] = settings.darfur24_country_code
+
     @property
     def source(self) -> str:
         return settings.darfur24_source_name
