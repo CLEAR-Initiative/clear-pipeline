@@ -119,9 +119,11 @@ def _build_query(requirement: str, fc: FrameContext | None) -> str:
     return " ".join(p for p in parts if p).strip()
 
 
-_DIRECTIONAL_PREFIXES = frozenset(
-    {"south", "north", "west", "east", "central", "southern", "northern", "western", "eastern"}
-)
+_SIBLING_COUNTRIES = frozenset({
+    "south sudan", "south korea", "north korea", "south africa",
+    "central african republic", "equatorial guinea", "guinea-bissau",
+    "papua new guinea",
+})
 
 
 def _mentions_place(text: str, place_terms: tuple[str, ...]) -> bool:
@@ -129,11 +131,14 @@ def _mentions_place(text: str, place_terms: tuple[str, ...]) -> bool:
         return True
     low = text.lower()
     terms = {t.lower() for t in place_terms if t}
+    sibling_spans = [
+        (m.start(), m.end())
+        for sib in _SIBLING_COUNTRIES if sib not in terms
+        for m in re.finditer(rf"\b{re.escape(sib)}\b", low)
+    ]
     for term in terms:
         for m in re.finditer(rf"\b{re.escape(term)}\b", low):
-            preceding = low[: m.start()].split()
-            prev_word = preceding[-1] if preceding else ""
-            if prev_word in _DIRECTIONAL_PREFIXES and f"{prev_word} {term}" not in terms:
+            if any(a <= m.start() and m.end() <= b for a, b in sibling_spans):
                 continue
             return True
     return False

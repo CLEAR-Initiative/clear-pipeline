@@ -190,6 +190,22 @@ def test_fill_gap_rejects_a_sibling_country_that_embeds_the_target():
     assert not any("South Sudan" in t for t in texts)
 
 
+def test_fill_gap_keeps_regions_within_the_target_country():
+    def _search(query, **k):
+        return [BraveResult(url="https://who.int/s", title="WHO", snippets=["q"], site_name="WHO")]
+
+    provider = _FakeProvider(GapFillLLM(
+        value=["Northern Sudan faces food shortages [R1]", "Central Sudan reported displacement [R1]"],
+        confidence=0.6, status="resolved",
+    ))
+    fc = FrameContext(scope_label="Sudan", place_terms=("Sudan",), period="2026")
+    res = fill_gap(requirement="q", provider=provider, search=_search, frame_context=fc)
+    texts = [f.text for f in res.value]
+    assert len(texts) == 2
+    assert any("Northern Sudan" in t for t in texts)
+    assert any("Central Sudan" in t for t in texts)
+
+
 def test_fill_gap_keeps_a_directional_area_that_is_a_place_term():
     def _search(query, **k):
         return [BraveResult(url="https://who.int/s", title="WHO", snippets=["q"], site_name="WHO")]
