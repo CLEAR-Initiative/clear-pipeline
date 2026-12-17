@@ -617,7 +617,7 @@ class IomDtmNewsletterGXSource(MailboxGXSource):
         return self._country_id
 
     def to_silver_input(self, record: Any, source_id: str) -> dict:
-        raise NotImplementedError("the IOM DTM newsletter can skip an email: the factory calls to_silver_inputs")
+        raise NotImplementedError("the IOM DTM newsletter reads an extraction: the factory calls to_silver_inputs")
 
     def extract(self, record: Any) -> dict:
         try:

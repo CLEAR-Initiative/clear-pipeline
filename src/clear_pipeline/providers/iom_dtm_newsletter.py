@@ -1,4 +1,3 @@
-import logging
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -25,7 +24,6 @@ __all__ = [
     "read_newsletter",
 ]
 
-logger = logging.getLogger(__name__)
 
 ID_PREFIX = "iom_dtm_newsletter:"
 COUNTRY = "Sudan"
@@ -121,7 +119,7 @@ def _check_answer(newsletter: Newsletter, answer: NewsletterAnswer) -> None:
     if "flash alert" not in subject or ("focused" in subject) != (answer.email_type == "FOCUSED"):
         raise NewsletterError(f"read as {answer.email_type}, but the subject is {newsletter.subject!r}")
     if answer.email_type == "FOCUSED":
-        return
+        raise NewsletterError("email type FOCUSED is not handled")
     if len(answer.displacements) != 1:
         raise NewsletterError(f"expected one displacement, got {len(answer.displacements)}")
     _check_displacement(newsletter, answer.displacements[0])
@@ -180,9 +178,6 @@ def _check_dates(displacement: Displacement, span: str, sent: date) -> None:
 def build_signal_inputs(
     newsletter: Newsletter, answer: NewsletterAnswer, source_id: str, country_id: str,
 ) -> list[dict]:
-    if answer.email_type == "FOCUSED":
-        logger.info("[iom_dtm_newsletter] %s skipped: Focused Flash Alert", newsletter.campaign_id)
-        return []
     (displacement,) = answer.displacements
     signal: dict = {
         "sourceId": source_id,

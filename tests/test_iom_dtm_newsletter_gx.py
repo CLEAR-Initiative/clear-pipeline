@@ -145,9 +145,11 @@ def test_the_same_newsletter_received_twice_has_one_signal_id(h):
     assert {signal["externalId"] for signal in h.created} == {"iom_dtm_newsletter:0011223344:1"}
 
 
-def test_a_focused_flash_alert_is_skipped_without_quarantine(h):
-    assert h.run(_eml("DTM Sudan Focused Flash Alert: Test Region (update 09)"), answer=FOCUSED).success
-    assert (h.created, h.quarantine_reasons()) == ([], [])
+def test_a_focused_flash_alert_is_quarantined(h):
+    assert not h.run(_eml("DTM Sudan Focused Flash Alert: Test Region (update 09)"), answer=FOCUSED).success
+    (stored,) = h.quarantine_reasons()
+    assert "email type FOCUSED is not handled" in stored
+    assert h.created == []
 
 
 @pytest.mark.parametrize(("answer", "reason"), [

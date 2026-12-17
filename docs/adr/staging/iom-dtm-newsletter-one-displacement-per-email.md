@@ -3,18 +3,20 @@ status: staging
 date: 2026-12-17
 ---
 
-# An IOM DTM newsletter email gives one Signal, or none
+# An IOM DTM newsletter email gives one Signal, or goes to quarantine
 
-The newsletter carries several types of email. These rules are temporary. They
-hold until the Data Coordinator answers which types become Signals and how to
-treat an email with several displacements
-([Exponential #1965](https://www.exponential.im/w/clear/products/clear/tickets/1965)).
+The newsletter carries several types of email. Only the Early Warning Flash Alerts
+become Signals ([D-0370](https://www.exponential.im/w/clear/decisions/d/cmxrpk3sc003fjq07e08efgu3),
+proposed). D-0370 sends the Focused Flash Alerts and the Cross-Border Monitoring
+Reports to analysis. Until we know if CLEAR already has them from ReliefWeb
+([Exponential #2201](https://www.exponential.im/w/clear/products/clear/tickets/2201)),
+both stay in quarantine, so no email is lost.
 
 | Email | Result |
 |---|---|
 | Early Warning Flash Alert with one displacement | One Signal |
 | Early Warning Flash Alert with two or more displacements | Quarantine |
-| Focused Flash Alert | No Signal, no quarantine: the `iom_dtm_flash_alerts` source already gives it |
+| Focused Flash Alert, Cross-Border Monitoring Report | Quarantine, until #2201 is done |
 | Any other type | Quarantine, until code handles the type |
 
 A displacement is one group of people with its own number. One number for several
