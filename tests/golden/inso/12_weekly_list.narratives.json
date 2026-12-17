@@ -1,0 +1,37 @@
+{
+  "A drone strike hit a market in El Fasher. Three civilians were killed and 12 were injured.": {
+    "source_text": "",
+    "description": "",
+    "relevance": "RELEVANT",
+    "rationale": "",
+    "title": "Drone strike on market in El Fasher",
+    "event_type": "air / drone strike",
+    "severity": 4,
+    "killed": 3,
+    "killed_words": "Three",
+    "injured": 12,
+    "injured_words": "12"
+  },
+  "Armed men robbed an NGO vehicle in Omdurman.": {
+    "source_text": "",
+    "description": "",
+    "relevance": "RELEVANT",
+    "rationale": "",
+    "title": "Armed men rob NGO vehicle in Omdurman",
+    "event_type": "looting / property destruction",
+    "severity": 2
+  },
+  "Shelling damaged a fuel depot in Nyala. No casualties were reported.": {
+    "source_text": "",
+    "description": "",
+    "relevance": "RELEVANT",
+    "rationale": "",
+    "title": "Shelling of fuel depot in Nyala",
+    "event_type": "shelling / artillery / missile attack",
+    "severity": 3,
+    "killed": 0,
+    "killed_words": "No",
+    "injured": 0,
+    "injured_words": "No"
+  }
+}

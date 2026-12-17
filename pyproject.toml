@@ -50,6 +50,7 @@ dependencies = [
     "prometheus-client>=0.26.0",
     "polars-iceberg>=0.1.1",
     "weasyprint>=70.0",
+    "openpyxl>=3.1.5",
 ]
 
 [dependency-groups]

@@ -10,6 +10,7 @@ from pydantic import Field
 from clear_pipeline.defs.gx_pipeline import iceberg_events, iceberg_signals
 from clear_pipeline.defs.gx_pipeline.gx_utils import validate_dataframe
 from clear_pipeline.defs.gx_pipeline.signal_ids import InvalidExternalId, mint
+from clear_pipeline.defs.gx_pipeline.silver_batch import SilverBatch
 from clear_pipeline.defs.gx_pipeline.sources import GXSource, Quarantined
 from clear_pipeline.defs.run_limits import max_runtime_tags
 from clear_pipeline.defs.signals import lake
@@ -107,8 +108,10 @@ def build_gx_source_assets(source: GXSource) -> list:
     replay_record = getattr(source, "replay_record", None)
     to_silver_inputs = getattr(source, "to_silver_inputs", None)
     extract = getattr(source, "extract", None)
-    if extract is not None and to_silver_inputs is None:
-        raise TypeError(f"{src}: `extract` needs `to_silver_inputs` to receive its answer")
+    resume = getattr(source, "resume", None)
+    to_silver_batch = getattr(source, "to_silver_batch", None)
+    if extract is not None and to_silver_inputs is None and to_silver_batch is None:
+        raise TypeError(f"{src}: `extract` needs `to_silver_inputs` or `to_silver_batch` to receive its answer")
 
     def _quarantine(s3, bucket: str, key: str, body: bytes, meta: dict, reason: str, stage: str) -> tuple[str, str | None]:
         q_key = key.replace("raw/", "quarantine/", 1)
@@ -298,7 +301,11 @@ def build_gx_source_assets(source: GXSource) -> list:
                     src, bronze_row["publishedAt"], bronze_row["externalId"],
                     layer="extracted", revision=source.extraction_version,
                 )
-                if lake.read_json(s3, bucket, key) is not None:
+                stored = lake.read_json(s3, bucket, key)
+                if stored is not None:
+                    resumed = resume(stored) if resume is not None else None
+                    if resumed is not None:
+                        lake.write_json(s3, bucket, key, resumed)
                     reused += 1
                 else:
                     raw = s3.get_object(Bucket=bucket, Key=bronze_row["s3Key"])["Body"].read()
@@ -319,6 +326,20 @@ def build_gx_source_assets(source: GXSource) -> list:
 
         extract_assets.append(_extract)
 
+    def _silver_batch(s3, bucket: str, bronze_row: dict, raw: bytes, source_id: str, seen: dict[str, dict]) -> SilverBatch:
+        record = source.parse(raw)
+        args = (lake.read_json(s3, bucket, bronze_row["extractionKey"]),) if extract is not None else ()
+        if to_silver_batch is not None:
+            batch = to_silver_batch(record, source_id, *args, seen)
+        elif to_silver_inputs is not None:
+            batch = SilverBatch(to_silver_inputs(record, source_id, *args))
+        else:
+            return SilverBatch([source.to_silver_input(record, source_id)])
+        duplicates = sorted({signal["externalId"] for signal in batch.inputs} & seen.keys())
+        if duplicates:
+            raise Quarantined(f"externalId(s) {duplicates} already produced in this batch")
+        return batch
+
     @dg.asset(
         name=f"{src}_silver",
         group_name=group,
@@ -333,26 +354,28 @@ def build_gx_source_assets(source: GXSource) -> list:
         s3, bucket = _s3()
 
         silver_inputs: list[tuple[dict, dict, str]] = []
-        seen: set[str] = set()
-        quarantined = files_failed = 0
+        seen: dict[str, dict] = {}
+        quarantined = files_failed = rows_refused = 0
         held = set(lake.list_keys(s3, bucket, f"quarantine/{src}/"))
         for bronze_row in bronze_df.to_dict("records"):
             raw = s3.get_object(Bucket=bucket, Key=bronze_row["s3Key"])["Body"].read()
             try:
-                record = source.parse(raw)
-                if to_silver_inputs is None:
-                    batch = [(source.to_silver_input(record, source_id), bronze_row["externalId"])]
-                else:
-                    args = (lake.read_json(s3, bucket, bronze_row["extractionKey"]),) if extract is not None else ()
-                    batch = [(si, si["externalId"]) for si in to_silver_inputs(record, source_id, *args)]
-                    duplicates = sorted({ext_id for _, ext_id in batch} & seen)
-                    if duplicates:
-                        raise Quarantined(f"externalId(s) {duplicates} already produced in this batch")
+                silver_batch = _silver_batch(s3, bucket, bronze_row, raw, source_id, seen)
             except Quarantined as e:
                 files_failed += _quarantine_record(context, s3, bucket, bronze_row, raw, e, "silver")
                 quarantined += 1
                 continue
-            seen.update(ext_id for _, ext_id in batch)
+            fans_out = to_silver_batch is not None or to_silver_inputs is not None
+            batch = [(si, si["externalId"] if fans_out else bronze_row["externalId"]) for si in silver_batch.inputs]
+            seen.update({ext_id: si for si, ext_id in batch})
+            refused = silver_batch.refused
+            if refused:
+                error = Quarantined(f"{len(refused)} row(s) refused, see refusedRows: {', '.join(refused)}")
+                files_failed += _quarantine_record(
+                    context, s3, bucket, bronze_row, raw, error, "silver", refusedRows=refused,
+                )
+                quarantined += 1
+                rows_refused += len(refused)
             q_sidecar = lake.sidecar_key(bronze_row["s3Key"].replace("raw/", "quarantine/", 1))
             if q_sidecar in held:
                 q_meta = lake.read_json(s3, bucket, q_sidecar) or {}
@@ -364,7 +387,7 @@ def build_gx_source_assets(source: GXSource) -> list:
                 text_pending = (settings.router_context_active or settings.router_gate_active) and any(
                     envelope.get("analysis") for envelope in envelopes.values()
                 )
-                lake.write_json(s3, bucket, q_sidecar, {**q_meta, "incidents": signals, "textPending": text_pending})
+                lake.write_json(s3, bucket, q_sidecar, {**q_meta, "incidents": signals, "textPending": text_pending, "refusedRows": refused})
             silver_inputs.extend((bronze_row, signal_input, ext_id) for signal_input, ext_id in batch)
 
         rows: list[dict] = []
@@ -401,7 +424,7 @@ def build_gx_source_assets(source: GXSource) -> list:
             })
 
         context.add_output_metadata({
-            "rows": len(rows), "quarantined": quarantined, "id_failed": id_failed,
+            "rows": len(rows), "quarantined": quarantined, "rows_refused": rows_refused, "id_failed": id_failed,
             **_file_counts(files_failed=files_failed),
         })
         if not rows:
@@ -1030,6 +1053,16 @@ def build_gx_source_assets(source: GXSource) -> list:
             for row in rows if (key := (row["signalInput"] or {}).get("rawS3Key"))
         }
 
+    def _hold_reason(signals_table, q_meta: dict, waiting_ids: set[str]) -> str | None:
+        if q_meta.get("textPending"):
+            return "its text is not stored yet"
+        if q_meta.get("refusedRows"):
+            return "it has refused rows"
+        incidents = q_meta.get("incidents") or []
+        in_gold = {row["externalId"] for row in iceberg_signals.signals_by_external_ids(signals_table, incidents)}
+        missing = [ext_id for ext_id in incidents if ext_id not in in_gold or ext_id in waiting_ids]
+        return f"{missing} have no Signal yet" if missing else None
+
     def _release_quarantine(context, signals_table, todo: dict[str, list[dict]], pushed: list[dict]) -> None:
         s3, bucket = _s3()
         held = lake.list_keys(s3, bucket, f"quarantine/{src}/")
@@ -1048,19 +1081,10 @@ def build_gx_source_assets(source: GXSource) -> list:
         }
         landed = (copies.keys() & {_record_prefix(q_key) for q_key in held_records}) - _quarantine_prefixes(waiting)
         for prefix, q_key in copies.items():
-            if prefix not in landed:
-                continue
-            q_meta = sidecars.get(q_key, {})
-            if q_meta.get("textPending"):
+            reason = _hold_reason(signals_table, sidecars.get(q_key, {}), waiting_ids) if prefix in landed else None
+            if reason:
                 landed.discard(prefix)
-                context.log.info("[%s push] keeps %s in quarantine: its text is not stored yet", src, q_key)
-                continue
-            incidents = q_meta.get("incidents") or []
-            in_gold = {row["externalId"] for row in iceberg_signals.signals_by_external_ids(signals_table, incidents)}
-            missing = [ext_id for ext_id in incidents if ext_id not in in_gold or ext_id in waiting_ids]
-            if missing:
-                landed.discard(prefix)
-                context.log.info("[%s push] keeps %s in quarantine: %s have no Signal yet", src, q_key, missing)
+                context.log.info("[%s push] keeps %s in quarantine: %s", src, q_key, reason)
         released = (*landed, *(lake.files_prefix(copies[prefix]) for prefix in landed))
         for key in held:
             if key.startswith(released):
