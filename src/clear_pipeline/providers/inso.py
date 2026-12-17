@@ -356,6 +356,7 @@ def external_id(serial: str, ordinal: int) -> str:
 @dataclass(frozen=True)
 class Country:
     location_id: str
+    pcode: str | None = None
 
 
 def _normalise_country(name: str) -> str:
@@ -373,7 +374,7 @@ def match_country(country_raw: str, l0s: list[dict]) -> Country | None:
         matches = [loc for loc in named if _normalise_country(loc["name"]) == wanted]
     if len(matches) != 1:
         return None
-    return Country(location_id=matches[0]["id"])
+    return Country(location_id=matches[0]["id"], pcode=matches[0].get("pCode"))
 
 
 def build_inso_signal_inputs(

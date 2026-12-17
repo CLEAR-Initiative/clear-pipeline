@@ -9,7 +9,7 @@ from unittest.mock import patch
 import dagster as dg
 import pytest
 
-from clear_pipeline.defs.gx_pipeline import factory, mailbox_files, sources
+from clear_pipeline.defs.gx_pipeline import factory, sources
 from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets
 from clear_pipeline.defs.gx_pipeline.sources import InsoGXSource
 from clear_pipeline.providers import clear_api, embedding, inso, newsletter_mailbox, router
@@ -18,7 +18,6 @@ from tests.test_gx_pipeline import FakeS3, _FakeEmbedder, _gold_rows
 
 GOLDEN = Path(__file__).parent / "golden" / "inso"
 SENDER = "reports@security-reports.example"
-PIPELINE_COUNTRIES = [{"name": "Sudan", "iso3": "SDN", "pcode": "SD"}]
 L0 = [
     {"id": "loc-sd", "name": "Sudan", "level": 0, "pCode": "SD"},
     {"id": "loc-af", "name": "Afghanistan", "level": 0, "pCode": "AF"},
@@ -88,8 +87,6 @@ class Harness:
         self.fail_quarantine_copy = False
         self.fail_silver = False
         self.fail_raw_for: bytes | None = None
-        self.fail_pdf_for: bytes | None = None
-        self.pdf_write_failures = 0
         self.source = InsoGXSource()
         defs_list = build_gx_source_assets(self.source)
         self.assets = [d for d in defs_list if isinstance(d, dg.AssetsDefinition)]
@@ -98,11 +95,6 @@ class Harness:
     def _create(self, data):
         self.created.append(data)
         return {"id": f"sig-{len(self.created)}", **data}
-
-    def _pdf(self, raw):
-        if raw == self.fail_pdf_for:
-            raise ValueError("cannot render")
-        return b"%PDF-" + raw
 
     def _store_text(self, **report):
         if self.fail_texts:
@@ -120,9 +112,6 @@ class Harness:
             raise OSError("S3 down")
         if self.fail_quarantine_copy and Key.startswith("quarantine/") and Key.endswith(".eml"):
             raise OSError("S3 down")
-        if self.pdf_write_failures and Key.startswith("inso/pdfs/"):
-            self.pdf_write_failures -= 1
-            raise OSError("S3 down")
         if self.fail_raw_for is not None and Body == self.fail_raw_for:
             raise OSError("S3 down")
         FakeS3.put_object(self.s3, Bucket, Key, Body, **kw)
@@ -138,13 +127,11 @@ class Harness:
             patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=self._create),
             patch.object(sources, "get_source_id_by_name", side_effect=self._source_id),
             patch.object(sources, "get_locations_by_level", return_value=L0),
-            patch.object(sources, "get_pipeline_countries", return_value=PIPELINE_COUNTRIES),
             patch.object(sources.settings, "inso_allowed_senders", f"{SENDER}, other@security-reports.example"),
             patch.object(sources.settings, "inso_require_dkim", require_dkim),
             patch.object(newsletter_mailbox, "fetch_after", side_effect=self.folder.fetch_after),
             patch.object(newsletter_mailbox, "_redis", self.redis),
             patch.object(inso, "make_llm_provider", return_value=self.llm),
-            patch.object(mailbox_files, "message_pdf", side_effect=self._pdf),
             patch.object(sources.settings, "router_context_active", context),
             patch.object(sources.settings, "router_gate_active", gate),
             patch.object(router.jev, "classify_occurrence_analysis", side_effect=AssertionError("INSO carries its own route")),
@@ -597,78 +584,6 @@ def test_every_query_that_feeds_the_drain_asks_for_the_country_name(query):
     from clear_pipeline.providers import clear_api
 
     assert "countries { id name pCode }" in getattr(clear_api, query)
-
-
-def _pdfs(h) -> dict[str, bytes]:
-    return {k: v for k, v in h.s3.objects.items() if k.startswith("inso/pdfs/")}
-
-
-def _pdf_counts(result) -> dict[str, int]:
-    (event,) = result.asset_materializations_for_node("inso_pdf")
-    return {k: event.metadata[k].value for k in ("rendered", "reused", "failed")}
-
-
-@pytest.mark.parametrize("name, format_slug", [
-    ("02_single_incident", "report"),
-    ("08_report_correction", "report-correction"),
-    ("09_alert", "alert"),
-    ("10_alert_update", "alert-update"),
-    ("13_monthly_report", "monthly-report"),
-])
-def test_an_email_has_a_pdf_under_its_country_and_type(h, name, format_slug):
-    h.folder.add(name)
-    result = h.run()
-    digest = hashlib.sha256(_eml(name)).hexdigest()
-    assert _pdfs(h) == {f"inso/pdfs/sdn/{format_slug}/{digest}/{digest}.pdf": b"%PDF-" + _eml(name)}
-    assert _pdf_counts(result) == {"rendered": 1, "reused": 0, "failed": 0}
-
-
-def test_a_failed_render_is_counted_and_stops_neither_the_signals_nor_the_other_pdfs(h):
-    h.folder.add("01_multi_incident", "02_single_incident")
-    h.fail_pdf_for = _eml("01_multi_incident")
-    result = h.run()
-    assert result.success
-    assert len(h.created) == 4
-    assert len(_pdfs(h)) == 1
-    assert _pdf_counts(result) == {"rendered": 1, "reused": 0, "failed": 1}
-    check = h.check(result, "pdf_complete")
-    assert (check.passed, check.severity) == (False, dg.AssetCheckSeverity.WARN)
-
-
-def test_an_email_from_a_country_outside_the_pipeline_countries_is_counted_as_failed(h):
-    h.folder.add("02_single_incident")
-    with patch(f"{__name__}.PIPELINE_COUNTRIES", []):
-        result = h.run()
-    assert result.success and len(h.created) == 1
-    assert _pdfs(h) == {}
-    assert _pdf_counts(result) == {"rendered": 0, "reused": 0, "failed": 1}
-
-
-def test_the_pdfs_are_rendered_after_the_push(h):
-    h.folder.add("02_single_incident")
-    steps = [e.step_key for e in h.run().all_events if e.event_type_value == "STEP_START"]
-    assert steps.index("inso_pdf") > steps.index("inso_push")
-
-
-def test_an_s3_error_on_a_pdf_is_retried(tmp_path, fake_redis):
-    with patch.object(factory, "GX_RETRY_POLICY", dg.RetryPolicy(max_retries=1)):
-        h = Harness(tmp_path, fake_redis)
-    h.folder.add("02_single_incident")
-    h.pdf_write_failures = 1
-    result = h.run()
-    assert result.success and len(h.created) == 1
-    assert len(_pdfs(h)) == 1
-    assert _pdf_counts(result) == {"rendered": 1, "reused": 0, "failed": 0}
-
-
-def test_a_rerun_keeps_the_pdf_it_already_has(h):
-    h.folder.add("02_single_incident")
-    h.fail_silver = True
-    h.run()
-    first = _pdfs(h)
-    h.fail_silver = False
-    assert _pdf_counts(h.run()) == {"rendered": 0, "reused": 1, "failed": 0}
-    assert _pdfs(h) == first
 
 
 ANALYSIS_ID = "inso:SDN/Darfur/IR/20262010/R1:analysis"

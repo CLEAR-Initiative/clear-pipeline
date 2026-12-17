@@ -1,5 +1,6 @@
 import hashlib
 import io
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from email import policy
@@ -135,3 +136,7 @@ def message_pdf(raw: bytes) -> bytes:
     return HTML(string=html, url_fetcher=fetcher, media_type="screen").write_pdf(
         stylesheets=[CSS(string=_PDF_PAGE)], presentational_hints=True,
     )
+
+
+if __name__ == "__main__":
+    sys.stdout.buffer.write(message_pdf(sys.stdin.buffer.read()))

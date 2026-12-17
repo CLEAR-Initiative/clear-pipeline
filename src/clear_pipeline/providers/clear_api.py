@@ -1071,6 +1071,10 @@ def resolve_country_location_id_by_iso3(iso3: str) -> str | None:
     return resolve_country_location_id(row["name"], pcode=row.get("pcode"))
 
 
+def resolve_iso3_by_country_pcode(pcode: str) -> str | None:
+    return next((c["iso3"] for c in get_pipeline_countries() if c["pcode"] == pcode[:2].upper()), None)
+
+
 def search_knowledgebase(
     *,
     query: str,

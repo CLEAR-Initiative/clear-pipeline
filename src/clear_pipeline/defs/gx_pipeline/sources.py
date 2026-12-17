@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
 import dagster as dg
+from pydantic import ValidationError
 
 from clear_pipeline.providers import (
     acled,
@@ -21,12 +22,13 @@ from clear_pipeline.providers import (
 )
 from clear_pipeline.providers.clear_api import (
     get_locations_by_level,
-    get_pipeline_countries,
     get_source_id_by_name,
+    resolve_iso3_by_country_pcode,
 )
 from clear_pipeline.defs.gx_pipeline import mailbox_files
 from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
 from clear_pipeline.providers.classify import SignalClassification
+from clear_pipeline.providers.kb_sources import paths
 from clear_pipeline.providers.signal import build_signal_input
 from clear_pipeline.signals.config import settings
 
@@ -474,7 +476,6 @@ class InsoGXSource(MailboxGXSource):
     poll_interval_minutes: int = settings.inso_poll_interval_minutes
     extraction_version: str = inso.EMAIL_PROMPT_VERSION
     _countries: list[dict] | None = field(default=None, repr=False)
-    _pipeline_countries: list[dict] | None = field(default=None, repr=False)
 
     id_prefix = inso.ID_PREFIX
     resolves_district = False
@@ -527,16 +528,17 @@ class InsoGXSource(MailboxGXSource):
         except inso.InsoParseError as e:
             raise Quarantined(f"extraction: {e}") from e
 
-    def pdf_folder(self, extraction: dict) -> tuple[str, str]:
-        answer = inso.EmailAnswer.model_validate(extraction)
-        country = self._country(answer.country_in_english)
-        pcode = next(loc.get("pCode") for loc in self._countries or [] if loc["id"] == country.location_id)
-        if self._pipeline_countries is None:
-            self._pipeline_countries = get_pipeline_countries()
-        iso3 = next((c["iso3"] for c in self._pipeline_countries if pcode and c["pcode"] == pcode[:2].upper()), None)
+    def pdf_key(self, email_sha: str, extraction: dict) -> str:
+        try:
+            answer = inso.EmailAnswer.model_validate(extraction)
+        except ValidationError as e:
+            raise Quarantined(f"the stored answer does not fit the current schema ({e.error_count()} errors)") from e
+        pcode = self._country(answer.country_in_english).pcode
+        iso3 = resolve_iso3_by_country_pcode(pcode) if pcode else None
         if iso3 is None:
             raise Quarantined(f"{answer.country_in_english!r} is not a pipeline country")
-        return iso3.lower(), answer.email_type.lower().replace("_", "-")
+        email_type = answer.email_type.lower().replace("_", "-")
+        return paths.pdf_key(self.source, iso3.lower(), email_type, email_sha, f"{email_sha}.pdf")
 
     def to_silver_inputs(self, record: Any, source_id: str, extraction: dict) -> list[dict]:
         answer = inso.EmailAnswer.model_validate(extraction)
