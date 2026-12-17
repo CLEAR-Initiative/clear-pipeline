@@ -107,13 +107,12 @@ def test_idmc_source_group_hooks_delegate_to_provider():
     mock_resolve.assert_called_once_with([{"externalId": "1"}])
 
 
-def test_idmc_bronze_keeps_an_idu_without_an_event_id_and_silver_quarantines_it():
+def test_idmc_silver_lets_an_idu_without_an_event_id_through():
     source = IDMCGXSource()
     record = {"idu_id": "1", "event_id": None}
 
     assert source.quarantine_reason(record) is None
-    with pytest.raises(Quarantined, match="no event_id"):
-        source.parse(json.dumps(record).encode())
+    assert source.parse(json.dumps(record).encode()) == record
     assert source.parse(json.dumps({**record, "event_id": 81000}).encode())["event_id"] == 81000
 
 

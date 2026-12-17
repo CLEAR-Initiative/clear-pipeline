@@ -120,14 +120,9 @@ def _parse_event(raw: dict) -> dict | None:
 
 
 _ROLE_RECOMMENDED = "Recommended figure"
-_ROLE_TRIANGULATION = "Triangulation"
 
 
 # ── Role-based supersession within an IDU `event_id` group ────────────────
-# One `event_id` can carry several role-tagged rows (reviewed "Recommended
-# figure" vs corroborating "Triangulation"). A verdict depends on the whole
-# group, including earlier polls' rows in gold, so these are group primitives,
-# not a batch filter; the caller (`<source>_reconcile`) assembles the group.
 
 KEEP = "keep"
 RETRACT = "retract"
@@ -156,27 +151,20 @@ def group_member(external_id: str, raw_data: dict | None) -> dict | None:
         # null role, and the rules below compare against exact strings.
         "role": (raw_data.get("role") or ""),
         "createdAt": raw_data.get("created_at") or "",
+        "place": (raw_data.get("locations_coordinates") or "", raw_data.get("locations_type") or ""),
     }
 
 
 def resolve_group(members: list[dict]) -> dict[str, str]:
-    """`KEEP`/`RETRACT` for every member of ONE `event_id` group: a Recommended
-    figure retracts all Triangulation rows; an all-Triangulation group keeps only
-    the latest `created_at`; any other mix keeps everything rather than guess.
-    Total, so a reversed verdict is detectable: callers must pass retracted rows too."""
-    roles = [m["role"] for m in members]
-    if _ROLE_RECOMMENDED in roles:
-        return {
-            m["externalId"]: (RETRACT if m["role"] == _ROLE_TRIANGULATION else KEEP)
-            for m in members
-        }
-    if roles and all(role == _ROLE_TRIANGULATION for role in roles):
-        most_recent = max(members, key=lambda m: (m["createdAt"], m["externalId"]))
-        return {
-            m["externalId"]: (KEEP if m["externalId"] == most_recent["externalId"] else RETRACT)
-            for m in members
-        }
-    return {m["externalId"]: KEEP for m in members}
+    if any(m["role"] == _ROLE_RECOMMENDED for m in members):
+        return {m["externalId"]: (KEEP if m["role"] == _ROLE_RECOMMENDED else RETRACT) for m in members}
+    latest: dict[tuple[str, str], dict] = {}
+    for m in members:
+        current = latest.get(m["place"])
+        if current is None or (m["createdAt"], m["externalId"]) > (current["createdAt"], current["externalId"]):
+            latest[m["place"]] = m
+    kept = {m["externalId"] for m in latest.values()}
+    return {m["externalId"]: (KEEP if m["externalId"] in kept else RETRACT) for m in members}
 
 
 # IDMC's backend recomputes this row's centroid independently on every poll,

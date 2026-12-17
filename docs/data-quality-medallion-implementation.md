@@ -189,7 +189,7 @@ other source defines neither and stays create-only:
     re-aggregates the events the signal is already linked to and never
     re-groups it. ADR 0011 covers why, and what goes wrong if a revision
     changes district or type.
-- `group_member` / `resolve_group` (supersession, `<source>_reconcile`; §5.4).
+- `group_member` / `resolve_group` (supersession, used by `<source>_reconcile` and the displacement flows silver; §5.4).
 
 `grouping_key_drift` (a WARN-only check on `<source>_gold`, registered only
 for sources with `content_hash`) flags revised rows whose district or type key
@@ -305,9 +305,16 @@ IDMC's IDU feed can carry several role-tagged rows per `event_id`
 `"Triangulation"`). No other source has this shape. Rules
 (`providers/idmc.py::resolve_group`):
 
-- A Recommended figure retracts every Triangulation row in its group.
-- An all-Triangulation group keeps only the latest `created_at`.
-- Any other mix keeps everything.
+IDMC's own rule (IDU API schema, « Prioritization of figures » and the
+Triangulation paragraphs), one function for Signals and displacement flows:
+
+- Any Recommended figure in the group: every Recommended figure is kept and
+  every other row is retracted.
+- No Recommended figure: rows of the same place (`locations_coordinates`,
+  `locations_type`) keep only the latest `created_at` (ties: the greatest
+  `externalId` compared as text, the same row on every run); rows of different places are all kept.
+- A row with an empty or other role counts as Triangulation.
+- A row with no `event_id` is a group of its own and is kept.
 
 The verdict depends on the whole group, **including rows earlier polls already
 wrote to gold**. A batch-only filter inside `_silver` would treat a row
