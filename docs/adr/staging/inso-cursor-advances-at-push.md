@@ -15,7 +15,11 @@ INSO is read from a mailbox, so its watermark is the IMAP cursor
 
 So an email whose extract, silver or classify step fails is fetched again on
 the next poll. Quarantined emails advance the cursor too: they are replayed
-from `quarantine/`, not by rewinding the cursor.
+from `quarantine/`, not by rewinding the cursor. An LLM answer that is empty,
+cut off or invalid against the schema quarantines its email. If it failed the
+run, the next poll would read the same email again, and an answer that fails
+each time would block every later email. A network or provider error still
+fails the run, so the next poll retries it.
 
 `poll` first drops any cursor an earlier run staged but never committed. A
 bronze that then fails does not stage again, and `_push` would otherwise commit
