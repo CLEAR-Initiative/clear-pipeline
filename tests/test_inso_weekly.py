@@ -1,7 +1,7 @@
 import io
 import zipfile
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from unittest.mock import Mock, patch
 
 import pytest
@@ -29,7 +29,7 @@ def _weekly_report(*changes: tuple[str, object]) -> inso.InsoReport:
     for column, value in changes:
         row[WEEKLY_HEADER.index(column)] = value
     return inso.InsoReport(
-        message_id=None, subject="s", sent_at="2026-10-26T06:00:00+00:00", text="t",
+        message_id=None, subject="s", sent_at=datetime(2026, 10, 26, 6, tzinfo=UTC), text="t",
         excel_files=(weekly_excel(WEEKLY_HEADER, [row]),),
     )
 

@@ -499,7 +499,7 @@ class InsoGXSource(MailboxGXSource):
 
     def published_at(self, record: Any) -> str:
         try:
-            return inso.sent_at(record["raw"])
+            return inso.sent_at(record["raw"]).isoformat()
         except inso.InsoParseError:
             return ""
 

@@ -401,12 +401,15 @@ def test_a_forwarded_report_is_published_on_its_report_date(h):
     pytest.param(None, id="no-report-date"),
     pytest.param("2026-10-14", id="same-day-keeps-the-time"),
     pytest.param("2026-11-14", id="report-date-after-the-email"),
+    pytest.param("2028-10-14", id="report-date-two-years-after-the-email"),
 ])
-def test_a_report_is_published_at_the_email_date_unless_its_report_date_is_earlier(h, report_date):
+def test_the_email_date_replaces_a_report_date_that_is_missing_or_not_earlier(h, report_date):
     h.llm.answers["02_single_incident"]["report_date"] = report_date
     h.folder.add("02_single_incident")
     assert h.run().success
-    assert _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")["publishedAt"] == "2026-10-14T16:05:00+00:00"
+    signal = _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")
+    assert signal["publishedAt"] == "2026-10-14T16:05:00+00:00"
+    assert signal["startDate"] == "2026-10-14"
 
 
 def test_the_analysis_text_of_a_forwarded_report_is_stored_at_its_report_date(h):

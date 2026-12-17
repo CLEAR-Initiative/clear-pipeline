@@ -472,8 +472,7 @@ def build_gx_source_assets(source: GXSource) -> list:
             ext_id = row.get("externalId")
             try:
                 rec = IntakeRecord.from_signal_input(
-                    row["signalInput"], external_id=ext_id,
-                    source=src, published_at=row.get("publishedAt"),
+                    row["signalInput"], external_id=ext_id, source=src,
                 )
                 rec.event_type = row.get("eventType")
                 rec.apply_envelope(row.get("envelope"))
@@ -577,8 +576,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         records = []
         for row in rows:
             rec = IntakeRecord.from_signal_input(
-                row["signalInput"], external_id=row.get("externalId"),
-                source=src, published_at=row.get("publishedAt"),
+                row["signalInput"], external_id=row.get("externalId"), source=src,
             )
             rec.event_type = row.get("eventType")
             rec.apply_envelope(row.get("envelope"))

@@ -77,13 +77,13 @@ class InsoParseError(ValueError):
 class InsoReport:
     message_id: str | None
     subject: str
-    sent_at: str
+    sent_at: datetime
     text: str
     excel_files: tuple[bytes, ...] = ()
 
     @property
     def sent_on(self) -> date:
-        return datetime.fromisoformat(self.sent_at).date()
+        return self.sent_at.date()
 
 
 class _HtmlText(HTMLParser):
@@ -138,11 +138,11 @@ def _body_text(msg) -> str:
     return body
 
 
-def sent_at(raw: bytes) -> str:
+def sent_at(raw: bytes) -> datetime:
     return _sent_at(BytesParser(policy=policy.default).parsebytes(raw, headersonly=True))
 
 
-def _sent_at(msg) -> str:
+def _sent_at(msg) -> datetime:
     raw = msg.get("Date")
     if raw is None:
         raise InsoParseError("no Date header")
@@ -152,7 +152,7 @@ def _sent_at(msg) -> str:
         raise InsoParseError(f"malformed Date header {str(raw)!r}") from e
     if sent.tzinfo is None:
         raise InsoParseError(f"Date header {str(raw)!r} has no timezone")
-    return sent.astimezone(UTC).isoformat()
+    return sent.astimezone(UTC)
 
 
 def parse(raw: bytes) -> InsoReport:
@@ -253,11 +253,11 @@ def _check_answer(report: InsoReport, answer: EmailAnswer) -> None:
         raise InsoParseError(f"serial {answer.serial!r} is not the full reference in the email")
     if not _states(text, squash(answer.country)):
         raise InsoParseError(f"country {answer.country!r} is not in the email")
-    sent = report.sent_on
+    reported = _reported_on(report, answer)
     for ordinal, incident in enumerate(answer.incidents, start=1):
         try:
             _check_incident(incident, text)
-            incident_dates(incident, answer.report_date or sent, sent)
+            incident_dates(incident, reported, report.sent_on)
         except InsoParseError as e:
             raise InsoParseError(f"incident {ordinal}: {e}") from e
 
@@ -398,10 +398,8 @@ def casualties(incident: Incident) -> dict[str, int]:
     return {"casualties": sum(harmed)} if harmed else {}
 
 
-def _published_at(report: InsoReport, answer: EmailAnswer) -> str:
-    if answer.report_date is None or answer.report_date >= report.sent_on:
-        return report.sent_at
-    return datetime.combine(answer.report_date, time.min, UTC).isoformat()
+def _reported_on(report: InsoReport, answer: EmailAnswer) -> date:
+    return min(answer.report_date or report.sent_on, report.sent_on)
 
 
 def build_inso_signal_inputs(
@@ -409,23 +407,24 @@ def build_inso_signal_inputs(
 ) -> list[dict]:
     inputs = []
     sent = report.sent_on
-    published = _published_at(report, answer)
+    reported = _reported_on(report, answer)
+    published = report.sent_at if reported == sent else datetime.combine(reported, time.min, UTC)
     incidents = [] if answer.email_type == "MONTHLY_REPORT" else answer.incidents
     raw_report = {
         "message_id": report.message_id,
         "subject": report.subject,
-        "sent_at": report.sent_at,
+        "sent_at": report.sent_at.isoformat(),
         **answer.model_dump(mode="json", exclude={"incidents", "analysis_text"}),
     }
     for ordinal, incident in enumerate(incidents, start=1):
         if _only_in_initial_report(report, incident):
             logger.info("[inso] %s dropped: it comes from the initial report", external_id(answer.serial, ordinal))
             continue
-        when = incident_dates(incident, answer.report_date or sent, sent)
+        when = incident_dates(incident, reported, sent)
         input_data: dict = {
             "sourceId": source_id,
             "externalId": external_id(answer.serial, ordinal),
-            "publishedAt": published,
+            "publishedAt": published.isoformat(),
             "title": incident.title,
             "description": incident.description,
             "severity": None,
@@ -460,7 +459,7 @@ def build_inso_signal_inputs(
         inputs.append({
             "sourceId": source_id,
             "externalId": f"{ID_PREFIX}{reference}",
-            "publishedAt": published,
+            "publishedAt": published.isoformat(),
             "title": report.subject,
             "description": analysis_text,
             "severity": None,

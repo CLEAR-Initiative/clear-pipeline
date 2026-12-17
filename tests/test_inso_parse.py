@@ -1,5 +1,5 @@
 import json
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -41,7 +41,7 @@ def _read(name: str, answer: dict | None = None) -> inso.EmailAnswer:
 
 def _read_incident(text: str, **fields) -> inso.Incident:
     report = inso.InsoReport(
-        message_id=None, subject="s", sent_at="2026-10-22T00:00:00+00:00", text=f"Ref A1 Sudan\n{text}",
+        message_id=None, subject="s", sent_at=datetime(2026, 10, 22, tzinfo=UTC), text=f"Ref A1 Sudan\n{text}",
     )
     incident = {"source_text": text, "title": "t", "description": "d", "event_type": "attack",
                 "relevance": "RELEVANT", **fields}
