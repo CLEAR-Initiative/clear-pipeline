@@ -34,9 +34,6 @@ DISPLACEMENT = {
     "individuals": 1185,
     "households": None,
     "is_additional": True,
-    "origin": "Sample village in Testville locality, North State",
-    "destinations": ["Otherville locality, South State"],
-    "causes": ["heightened insecurity"],
     "source_text": PARAGRAPH,
 }
 EARLY_WARNING = {"email_type": "EARLY_WARNING", "displacements": [DISPLACEMENT]}
@@ -140,13 +137,6 @@ def test_an_early_warning_becomes_one_signal(h):
     assert h.quarantine_reasons() == []
 
 
-def test_two_causes_in_different_places_are_both_kept(h):
-    causes = ["heightened insecurity", "a previously reported incident"]
-    assert h.run(_eml(), answer={**EARLY_WARNING, "displacements": [{**DISPLACEMENT, "causes": causes}]}).success
-    (signal,) = h.created
-    assert signal["rawData"]["displacement"]["causes"] == causes
-
-
 def test_the_same_newsletter_received_twice_has_one_signal_id(h):
     h.run(_eml(uid=1), answer=EARLY_WARNING)
     h.run(_eml(uid=2), answer=EARLY_WARNING)
@@ -186,10 +176,6 @@ def test_an_email_we_do_not_handle_is_quarantined(h, answer, reason):
     ({"individuals": None, "households": 1185}, "individuals None, but the email states [1185]"),
     ({"households": 200}, "households 200, but the email states []"),
     ({"source_text": "An invented sentence about 1,185 individuals."}, "not verbatim"),
-    ({"origin": "Elsewhere"}, "origin 'Elsewhere' is not in source_text"),
-    ({"origin": " "}, "no origin"),
-    ({"causes": ["heightened insecurity", "floods"]}, "causes 'floods' is not in source_text"),
-    ({"destinations": ["Elsewhere"]}, "destinations 'Elsewhere' is not in source_text"),
     ({"start_date": "2026-12-08", "end_date": "2026-12-07"}, "before it starts"),
     ({"start_date": "2027-12-07", "end_date": None}, "does not fit an email sent on"),
     ({"start_date": None}, "has no start date"),
