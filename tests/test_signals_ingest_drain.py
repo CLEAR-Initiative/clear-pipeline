@@ -107,6 +107,7 @@ EXPECTED_FLAGS = {
     "sudan_witness": (False, True),
     "iom_dtm_flash_alerts": (False, True),
     "inso": (False, True),
+    "iom-dtm-newsletter": (False, True),
     "field_officer": (False, True),
     "partner": (False, True),
     "government": (False, True),
