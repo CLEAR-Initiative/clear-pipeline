@@ -347,6 +347,14 @@ def _signal_event_date(signal: dict) -> datetime | None:
     return None
 
 
+def _member_start_dates(members: list[dict]) -> list[str]:
+    return [
+        m["startDate"]
+        for m in members
+        if m.get("startDate") and m.get("startDateAccuracy") == "DAY"
+    ]
+
+
 def _open_by_event_date(events: list[dict], now: datetime | None = None) -> list[dict]:
     """The events still open: the latest event date among their newest
     REWRITE_MEMBERS signals is within ACTIVE_EVENTS_WINDOW_DAYS of today. An
@@ -763,10 +771,14 @@ def _match_and_act(
         )
         # Anchored to this signal's collection time, so the plausibility window
         # is measured against the record rather than the moment of processing.
+        member_onset = earliest_onset_iso(*_member_start_dates(signals), reference_ts=ts)
         onset = earliest_onset_iso(
             target.get("startedAt"),
-            new_onset,
-            rewrite.start_date if rewrite else None,
+            *(
+                [member_onset]
+                if member_onset
+                else [new_onset, rewrite.start_date if rewrite else None]
+            ),
             reference_ts=ts,
         )
         stored_onset = target.get("startedAt")
@@ -866,6 +878,8 @@ def _match_and_act(
     # Onset fallback: if the regex couldn't parse a start date, take the LLM's
     # (it saw the full signal text). Keep the earliest of the two either way.
     onset = earliest_onset_iso(
+        *_member_start_dates(signals), reference_ts=ts
+    ) or earliest_onset_iso(
         started_at, rewrite.start_date if rewrite else None, reference_ts=ts
     )
     if onset is not None and onset != started_at:
