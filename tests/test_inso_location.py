@@ -5,7 +5,7 @@ import pytest
 
 from clear_pipeline.defs.signals import connectors, stages
 from clear_pipeline.defs.signals.connectors import InsoConnector, LocatingSource
-from clear_pipeline.providers import inso
+from clear_pipeline.providers import inso, location
 from clear_pipeline.providers.llm import LLMUnavailableError
 from clear_pipeline.providers.location import LocationsUnavailableError, PlacedBy, Placement
 
@@ -57,8 +57,8 @@ def test_locate_reads_the_incident_text_inside_the_signal_country():
 
 
 def test_a_long_form_header_country_is_not_mistaken_for_its_neighbour():
-    assert inso.match_country("Republic of Sudan", L0).location_id == "loc-sd"
-    assert inso.match_country("Republic of South Sudan", L0).location_id == "loc-ss"
+    assert location.match_country("Republic of Sudan", L0).location_id == "loc-sd"
+    assert location.match_country("Republic of South Sudan", L0).location_id == "loc-ss"
 
 
 CONGOS = [
@@ -69,17 +69,17 @@ CONGOS = [
 
 def test_an_exact_country_name_wins_over_a_long_form_collision():
     for l0 in (CONGOS, CONGOS[::-1]):
-        assert inso.match_country("Democratic Republic of the Congo", l0).location_id == "loc-cd"
-        assert inso.match_country("Republic of the Congo", l0).location_id == "loc-cg"
+        assert location.match_country("Democratic Republic of the Congo", l0).location_id == "loc-cd"
+        assert location.match_country("Republic of the Congo", l0).location_id == "loc-cg"
 
 
 def test_a_long_form_matching_several_countries_is_unknown():
-    assert inso.match_country("Congo", CONGOS) is None
+    assert location.match_country("Congo", CONGOS) is None
 
 
 def test_a_long_form_still_matches_a_single_country():
     l0 = [{"id": "loc-ve", "name": "Venezuela", "level": 0, "pCode": "VE"}]
-    assert inso.match_country("Bolivarian Republic of Venezuela", l0).location_id == "loc-ve"
+    assert location.match_country("Bolivarian Republic of Venezuela", l0).location_id == "loc-ve"
 
 
 def test_a_country_without_a_pcode_is_located_without_geocoding():

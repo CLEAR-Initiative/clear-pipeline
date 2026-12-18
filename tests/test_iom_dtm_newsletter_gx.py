@@ -10,7 +10,7 @@ from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets
 from clear_pipeline.defs.gx_pipeline.sources import IomDtmNewsletterGXSource
 from clear_pipeline.defs.signals import connectors, stages
 from clear_pipeline.defs.signals.connectors import CONNECTORS_BY_SOURCE, IomDtmNewsletterConnector
-from clear_pipeline.providers import iom_dtm_newsletter, newsletter_mailbox
+from clear_pipeline.providers import mailbox_source, newsletter_mailbox
 from clear_pipeline.providers.llm import UnusableResponseError
 from clear_pipeline.providers.location import PlacedBy, Placement
 from clear_pipeline.providers.newsletter_mailbox import FolderBatch
@@ -106,7 +106,7 @@ class Harness:
             patch.object(sources.settings, "iom_dtm_newsletter_allowed_senders", SENDER),
             patch.object(newsletter_mailbox, "fetch_after", return_value=batch),
             patch.object(newsletter_mailbox, "_redis", self.redis),
-            patch.object(iom_dtm_newsletter, "make_llm_provider", return_value=llm),
+            patch.object(mailbox_source, "make_llm_provider", return_value=llm),
         ):
             classify.return_value.relevance = 0.9
             classify.return_value.type_level_2 = "conflict"

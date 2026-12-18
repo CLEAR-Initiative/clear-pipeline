@@ -12,7 +12,7 @@ import pytest
 from clear_pipeline.defs.gx_pipeline import factory, inso_weekly, sources
 from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets
 from clear_pipeline.defs.gx_pipeline.sources import InsoGXSource
-from clear_pipeline.providers import clear_api, embedding, inso, newsletter_mailbox, router
+from clear_pipeline.providers import clear_api, embedding, inso, mailbox_source, newsletter_mailbox, router
 from clear_pipeline.providers.llm import EmptyResponseError, TruncatedResponseError, UnusableResponseError
 from clear_pipeline.providers.newsletter_mailbox import FolderBatch
 from tests.test_gx_pipeline import FakeS3, _FakeEmbedder, _gold_rows
@@ -140,7 +140,7 @@ class Harness:
             patch.object(sources.settings, "inso_require_dkim", require_dkim),
             patch.object(newsletter_mailbox, "fetch_after", side_effect=self.folder.fetch_after),
             patch.object(newsletter_mailbox, "_redis", self.redis),
-            patch.object(inso, "make_llm_provider", return_value=self.llm),
+            patch.object(mailbox_source, "make_llm_provider", return_value=self.llm),
             patch.object(inso_weekly, "make_llm_provider", return_value=self.llm),
             patch.object(sources.settings, "router_context_active", context),
             patch.object(sources.settings, "router_gate_active", gate),

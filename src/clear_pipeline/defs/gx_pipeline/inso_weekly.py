@@ -18,8 +18,8 @@ from clear_pipeline.providers.inso import (
     casualties,
     check_count,
     event_code,
-    squash,
 )
+from clear_pipeline.providers.mailbox_source import squash
 from clear_pipeline.providers.llm import (
     EmptyResponseError,
     TruncatedResponseError,

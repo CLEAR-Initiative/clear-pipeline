@@ -1,13 +1,10 @@
 import hashlib
-import html
 import logging
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from email import policy
 from email.parser import BytesParser
-from email.utils import getaddresses, parsedate_to_datetime
-from html.parser import HTMLParser
 from typing import Annotated, Literal, cast
 
 from pydantic import BaseModel, Field, StringConstraints
@@ -18,7 +15,9 @@ from clear_pipeline.providers.classify import (
     code_to_level2_map,
     code_to_level3_map,
 )
-from clear_pipeline.providers.llm import make_llm_provider
+from clear_pipeline.providers import mailbox_source
+from clear_pipeline.providers.location import Country
+from clear_pipeline.providers.mailbox_source import Email, squash
 from clear_pipeline.providers.prompts.inso_email import EMAIL_PROMPT_VERSION, EMAIL_SYSTEM_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -27,7 +26,6 @@ ID_PREFIX = "inso:"
 
 __all__ = [
     "EMAIL_PROMPT_VERSION",
-    "Country",
     "EmailAnswer",
     "Incident",
     "InsoParseError",
@@ -37,11 +35,8 @@ __all__ = [
     "check_count",
     "classify_record",
     "event_code",
-    "match_country",
     "parse",
     "read_email",
-    "sent_at",
-    "squash",
 ]
 
 _REPORTS_AND_ALERTS = ("REPORT", "REPORT_CORRECTION", "ALERT", "ALERT_UPDATE")
@@ -74,104 +69,12 @@ class InsoParseError(ValueError):
 
 
 @dataclass(frozen=True)
-class InsoReport:
-    message_id: str | None
-    subject: str
-    sent_at: datetime
-    text: str
+class InsoReport(Email):
     excel_files: tuple[bytes, ...] = ()
 
     @property
     def sent_on(self) -> date:
         return self.sent_at.date()
-
-
-class _HtmlText(HTMLParser):
-    _BLOCKS = {"div", "td", "tr", "table", "tbody", "ul", "ol", "br", "h1", "h2", "h3", "h4"}
-    _HIDDEN = {"style", "script"}
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.out: list[str] = []
-        self._hidden = 0
-
-    def handle_starttag(self, tag, attrs):
-        if tag in self._HIDDEN:
-            self._hidden += 1
-        elif tag == "li":
-            self.out.append("\n* ")
-        elif tag == "p" or tag in self._BLOCKS:
-            self.out.append("\n")
-
-    def handle_endtag(self, tag):
-        if tag in self._HIDDEN:
-            self._hidden = max(0, self._hidden - 1)
-        elif tag == "p":
-            self.out.append("\n\n")
-        elif tag in self._BLOCKS or tag == "li":
-            self.out.append("\n")
-
-    def handle_data(self, data):
-        if not self._hidden:
-            self.out.append(data)
-
-
-def _body_text(msg) -> str:
-    part = msg.get_body(preferencelist=("html", "plain"))
-    if part is None:
-        raise InsoParseError("no text/html or text/plain part")
-    try:
-        text = part.get_content()
-    except LookupError as e:
-        raise InsoParseError(f"undecodable body: {e}") from e
-    if part.get_content_type() == "text/html":
-        parser = _HtmlText()
-        parser.feed(text)
-        text = "".join(parser.out)
-    else:
-        text = html.unescape(text)
-    text = text.replace("\r\n", "\n").replace("\xa0", " ")
-    lines = "\n".join(" ".join(line.split()) for line in text.split("\n"))
-    body = re.sub(r"\n{3,}", "\n\n", lines).strip()
-    if not body:
-        raise InsoParseError("empty body")
-    return body
-
-
-def sent_at(raw: bytes) -> datetime:
-    return _sent_at(BytesParser(policy=policy.default).parsebytes(raw, headersonly=True))
-
-
-def _sent_at(msg) -> datetime:
-    raw = msg.get("Date")
-    if raw is None:
-        raise InsoParseError("no Date header")
-    try:
-        sent = parsedate_to_datetime(str(raw))
-    except (TypeError, ValueError) as e:
-        raise InsoParseError(f"malformed Date header {str(raw)!r}") from e
-    if sent.tzinfo is None:
-        raise InsoParseError(f"Date header {str(raw)!r} has no timezone")
-    return sent.astimezone(UTC)
-
-
-def parse(raw: bytes) -> InsoReport:
-    msg = BytesParser(policy=policy.default).parsebytes(raw)
-    addresses = [addr.lower() for _name, addr in getaddresses([str(h) for h in msg.get_all("From", [])])]
-    if len(addresses) != 1:
-        raise InsoParseError(f"expected exactly one From address, got {addresses!r}")
-
-    message_id = msg.get("Message-ID")
-    return InsoReport(
-        message_id=str(message_id).strip() if message_id else None,
-        subject=str(msg.get("Subject", "")).strip(),
-        sent_at=_sent_at(msg),
-        text=_body_text(msg),
-        excel_files=tuple(
-            cast("bytes", part.get_payload(decode=True)) for part in msg.walk()
-            if (part.get_filename() or "").lower().endswith(".xlsx")
-        ),
-    )
 
 
 class Incident(BaseModel):
@@ -210,20 +113,33 @@ class EmailAnswer(BaseModel):
     analysis_text: str | None = Field(None, description="The Analysis and Advice sections, or the text of a monthly report, copied exactly; null if absent.")
 
 
+def parse(raw: bytes) -> InsoReport:
+    try:
+        email = mailbox_source.parse(raw)
+    except mailbox_source.EmailError as e:
+        raise InsoParseError(str(e)) from e
+    msg = BytesParser(policy=policy.default).parsebytes(raw)
+    return InsoReport(
+        message_id=email.message_id,
+        subject=email.subject,
+        sent_at=email.sent_at,
+        text=email.text,
+        excel_files=tuple(
+            cast("bytes", part.get_payload(decode=True)) for part in msg.walk()
+            if (part.get_filename() or "").lower().endswith(".xlsx")
+        ),
+    )
+
+
 def read_email(report: InsoReport) -> EmailAnswer:
-    answer = make_llm_provider("extraction").complete_structured(
+    return mailbox_source.read_answer(
+        report,
         system=EMAIL_SYSTEM_PROMPT,
-        user=f"<email>\nSubject: {report.subject}\n\n{report.text}\n</email>",
         schema=EmailAnswer,
         max_tokens=8192,
         cache_key=EMAIL_PROMPT_VERSION,
+        check=_check_answer,
     )
-    _check_answer(report, answer)
-    return answer
-
-
-def squash(text: str) -> str:
-    return " ".join(text.split())
 
 
 def _states(text: str, quote: str) -> bool:
@@ -368,29 +284,6 @@ def incident_dates(incident: Incident, reported: date, sent: date) -> IncidentDa
 
 def external_id(serial: str, ordinal: int) -> str:
     return f"{ID_PREFIX}{serial}:{ordinal}"
-
-
-@dataclass(frozen=True)
-class Country:
-    location_id: str
-
-
-def _normalise_country(name: str) -> str:
-    name = re.sub(r"\([^)]*\)", "", name).strip().casefold()
-    name = re.sub(r"^.*\brepublic of\s+(the\s+)?", "", name)
-    return re.sub(r"^the\s+", "", name).strip()
-
-
-def match_country(country_raw: str, l0s: list[dict]) -> Country | None:
-    named = [loc for loc in l0s if loc.get("name")]
-    exact = country_raw.strip().casefold()
-    matches = [loc for loc in named if loc["name"].strip().casefold() == exact]
-    if not matches:
-        wanted = _normalise_country(country_raw)
-        matches = [loc for loc in named if _normalise_country(loc["name"]) == wanted]
-    if len(matches) != 1:
-        return None
-    return Country(location_id=matches[0]["id"])
 
 
 def casualties(incident: Incident) -> dict[str, int]:
