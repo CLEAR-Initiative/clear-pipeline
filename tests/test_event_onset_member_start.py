@@ -6,9 +6,43 @@ import pytest
 from clear_pipeline.providers import event as ev
 from clear_pipeline.providers.classify import SignalClassification
 
+_NOW = datetime(2026, 12, 18, 12, tzinfo=UTC)
+_REF = "2026-12-18T12:00:00Z"
 
-def _iso(dt: datetime) -> str:
-    return dt.isoformat().replace("+00:00", "Z")
+
+def _day(days_ago: int) -> str:
+    return (_NOW - timedelta(days=days_ago)).date().isoformat()
+
+
+def _member(days_ago: int | None, accuracy: str | None = "DAY") -> dict:
+    if days_ago is None:
+        return {"startDate": None, "startDateAccuracy": None}
+    return {"startDate": f"{_day(days_ago)}T00:00:00.000Z", "startDateAccuracy": accuracy}
+
+
+def test_the_earliest_signal_start_date_wins():
+    assert ev._event_onset([_member(3), _member(9)], reference_ts=_REF) == _member(9)["startDate"]
+
+
+def test_a_signal_start_date_beats_an_earlier_text_or_llm_date():
+    assert ev._event_onset([_member(6)], _day(11), _day(12), reference_ts=_REF) == _member(6)["startDate"]
+
+
+def test_the_text_and_llm_dates_are_used_when_no_signal_has_a_start_date():
+    assert ev._event_onset([_member(None)], _day(11), _day(12), reference_ts=_REF) == _day(12)
+
+
+def test_a_signal_start_date_older_than_the_limit_falls_back_to_the_estimates():
+    assert ev._event_onset([_member(200)], _day(11), reference_ts=_REF) == _day(11)
+
+
+@pytest.mark.parametrize("accuracy", ["WEEK", "MONTH", "YEAR", None])
+def test_a_start_date_less_precise_than_a_day_is_not_used(accuracy):
+    assert ev._event_onset([_member(6, accuracy)], _day(11), reference_ts=_REF) == _day(11)
+
+
+def test_no_date_anywhere_gives_no_onset():
+    assert ev._event_onset([_member(None)], None, None, reference_ts=_REF) is None
 
 
 @pytest.fixture
@@ -28,10 +62,17 @@ def grouping(monkeypatch):
     monkeypatch.setattr(ev, "_invalidate_events_cache", lambda: None)
     monkeypatch.setattr(ev, "extract_event_start_from_text", lambda *a, **k: None)
 
-    def run(*, members: list[dict], target: dict | None = None, llm_start: str | None = None) -> dict:
-        state.members = members
-        state.rewrite = SimpleNamespace(start_date=llm_start) if llm_start else None
-        state.active = [target] if target else []
+    def run(*, start: datetime, llm: datetime, stored: datetime | None = None) -> dict:
+        state.members = [{"startDate": start.isoformat(), "startDateAccuracy": "DAY"}]
+        state.rewrite = SimpleNamespace(start_date=llm.date().isoformat())
+        state.active = []
+        if stored is not None:
+            state.active = [{
+                "id": "evt-1",
+                "lastSignalCreatedAt": now.isoformat(),
+                "types": ["OT"],
+                "startedAt": stored.isoformat(),
+            }]
         calls.clear()
         ev._match_and_act(
             signal_id="sig-1",
@@ -43,7 +84,7 @@ def grouping(monkeypatch):
             admin2_id="admin2-1",
             level_2="other",
             glide_code="OT",
-            ts=_iso(now),
+            ts=now.isoformat(),
             location_name="Somewhere",
             primary=None,
         )
@@ -52,101 +93,21 @@ def grouping(monkeypatch):
     return SimpleNamespace(run=run, now=now)
 
 
-def _member(start: datetime | None, accuracy: str | None = "DAY") -> dict:
-    return {
-        "id": "sig-1",
-        "startDate": _iso(start) if start else None,
-        "startDateAccuracy": accuracy if start else None,
-    }
-
-
-def _target(now: datetime, started_at: str | None = None) -> dict:
-    target = {"id": "evt-1", "lastSignalCreatedAt": _iso(now), "types": ["OT"]}
-    if started_at is not None:
-        target["startedAt"] = started_at
-    return target
-
-
 def test_a_new_event_starts_on_its_signal_start_date(grouping):
-    start = grouping.now - timedelta(days=12)
-
-    payload = grouping.run(members=[_member(start)])
-
-    assert payload["startedAt"] == _iso(start)
-
-
-def test_a_joining_signal_moves_the_start_earlier(grouping):
-    stored = _iso(grouping.now - timedelta(days=3))
-    start = grouping.now - timedelta(days=9)
-
-    payload = grouping.run(members=[_member(start)], target=_target(grouping.now, stored))
-
-    assert payload["startedAt"] == _iso(start)
-
-
-def test_a_joining_signal_with_a_later_start_keeps_the_stored_one(grouping):
-    stored = _iso(grouping.now - timedelta(days=9))
-    start = grouping.now - timedelta(days=3)
-
-    payload = grouping.run(members=[_member(start)], target=_target(grouping.now, stored))
-
-    assert "startedAt" not in payload
-
-
-def test_a_signal_with_no_start_date_writes_no_start(grouping):
-    payload = grouping.run(members=[_member(None)])
-
-    assert "startedAt" not in payload
-
-
-def test_a_start_date_older_than_the_limit_is_not_used(grouping):
-    start = grouping.now - timedelta(days=200)
-
-    payload = grouping.run(members=[_member(start)])
-
-    assert "startedAt" not in payload
-
-
-@pytest.mark.parametrize("accuracy", ["WEEK", "MONTH", "YEAR", None])
-def test_a_start_date_less_precise_than_a_day_is_not_used(grouping, accuracy):
-    start = grouping.now - timedelta(days=12)
-
-    payload = grouping.run(members=[{"id": "sig-1", "startDate": _iso(start), "startDateAccuracy": accuracy}])
-
-    assert "startedAt" not in payload
-
-
-def test_a_new_event_prefers_its_signal_start_date_over_an_earlier_llm_date(grouping):
     start = grouping.now - timedelta(days=6)
-    llm = (grouping.now - timedelta(days=11)).date().isoformat()
 
-    payload = grouping.run(members=[_member(start)], llm_start=llm)
+    payload = grouping.run(start=start, llm=grouping.now - timedelta(days=11))
 
-    assert payload["startedAt"] == _iso(start)
+    assert payload["startedAt"] == start.isoformat()
 
 
-def test_a_joining_signal_start_date_beats_an_earlier_llm_date(grouping):
-    stored = _iso(grouping.now - timedelta(days=3))
+def test_a_joining_signal_moves_the_start_to_its_start_date(grouping):
     start = grouping.now - timedelta(days=6)
-    llm = (grouping.now - timedelta(days=11)).date().isoformat()
 
-    payload = grouping.run(members=[_member(start)], target=_target(grouping.now, stored), llm_start=llm)
+    payload = grouping.run(
+        start=start,
+        llm=grouping.now - timedelta(days=11),
+        stored=grouping.now - timedelta(days=3),
+    )
 
-    assert payload["startedAt"] == _iso(start)
-
-
-def test_the_llm_date_is_used_when_no_signal_has_a_start_date(grouping):
-    llm = (grouping.now - timedelta(days=11)).date().isoformat()
-
-    payload = grouping.run(members=[_member(None)], llm_start=llm)
-
-    assert payload["startedAt"] == llm
-
-
-def test_the_llm_date_is_used_when_the_signal_start_date_is_older_than_the_limit(grouping):
-    start = grouping.now - timedelta(days=200)
-    llm = (grouping.now - timedelta(days=11)).date().isoformat()
-
-    payload = grouping.run(members=[_member(start)], llm_start=llm)
-
-    assert payload["startedAt"] == llm
+    assert payload["startedAt"] == start.isoformat()

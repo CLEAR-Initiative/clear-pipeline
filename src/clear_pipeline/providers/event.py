@@ -347,12 +347,17 @@ def _signal_event_date(signal: dict) -> datetime | None:
     return None
 
 
-def _member_start_dates(members: list[dict]) -> list[str]:
-    return [
+def _event_onset(
+    members: list[dict], *estimates: str | None, reference_ts: str
+) -> str | None:
+    dated = [
         m["startDate"]
         for m in members
         if m.get("startDate") and m.get("startDateAccuracy") == "DAY"
     ]
+    return earliest_onset_iso(*dated, reference_ts=reference_ts) or earliest_onset_iso(
+        *estimates, reference_ts=reference_ts
+    )
 
 
 def _open_by_event_date(events: list[dict], now: datetime | None = None) -> list[dict]:
@@ -749,10 +754,6 @@ def _match_and_act(
         # cached `target` may be stale); a failed rewrite keeps stored text.
         rewrite, signals = _rewrite_event(target_id, location_name, (target.get("types") or [glide_code])[0])
         final_update = _rewrite_fields(signals, rewrite, fallback_severity=None)
-        # Onset: keep the EARLIEST across the event's signals — the new signal's
-        # parsed onset, the LLM's (it saw the full set), and the event's current
-        # startedAt. Only write when it moves the value earlier.
-        #
         # `startedAtAccuracy` is deliberately NOT written here, which is why an
         # event can have an onset and a null accuracy (every one of the 48 in
         # clear #1732 did). The field means "precision of the per-signal
@@ -771,13 +772,13 @@ def _match_and_act(
         )
         # Anchored to this signal's collection time, so the plausibility window
         # is measured against the record rather than the moment of processing.
-        member_onset = earliest_onset_iso(*_member_start_dates(signals), reference_ts=ts)
         onset = earliest_onset_iso(
             target.get("startedAt"),
-            *(
-                [member_onset]
-                if member_onset
-                else [new_onset, rewrite.start_date if rewrite else None]
+            _event_onset(
+                signals,
+                new_onset,
+                rewrite.start_date if rewrite else None,
+                reference_ts=ts,
             ),
             reference_ts=ts,
         )
@@ -875,12 +876,8 @@ def _match_and_act(
     rewrite, signals = _rewrite_event(event["id"], location_name, glide_code)
     final_update = _rewrite_fields(signals, rewrite, fallback_severity=None)
 
-    # Onset fallback: if the regex couldn't parse a start date, take the LLM's
-    # (it saw the full signal text). Keep the earliest of the two either way.
-    onset = earliest_onset_iso(
-        *_member_start_dates(signals), reference_ts=ts
-    ) or earliest_onset_iso(
-        started_at, rewrite.start_date if rewrite else None, reference_ts=ts
+    onset = _event_onset(
+        signals, started_at, rewrite.start_date if rewrite else None, reference_ts=ts
     )
     if onset is not None and onset != started_at:
         final_update["startedAt"] = onset
