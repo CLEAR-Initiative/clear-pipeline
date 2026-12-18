@@ -799,7 +799,14 @@ def build_gx_source_assets(source: GXSource) -> list:
         name=f"{src}_geo",
         group_name=group,
         ins={"classify_df": dg.AssetIn(key=f"{src}_reconcile")},
-        description="Heuristic district key from the geoparser's display_name.",
+        description=(
+            "Heuristic district key from the geoparser's display_name. For a "
+            "`places_from_text` source (C-2174), also runs the sudan-war-x LLM "
+            "text placer (best-effort per signal) to fold a resolved locationId "
+            "onto the signalInput and set districtKey from the placement — a "
+            "free-text source otherwise pins to its country L0. With plan=False "
+            "a named place is promoted to an L4 point (a clear-api write)."
+        ),
     )
     def _geo(context: dg.AssetExecutionContext, classify_df: pd.DataFrame) -> pd.DataFrame:
         df = classify_df.copy()
@@ -807,9 +814,52 @@ def build_gx_source_assets(source: GXSource) -> list:
             df["districtKey"] = pd.Series(dtype=object)
             return df
         df["districtKey"] = df["geoparsedData"].map(_district_key)
+        placement_meta: dict[str, int] = {}
+        if getattr(source, "places_from_text", False):
+            placement_meta = _place_from_text(context, df)
         unresolved = int(df["districtKey"].isna().sum())
-        context.add_output_metadata({"rows": len(df), "unresolved_district": unresolved})
+        context.add_output_metadata(
+            {"rows": len(df), "unresolved_district": unresolved, **placement_meta}
+        )
         return df
+
+    def _place_from_text(context: dg.AssetExecutionContext, df: pd.DataFrame) -> dict[str, int]:
+        from clear_pipeline.defs.gx_pipeline import text_placement
+
+        country = getattr(source, "placement_country", None)
+        code = getattr(source, "placement_country_code", None)
+        if country is None:
+            return {"text_placed": 0, "text_failed": 0, "text_kept_at_country": 0}
+        place_text = getattr(source, "placement_text", None)
+        placed = failed = kept_at_country = 0
+        resolved: list[tuple[Any, Any]] = []
+        for i in df.index:
+            signal_input = dict(df.at[i, "signalInput"] or {})
+            text = (place_text(signal_input) if place_text is not None else None) or df.at[i, "description"]
+            placement = text_placement.plan_from_text(
+                df.at[i, "title"], text, country, code, log=context.log,
+            )
+            if placement is None:
+                failed += 1
+                continue
+            loc_id = text_placement.resolved_location_id(placement)
+            if not loc_id:
+                kept_at_country += 1
+                continue
+            signal_input["locationId"] = loc_id
+            df.at[i, "signalInput"] = signal_input
+            resolved.append((i, placement))
+            placed += 1
+        if resolved:
+            text_placement.refresh_locations(log=context.log)
+        for i, placement in resolved:
+            if (dk := text_placement.district_key(placement, log=context.log)) is not None:
+                df.at[i, "districtKey"] = dk
+        context.log.info(
+            "[%s geo] text placement resolved %d/%d signal(s) beyond country level (%d failed, %d kept at country)",
+            src, placed, len(df), failed, kept_at_country,
+        )
+        return {"text_placed": placed, "text_failed": failed, "text_kept_at_country": kept_at_country}
 
     def _load_open_gold_event_ids(now: datetime) -> dict[tuple[str, str], str]:
         cutoff = now - timedelta(days=ACTIVE_EVENTS_WINDOW_DAYS)

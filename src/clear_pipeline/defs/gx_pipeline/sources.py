@@ -163,6 +163,12 @@ class Darfur24GXSource:
 
     id_prefix = darfur24.ID_PREFIX
 
+    places_from_text: ClassVar[bool] = True
+    placement_country: ClassVar[str] = settings.darfur24_default_country
+    placement_country_code: ClassVar[str] = settings.darfur24_country_code
+    poll_interval_minutes: ClassVar[int] = settings.darfur24_poll_interval_minutes
+    poll_default_status: ClassVar[dg.DefaultSensorStatus] = dg.DefaultSensorStatus.STOPPED
+
     @property
     def source(self) -> str:
         return settings.darfur24_source_name
@@ -201,6 +207,9 @@ class Darfur24GXSource:
 
     def to_silver_input(self, record: Any, source_id: str) -> dict:
         return darfur24.build_darfur24_signal_input(record, source_id, self._resolve_location_id())
+
+    def placement_text(self, signal_input: dict) -> str | None:
+        return darfur24.article_text({"raw": (signal_input or {}).get("rawData")})
 
     def mark_seen(self, external_id: str) -> None:
         darfur24.mark_seen(external_id)

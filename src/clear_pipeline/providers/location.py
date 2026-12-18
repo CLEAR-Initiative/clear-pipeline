@@ -74,6 +74,11 @@ def _get_locations() -> list[dict]:
     return _locations_cache
 
 
+def refresh_locations_cache() -> None:
+    global _locations_cache
+    _locations_cache = get_locations()
+
+
 class LocationsUnavailableError(RuntimeError):
     """clear-api couldn't serve the locations a signal is matched against. Like
     LLMUnavailableError, not a fault of the signal: a caller defers it rather
@@ -126,6 +131,30 @@ def _country_scoped_locations(country: str) -> list[dict]:
                 node = by_id.get((node.get("parent") or {}).get("id") or "")
     _scoped_locations_cache[key] = scoped
     return scoped
+
+
+def _district_from(location_id: str, locations: list[dict]) -> tuple[bool, str | None]:
+    by_id = {loc["id"]: loc for loc in locations if loc.get("id")}
+    node = by_id.get(location_id)
+    if node is None:
+        return (False, None)
+    seen: set[str] = set()
+    while node is not None and node["id"] not in seen:
+        if (node.get("level") or 0) == 2:
+            return (True, node["id"])
+        seen.add(node["id"])
+        node = by_id.get((node.get("parent") or {}).get("id") or "")
+    return (True, None)
+
+
+def containing_district(location_id: str | None) -> str | None:
+    if not location_id:
+        return None
+    found, district = _district_from(location_id, _get_locations())
+    if not found:
+        refresh_locations_cache()
+        _, district = _district_from(location_id, _get_locations())
+    return district
 
 
 # Normalised admin-0 name → locations.id (cached in memory, like _locations_cache)
