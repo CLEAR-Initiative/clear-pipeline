@@ -104,7 +104,7 @@ def parse(raw: bytes) -> Newsletter:
         url=ARCHIVE_URL.format(account=account, campaign=campaign_id),
         message_id=email.message_id,
         subject=email.subject,
-        published_at=email.published_at,
+        published_at=email.sent_at.isoformat(),
         text=email.text,
     )
 
