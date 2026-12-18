@@ -62,9 +62,14 @@ def grouping(monkeypatch):
     monkeypatch.setattr(ev, "_invalidate_events_cache", lambda: None)
     monkeypatch.setattr(ev, "extract_event_start_from_text", lambda *a, **k: None)
 
-    def run(*, start: datetime, llm: datetime, stored: datetime | None = None) -> dict:
-        state.members = [{"startDate": start.isoformat(), "startDateAccuracy": "DAY"}]
-        state.rewrite = SimpleNamespace(start_date=llm.date().isoformat())
+    def run(
+        *, start: datetime | None, llm: datetime | None, stored: datetime | None = None
+    ) -> dict:
+        state.members = [{
+            "startDate": start.isoformat() if start else None,
+            "startDateAccuracy": "DAY" if start else None,
+        }]
+        state.rewrite = SimpleNamespace(start_date=llm.date().isoformat()) if llm else None
         state.active = []
         if stored is not None:
             state.active = [{
@@ -111,3 +116,21 @@ def test_a_joining_signal_moves_the_start_to_its_start_date(grouping):
     )
 
     assert payload["startedAt"] == start.isoformat()
+
+
+def test_a_joining_signal_with_no_start_date_falls_back_to_the_llm_date(grouping):
+    llm = grouping.now - timedelta(days=11)
+
+    payload = grouping.run(start=None, llm=llm, stored=grouping.now - timedelta(days=3))
+
+    assert payload["startedAt"] == llm.date().isoformat()
+
+
+def test_a_joining_signal_start_date_older_than_the_limit_is_not_written(grouping):
+    payload = grouping.run(
+        start=grouping.now - timedelta(days=200),
+        llm=None,
+        stored=grouping.now - timedelta(days=3),
+    )
+
+    assert "startedAt" not in payload

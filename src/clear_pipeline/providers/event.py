@@ -754,19 +754,6 @@ def _match_and_act(
         # cached `target` may be stale); a failed rewrite keeps stored text.
         rewrite, signals = _rewrite_event(target_id, location_name, (target.get("types") or [glide_code])[0])
         final_update = _rewrite_fields(signals, rewrite, fallback_severity=None)
-        # `startedAtAccuracy` is deliberately NOT written here, which is why an
-        # event can have an onset and a null accuracy (every one of the 48 in
-        # clear #1732 did). The field means "precision of the per-signal
-        # extracted date" and is owned by `_aggregate_signal_event_fields`,
-        # which rolls up `signals.startDateAccuracy`. This onset comes from a
-        # different estimator: a regex over the signal text (day-granular) OR
-        # the LLM rewrite's `start_date`, which is a bare date with no stated
-        # precision. Labelling it DAY would assert a precision we have not
-        # measured and would overwrite a value the data-quality path owns.
-        # Populating it honestly needs the rewrite to return a precision
-        # alongside the date — `IntakeRecord.start_date_accuracy` already models
-        # exactly that for the router path, so that is the shape to copy when
-        # it is worth doing.
         new_onset = extract_event_start_from_text(
             signal_title, signal_description, classification.summary, reference_ts=ts,
         )
