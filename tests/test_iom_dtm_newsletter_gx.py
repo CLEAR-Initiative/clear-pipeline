@@ -190,14 +190,14 @@ def test_an_email_we_do_not_handle_is_quarantined(h, answer, reason):
     ({"origin": " "}, "no origin"),
     ({"causes": ["heightened insecurity", "floods"]}, "causes 'floods' is not in source_text"),
     ({"destinations": ["Elsewhere"]}, "destinations 'Elsewhere' is not in source_text"),
-    ({"start_date": "2026-12-05", "end_date": None}, "but source_text states [(7, 12, 2026), (8, 12, 2026)]"),
+    ({"start_date": "2026-12-05", "end_date": None}, "but the email states [(7, 12, 2026), (8, 12, 2026)]"),
     ({"start_date": "2026-12-08", "end_date": "2026-12-07"}, "before it starts"),
     ({"start_date": "2027-12-07", "end_date": None}, "does not fit an email sent on"),
     ({"start_date": None}, "has no start date"),
-    ({"start_date": None, "end_date": None}, "but source_text states [(7, 12, 2026), (8, 12, 2026)]"),
-    ({"end_date": None}, "but source_text states [(7, 12, 2026), (8, 12, 2026)]"),
-    ({"start_date": "2026-12-06", "end_date": None}, "but source_text states [(7, 12, 2026), (8, 12, 2026)]"),
-    ({"start_date": "2026-11-07", "end_date": "2026-11-08"}, "but source_text states [(7, 12, 2026), (8, 12, 2026)]"),
+    ({"start_date": None, "end_date": None}, "but the email states [(7, 12, 2026), (8, 12, 2026)]"),
+    ({"end_date": None}, "but the email states [(7, 12, 2026), (8, 12, 2026)]"),
+    ({"start_date": "2026-12-06", "end_date": None}, "but the email states [(7, 12, 2026), (8, 12, 2026)]"),
+    ({"start_date": "2026-11-07", "end_date": "2026-11-08"}, "but the email states [(7, 12, 2026), (8, 12, 2026)]"),
 ])
 def test_an_answer_the_email_does_not_support_is_quarantined(h, change, reason):
     answer = {**EARLY_WARNING, "displacements": [{**DISPLACEMENT, **change}]}
@@ -220,6 +220,13 @@ def test_a_second_displacement_the_model_missed_is_quarantined(h):
     "On 8 December 2026, 300 residents left Thirdville locality.",
     "On 8 December 2026, 300 internally displaced persons left Thirdville locality.",
     "On 8 December 2026, Two hundred people left Thirdville locality.",
+    "On 8 December 2026, Thirteen families fled Thirdville locality.",
+    "On 8 December 2026, Fourteen families fled Thirdville locality.",
+    "On 8 December 2026, Sixteen families fled Thirdville locality.",
+    "On 8 December 2026, Seventeen families fled Thirdville locality.",
+    "On 8 December 2026, Eighteen families fled Thirdville locality.",
+    "On 8 December 2026, Nineteen families fled Thirdville locality.",
+    "On 8 December 2026, Zero families fled Thirdville locality.",
     "On 8 December 2026, 1,185 individuals were displaced from Thirdville locality due to floods.",
     "On 8 December 2026, 1,185 thousand people left Thirdville locality.",
     "On 8 December 2026, hundreds of families left Thirdville locality.",
@@ -274,7 +281,19 @@ def test_a_date_the_email_does_not_state_is_quarantined(h, dates, start, end):
     ]}
     assert not h.run(_eml(paragraph=paragraph), answer=answer).success
     (stored,) = h.quarantine_reasons()
-    assert "but source_text states" in stored
+    assert "but the email states" in stored
+
+
+def test_a_date_in_a_sentence_the_model_left_out_is_quarantined(h):
+    stated, rest = PARAGRAPH.split(", DTM field teams estimated that ", 1)
+    sentence = f"DTM field teams estimated that {rest}"
+    paragraph = f"{stated}, the displacement began. {sentence}"
+    answer = {**EARLY_WARNING, "displacements": [
+        {**DISPLACEMENT, "start_date": None, "end_date": None, "source_text": sentence},
+    ]}
+    assert not h.run(_eml(paragraph=paragraph), answer=answer).success
+    (stored,) = h.quarantine_reasons()
+    assert "but the email states [(7, 12, 2026), (8, 12, 2026)]" in stored
 
 
 def test_a_date_before_the_word_previous_counts(h):

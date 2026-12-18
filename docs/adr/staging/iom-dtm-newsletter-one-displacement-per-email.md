@@ -38,9 +38,12 @@ answer that fails a check puts the email in quarantine:
   "thousands") in the four words before a noun such as "individuals",
   "residents" or "families". A second number, a range or the same number for a
   second group means a displacement that the model missed.
-- The days in the description must be the days of the answer, from the start
-  date to the end date. When the text gives a year, the year must agree. A date
-  after the word "previous" in a sentence does not count.
+- The days in the email must be the days of the answer, from the start date to
+  the end date. The check reads the whole email, not only the description, so a
+  date in a sentence that the model left out also counts. When the text gives a
+  year, the year must agree. A date after the word "previous" in a sentence does
+  not count. When the email states no date, the Signal has no start date, and
+  grouping uses the date the email was sent.
 
 The last two checks read English wording, such as "1,185 individuals", "7 and
 8 December" and "December 7, 2026". New wording sends the email to quarantine,
