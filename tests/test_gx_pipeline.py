@@ -53,7 +53,7 @@ def test_only_gx_only_jobs_are_polled():
         for s in GX_SOURCES
     }
     assert {src: len(v) for src, v in sensors.items()} == {
-        "dataminr": 0, "acled": 0, "darfur24": 0, "idmc": 1, "sudan_witness": 1,
+        "dataminr": 0, "acled": 0, "darfur24": 1, "idmc": 1, "sudan_witness": 1,
         "iom_dtm_flash_alerts": 1, "inso": 1, "iom_dtm_newsletter": 1,
         # reliefweb sets no poll_interval_minutes → no poll sensor → nothing
         # auto-runs on deploy; the dev-run validation materializes it by hand.
@@ -63,7 +63,7 @@ def test_only_gx_only_jobs_are_polled():
         (sensor,) = sensors[src]
         assert sensor.job_name == f"{src}_gx"
         assert sensor.default_status == dg.DefaultSensorStatus.RUNNING
-    for src in ("inso", "iom_dtm_newsletter"):
+    for src in ("inso", "iom_dtm_newsletter", "darfur24"):
         (sensor,) = sensors[src]
         assert sensor.job_name == f"{src}_gx"
         assert sensor.default_status == dg.DefaultSensorStatus.STOPPED

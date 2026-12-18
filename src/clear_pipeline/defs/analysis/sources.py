@@ -67,6 +67,22 @@ def domain_of(url: str) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
+_REDIRECT_PATH_HOSTS = ("google.com", "news.google.com", "bing.com", "duckduckgo.com")
+_REDIRECT_PATH_PREFIXES = ("/goto", "/url", "/aclk", "/l/")
+_REDIRECT_ONLY_HOSTS = ("l.facebook.com", "lm.facebook.com", "l.instagram.com", "out.reddit.com")
+
+
+def is_redirect_url(url: str) -> bool:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host in _REDIRECT_ONLY_HOSTS:
+        return True
+    path = parsed.path or ""
+    return host in _REDIRECT_PATH_HOSTS and any(path.startswith(p) for p in _REDIRECT_PATH_PREFIXES)
+
+
 def _heuristic(domain: str) -> int | None:
     """Cheap TLD / anchor signals — returns a category or None (undecided)."""
     if not domain:

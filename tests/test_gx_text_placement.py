@@ -1,0 +1,106 @@
+from unittest.mock import patch
+
+from clear_pipeline.defs.gx_pipeline import text_placement
+from clear_pipeline.defs.gx_pipeline.sources import Darfur24GXSource
+from clear_pipeline.providers import location
+from clear_pipeline.providers.location import PlacedBy, Placement, PlannedLandmark
+
+
+def test_country_placement_does_not_override_location_or_set_district():
+    country = Placement(location_id="sudan", placed_by=PlacedBy.COUNTRY, area_id="sudan")
+    assert text_placement.resolved_location_id(country) is None
+    assert text_placement.district_key(country) is None
+
+
+def test_none_placement_is_treated_as_unresolved():
+    nowhere = Placement(location_id=None, placed_by=PlacedBy.NONE, area_id=None)
+    assert text_placement.resolved_location_id(nowhere) is None
+    assert text_placement.district_key(nowhere) is None
+
+
+def test_area_placement_overrides_location_and_resolves_its_district(monkeypatch):
+    monkeypatch.setattr(text_placement, "containing_district", {"nyala": "south_darfur"}.get)
+    area = Placement(location_id="nyala", placed_by=PlacedBy.AREA_CHOSEN, area_id="nyala")
+    assert text_placement.resolved_location_id(area) == "nyala"
+    assert text_placement.district_key(area) == "south_darfur"
+
+
+def test_district_key_is_the_point_district_not_the_search_area(monkeypatch):
+    monkeypatch.setattr(text_placement, "containing_district", {"point-123": "real_district"}.get)
+    point = Placement(location_id="point-123", placed_by=PlacedBy.POINT, area_id="a_state")
+    assert text_placement.resolved_location_id(point) == "point-123"
+    assert text_placement.district_key(point) == "real_district"
+
+
+def test_planned_landmark_falls_back_to_its_containing_area(monkeypatch):
+    monkeypatch.setattr(text_placement, "containing_district", {"south_darfur": "south_darfur"}.get)
+    landmark = Placement(
+        location_id="placeholder", placed_by=PlacedBy.POINT, area_id="south_darfur",
+        planned_landmark=PlannedLandmark(name="a-landmark", lat=0.0, lng=0.0, kind="facility"),
+    )
+    assert text_placement.resolved_location_id(landmark) == "south_darfur"
+    assert text_placement.district_key(landmark) == "south_darfur"
+
+
+def test_refresh_locations_is_best_effort(monkeypatch):
+    def boom():
+        raise RuntimeError("locations unavailable")
+
+    monkeypatch.setattr(text_placement, "refresh_locations_cache", boom)
+    assert text_placement.refresh_locations() is None
+
+
+def test_district_key_is_best_effort_when_the_lookup_raises(monkeypatch):
+    def boom(_location_id):
+        raise RuntimeError("locations unavailable")
+
+    monkeypatch.setattr(text_placement, "containing_district", boom)
+    point = Placement(location_id="point-123", placed_by=PlacedBy.POINT, area_id="a_state")
+    assert text_placement.district_key(point) is None
+
+
+def test_plan_from_text_is_best_effort(monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("llm unavailable")
+
+    monkeypatch.setattr(text_placement, "locate_from_text", boom)
+    assert text_placement.plan_from_text("t", "x", "Sudan", "sd") is None
+
+
+def test_darfur24_gx_source_places_from_text():
+    assert Darfur24GXSource.places_from_text is True
+    assert Darfur24GXSource.placement_country == "Sudan"
+    assert Darfur24GXSource.placement_country_code == "sd"
+
+
+def test_containing_district_refreshes_cache_when_a_new_point_is_absent():
+    district = {"id": "d2", "name": "Nyala", "level": 2, "parent": {"id": "s1"}}
+    before = [district]
+    after = [district, {"id": "p4", "level": 4, "parent": {"id": "d2"}}]
+    location.invalidate_locations_cache()
+    with patch.object(location, "get_locations", side_effect=[before, after]) as m:
+        assert location.containing_district("p4") == "d2"
+        assert m.call_count == 2
+    location.invalidate_locations_cache()
+
+
+def test_containing_district_does_not_refetch_when_the_point_is_present():
+    rows = [
+        {"id": "d2", "level": 2, "parent": {"id": "s1"}},
+        {"id": "p4", "level": 4, "parent": {"id": "d2"}},
+    ]
+    location.invalidate_locations_cache()
+    with patch.object(location, "get_locations", side_effect=[rows]) as m:
+        assert location.containing_district("p4") == "d2"
+        assert m.call_count == 1
+    location.invalidate_locations_cache()
+
+
+def test_darfur24_placement_text_uses_full_article_past_the_display_cutoff():
+    place = "Tawila"
+    raw_html = "<p>" + ("x " * 400) + place + " and more</p>"
+    signal_input = {"description": "x " * 200, "rawData": {"description": raw_html}}
+    text = Darfur24GXSource().placement_text(signal_input)
+    assert text is not None
+    assert place in text
+    assert len(text) > 500

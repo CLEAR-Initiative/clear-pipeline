@@ -383,6 +383,48 @@ def test_the_year_comes_from_the_email_date_without_a_report_date(h):
     assert _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")["startDate"] == "2026-10-14"
 
 
+def _forwarded(name: str, sent: bytes, forwarded: bytes) -> bytes:
+    raw = _eml(name)
+    assert raw.count(b"Date: " + sent) == 1
+    return raw.replace(b"Date: " + sent, b"Date: " + forwarded)
+
+
+def test_a_forwarded_report_is_published_on_its_report_date(h):
+    h.folder.messages = [(1, _forwarded("02_single_incident", b"Wed, 14 Oct 2026", b"Sat, 17 Oct 2026"))]
+    assert h.run().success
+    signal = _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")
+    assert signal["publishedAt"] == "2026-10-14T00:00:00+00:00"
+    assert signal["rawData"]["report"]["sent_at"] == "2026-10-17T16:05:00+00:00"
+
+
+@pytest.mark.parametrize("report_date", [
+    pytest.param(None, id="no-report-date"),
+    pytest.param("2026-10-14", id="same-day-keeps-the-time"),
+    pytest.param("2026-11-14", id="report-date-after-the-email"),
+    pytest.param("2028-10-14", id="report-date-two-years-after-the-email"),
+])
+def test_the_email_date_replaces_a_report_date_that_is_missing_or_not_earlier(h, report_date):
+    h.llm.answers["02_single_incident"]["report_date"] = report_date
+    h.folder.add("02_single_incident")
+    assert h.run().success
+    signal = _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")
+    assert signal["publishedAt"] == "2026-10-14T16:05:00+00:00"
+    assert signal["startDate"] == "2026-10-14"
+
+
+def test_the_analysis_text_of_a_forwarded_report_is_stored_at_its_report_date(h):
+    h.folder.messages = [(1, _forwarded("01_multi_incident", b"Tue, 20 Oct 2026", b"Fri, 23 Oct 2026"))]
+    assert h.run().success
+    assert h.texts[ANALYSIS_ID]["published_at"] == "2026-10-20T00:00:00+00:00"
+
+
+def test_a_monthly_report_is_stored_at_the_email_date_even_with_an_earlier_report_date(h):
+    h.llm.answers["13_monthly_report"]["report_date"] = "2026-10-31"
+    h.folder.add("13_monthly_report")
+    assert h.run().success
+    assert h.texts[MONTHLY_ID]["published_at"] == "2026-11-02T06:00:00+00:00"
+
+
 def test_html_only_email_goes_through(h):
     h.folder.add("04_html_only")
     assert h.run().success

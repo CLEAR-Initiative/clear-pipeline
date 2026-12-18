@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+import logging
+
+from clear_pipeline.defs.signals.placement import locate_from_text
+from clear_pipeline.providers.location import (
+    PlacedBy,
+    Placement,
+    containing_district,
+    refresh_locations_cache,
+)
+
+logger = logging.getLogger(__name__)
+
+_RESOLVED: frozenset[PlacedBy] = frozenset(
+    {PlacedBy.ALIAS, PlacedBy.POINT, PlacedBy.DISTRICT_KEPT, PlacedBy.AREA_CHOSEN}
+)
+
+
+def plan_from_text(
+    title: str | None,
+    text: str | None,
+    country: str,
+    country_code: str | None,
+    *,
+    plan: bool = False,
+    log: logging.Logger | None = None,
+) -> Placement | None:
+    log = log or logger
+    try:
+        return locate_from_text(title, text, country, country_code=country_code, plan=plan)
+    except Exception as exc:
+        log.warning("[gx placement] text placement failed, keeping existing location: %s", exc)
+        return None
+
+
+def refresh_locations(log: logging.Logger | None = None) -> None:
+    log = log or logger
+    try:
+        refresh_locations_cache()
+    except Exception as exc:
+        log.warning("[gx placement] refreshing locations failed, keeping cached locations: %s", exc)
+
+
+def _best_location_id(placement: Placement) -> str | None:
+    if placement.planned_landmark is not None:
+        return placement.area_id
+    return placement.location_id or placement.area_id
+
+
+def resolved_location_id(placement: Placement) -> str | None:
+    if placement.placed_by not in _RESOLVED:
+        return None
+    return _best_location_id(placement)
+
+
+def district_key(placement: Placement, log: logging.Logger | None = None) -> str | None:
+    if placement.placed_by not in _RESOLVED:
+        return None
+    log = log or logger
+    try:
+        return containing_district(_best_location_id(placement))
+    except Exception as exc:
+        log.warning("[gx placement] district lookup failed, grouping by existing key: %s", exc)
+        return None
