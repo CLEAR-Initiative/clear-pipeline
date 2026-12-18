@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from clear_pipeline.providers import event as ev
+from clear_pipeline.providers.classify import SignalClassification
 
 
 def _iso(dt: datetime) -> str:
@@ -36,7 +37,9 @@ def grouping(monkeypatch):
             signal_id="sig-1",
             signal_title="Incident in the district",
             signal_description=None,
-            classification=SimpleNamespace(summary="Incident", disaster_types=["OT"]),
+            classification=SignalClassification(
+                disaster_types=["OT"], relevance=0.9, severity=3, summary="Incident"
+            ),
             admin2_id="admin2-1",
             level_2="other",
             glide_code="OT",
