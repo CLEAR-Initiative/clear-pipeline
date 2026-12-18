@@ -402,13 +402,20 @@ def _reported_on(report: InsoReport, answer: EmailAnswer) -> date:
     return min(answer.report_date or report.sent_on, report.sent_on)
 
 
+def _published_at(report: InsoReport, answer: EmailAnswer) -> datetime:
+    reported = _reported_on(report, answer)
+    if answer.email_type == "MONTHLY_REPORT" or reported == report.sent_on:
+        return report.sent_at
+    return datetime.combine(reported, time.min, UTC)
+
+
 def build_inso_signal_inputs(
     report: InsoReport, answer: EmailAnswer, source_id: str, country: Country,
 ) -> list[dict]:
     inputs = []
     sent = report.sent_on
     reported = _reported_on(report, answer)
-    published = report.sent_at if reported == sent else datetime.combine(reported, time.min, UTC)
+    published = _published_at(report, answer).isoformat()
     incidents = [] if answer.email_type == "MONTHLY_REPORT" else answer.incidents
     raw_report = {
         "message_id": report.message_id,
@@ -424,7 +431,7 @@ def build_inso_signal_inputs(
         input_data: dict = {
             "sourceId": source_id,
             "externalId": external_id(answer.serial, ordinal),
-            "publishedAt": published.isoformat(),
+            "publishedAt": published,
             "title": incident.title,
             "description": incident.description,
             "severity": None,
@@ -459,7 +466,7 @@ def build_inso_signal_inputs(
         inputs.append({
             "sourceId": source_id,
             "externalId": f"{ID_PREFIX}{reference}",
-            "publishedAt": published.isoformat(),
+            "publishedAt": published,
             "title": report.subject,
             "description": analysis_text,
             "severity": None,

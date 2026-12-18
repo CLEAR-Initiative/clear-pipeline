@@ -418,6 +418,13 @@ def test_the_analysis_text_of_a_forwarded_report_is_stored_at_its_report_date(h)
     assert h.texts[ANALYSIS_ID]["published_at"] == "2026-10-20T00:00:00+00:00"
 
 
+def test_a_monthly_report_is_stored_at_the_email_date_even_with_an_earlier_report_date(h):
+    h.llm.answers["13_monthly_report"]["report_date"] = "2026-10-31"
+    h.folder.add("13_monthly_report")
+    assert h.run().success
+    assert h.texts[MONTHLY_ID]["published_at"] == "2026-11-02T06:00:00+00:00"
+
+
 def test_html_only_email_goes_through(h):
     h.folder.add("04_html_only")
     assert h.run().success
