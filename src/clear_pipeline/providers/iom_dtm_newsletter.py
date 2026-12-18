@@ -7,8 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from clear_pipeline.providers import inso
-from clear_pipeline.providers.llm import make_llm_provider
+from clear_pipeline.providers import mailbox_source
+from clear_pipeline.providers.mailbox_source import squash
 from clear_pipeline.providers.prompts.iom_dtm_newsletter import NEWSLETTER_PROMPT_VERSION, NEWSLETTER_SYSTEM_PROMPT
 
 __all__ = [
@@ -80,8 +80,8 @@ class NewsletterAnswer(BaseModel):
 
 def parse(raw: bytes) -> Newsletter:
     try:
-        email = inso.parse(raw)
-    except inso.InsoParseError as e:
+        email = mailbox_source.parse(raw)
+    except mailbox_source.EmailError as e:
         raise NewsletterError(str(e)) from e
     header = str(BytesHeaderParser(policy=policy.default).parsebytes(raw).get("X-Campaign", ""))
     campaign = _CAMPAIGN.fullmatch(header.strip())
@@ -104,15 +104,14 @@ def read_newsletter(newsletter: Newsletter) -> NewsletterAnswer:
         raise NewsletterError("email type OTHER is not handled")
     if "focused" in subject:
         raise NewsletterError("email type FOCUSED is not handled")
-    answer = make_llm_provider("extraction").complete_structured(
+    return mailbox_source.read_answer(
+        newsletter,
         system=NEWSLETTER_SYSTEM_PROMPT,
-        user=f"<email>\nSubject: {newsletter.subject}\n\n{newsletter.text}\n</email>",
         schema=NewsletterAnswer,
         max_tokens=4096,
         cache_key=NEWSLETTER_PROMPT_VERSION,
+        check=_check_answer,
     )
-    _check_answer(newsletter, answer)
-    return answer
 
 
 def _check_answer(newsletter: Newsletter, answer: NewsletterAnswer) -> None:
@@ -126,14 +125,14 @@ def _check_answer(newsletter: Newsletter, answer: NewsletterAnswer) -> None:
 
 
 def _check_displacement(newsletter: Newsletter, displacement: Displacement) -> None:
-    text = inso.squash(newsletter.text)
-    span = inso.squash(displacement.source_text)
+    text = squash(newsletter.text)
+    span = squash(displacement.source_text)
     if not span or not _in_order(_sentences(span), text):
         raise NewsletterError("source_text is not verbatim from the email")
     quotes = {"origin": [displacement.origin], "causes": displacement.causes, "destinations": displacement.destinations}
     for name, values in quotes.items():
         for value in values:
-            if inso.squash(value) not in span:
+            if squash(value) not in span:
                 raise NewsletterError(f"{name} {value!r} is not in source_text")
     if not displacement.origin.strip():
         raise NewsletterError("no origin")
@@ -214,7 +213,7 @@ def build_signal_inputs(
         "publishedAt": newsletter.published_at,
         "url": newsletter.url,
         "title": newsletter.subject,
-        "description": inso.squash(displacement.source_text),
+        "description": squash(displacement.source_text),
         "severity": None,
         "rawData": {
             "campaign_id": newsletter.campaign_id,

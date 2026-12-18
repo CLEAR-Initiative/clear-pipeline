@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from clear_pipeline.providers import inso
+from clear_pipeline.providers import inso, location, mailbox_source
 from clear_pipeline.providers.inso import InsoParseError
 
 GOLDEN = Path(__file__).parent / "golden" / "inso"
@@ -35,7 +35,7 @@ class FakeLLM:
 
 
 def _read(name: str, answer: dict | None = None) -> inso.EmailAnswer:
-    with patch.object(inso, "make_llm_provider", return_value=FakeLLM(answer or _answer(name))):
+    with patch.object(mailbox_source, "make_llm_provider", return_value=FakeLLM(answer or _answer(name))):
         return inso.read_email(inso.parse(_eml(name)))
 
 
@@ -46,7 +46,7 @@ def _read_incident(text: str, **fields) -> inso.Incident:
     incident = {"source_text": text, "title": "t", "description": "d", "event_type": "attack",
                 "relevance": "RELEVANT", **fields}
     answer = {"email_type": "ALERT", "serial": "A1", "country": "Sudan", "country_in_english": "Sudan", "incidents": [incident]}
-    with patch.object(inso, "make_llm_provider", return_value=FakeLLM(answer)):
+    with patch.object(mailbox_source, "make_llm_provider", return_value=FakeLLM(answer)):
         return inso.read_email(report).incidents[0]
 
 
@@ -85,7 +85,7 @@ def test_every_report_and_alert_layout_passes_the_checks(name):
 def test_one_call_sends_the_subject_and_the_whole_email():
     llm = FakeLLM(_answer("09_alert"))
     report = inso.parse(_eml("09_alert"))
-    with patch.object(inso, "make_llm_provider", return_value=llm):
+    with patch.object(mailbox_source, "make_llm_provider", return_value=llm):
         inso.read_email(report)
     (user,) = llm.users
     assert report.subject in user and report.text in user
@@ -124,7 +124,7 @@ def test_an_original_serial_is_refused_when_the_email_also_prints_the_update():
     raw = _eml("10_alert_update").replace(b"<h3>Initial report</h3>", b"<h3>Initial report</h3><p>SDN/Khartoum/IR/20262210/A1</p>")
     answer = {**_answer("10_alert_update"), "serial": "SDN/Khartoum/IR/20262210/A1"}
     with (
-        patch.object(inso, "make_llm_provider", return_value=FakeLLM(answer)),
+        patch.object(mailbox_source, "make_llm_provider", return_value=FakeLLM(answer)),
         pytest.raises(InsoParseError, match="serial"),
     ):
         inso.read_email(inso.parse(raw))
@@ -141,7 +141,7 @@ def test_a_serial_glued_to_its_bold_label_is_accepted():
     raw = _eml("09_alert")
     assert raw.count(printed) == 1
     glued = raw.replace(printed, b'<span style="font-weight: 700;">Reference</span>' + printed)
-    with patch.object(inso, "make_llm_provider", return_value=FakeLLM(_answer("09_alert"))):
+    with patch.object(mailbox_source, "make_llm_provider", return_value=FakeLLM(_answer("09_alert"))):
         assert inso.read_email(inso.parse(glued)).serial == printed.decode()
 
 
@@ -264,7 +264,7 @@ def _signal_ids(name: str, *quotes: str) -> list[str]:
     uncounted = {"killed": None, "injured": None, "killed_words": "", "injured_words": ""}
     answer["incidents"] = [{**incident, **uncounted, "source_text": quote} for quote in quotes]
     inputs = inso.build_inso_signal_inputs(
-        inso.parse(_eml(name)), inso.EmailAnswer.model_validate(answer), "source", inso.Country("sudan"),
+        inso.parse(_eml(name)), inso.EmailAnswer.model_validate(answer), "source", location.Country("sudan"),
     )
     return [i["externalId"].removeprefix(f"inso:{answer['serial']}:") for i in inputs]
 

@@ -169,6 +169,29 @@ def _normalise_country_name(name: str) -> str:
     return re.sub(r"^the\s+", "", name)
 
 
+@dataclass(frozen=True)
+class Country:
+    location_id: str
+
+
+def _normalise_country(name: str) -> str:
+    name = re.sub(r"\([^)]*\)", "", name).strip().casefold()
+    name = re.sub(r"^.*\brepublic of\s+(the\s+)?", "", name)
+    return re.sub(r"^the\s+", "", name).strip()
+
+
+def match_country(country_raw: str, l0s: list[dict]) -> Country | None:
+    named = [loc for loc in l0s if loc.get("name")]
+    exact = country_raw.strip().casefold()
+    matches = [loc for loc in named if loc["name"].strip().casefold() == exact]
+    if not matches:
+        wanted = _normalise_country(country_raw)
+        matches = [loc for loc in named if _normalise_country(loc["name"]) == wanted]
+    if len(matches) != 1:
+        return None
+    return Country(location_id=matches[0]["id"])
+
+
 def resolve_country_only_location(name: str | None) -> str | None:
     """Return the level-0 ``locations.id`` when `name` is nothing but a country
     ("Sudan"), else None.

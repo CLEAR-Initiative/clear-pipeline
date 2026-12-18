@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, ClassVar, Protocol, runtime_checkable
@@ -18,6 +20,8 @@ from clear_pipeline.providers import (
     inso,
     iom_dtm_flash_alerts,
     iom_dtm_newsletter,
+    location,
+    mailbox_source,
     newsletter_mailbox,
     sudan_witness,
 )
@@ -39,6 +43,18 @@ _UNREADABLE_ANSWER = (EmptyResponseError, TruncatedResponseError, UnusableRespon
 
 class Quarantined(Exception):
     ...
+
+
+@contextmanager
+def _unusable_answer_quarantined(source_error: type[Exception]) -> Iterator[None]:
+    try:
+        yield
+    except (source_error, *_UNREADABLE_ANSWER) as e:
+        raise Quarantined(f"extraction: {e}") from e
+
+
+def _sender_set(csv: str) -> set[str]:
+    return {s.strip().lower() for s in csv.split(",") if s.strip()}
 
 
 @runtime_checkable
@@ -393,6 +409,7 @@ class MailboxGXSource(ABC):
     raw_format: ClassVar[tuple[str, str]] = ("eml", "message/rfc822")
     poll_default_status: ClassVar[dg.DefaultSensorStatus] = dg.DefaultSensorStatus.STOPPED
     _pending_cursor: tuple[int, int] | None = field(default=None, init=False, repr=False)
+    _countries: list[dict] | None = field(default=None, init=False, repr=False)
 
     @property
     @abstractmethod
@@ -483,12 +500,19 @@ class MailboxGXSource(ABC):
     def mark_seen(self, external_id: str) -> None:
         return None
 
+    def _country(self, name: str) -> location.Country:
+        if not self._countries:
+            self._countries = get_locations_by_level(0)
+        country = location.match_country(name, self._countries)
+        if country is None:
+            raise Quarantined(f"country {name!r} matches no country location")
+        return country
+
 
 @dataclass
 class InsoGXSource(MailboxGXSource):
     poll_interval_minutes: int = settings.inso_poll_interval_minutes
     extraction_version: str = f"{inso.EMAIL_PROMPT_VERSION}-{NARRATIVE_PROMPT_VERSION}"
-    _countries: list[dict] | None = field(default=None, repr=False)
 
     id_prefix = inso.ID_PREFIX
     resolves_district = False
@@ -503,7 +527,7 @@ class InsoGXSource(MailboxGXSource):
 
     @property
     def allowed_senders(self) -> set[str]:
-        return {s.strip().lower() for s in settings.inso_allowed_senders.split(",") if s.strip()}
+        return _sender_set(settings.inso_allowed_senders)
 
     @property
     def require_dkim(self) -> bool:
@@ -511,8 +535,8 @@ class InsoGXSource(MailboxGXSource):
 
     def published_at(self, record: Any) -> str:
         try:
-            return inso.sent_at(record["raw"]).isoformat()
-        except inso.InsoParseError:
+            return mailbox_source.sent_at(record["raw"]).isoformat()
+        except mailbox_source.EmailError:
             return ""
 
     def parse(self, raw: bytes) -> Any:
@@ -524,25 +548,15 @@ class InsoGXSource(MailboxGXSource):
     def api_source_id(self) -> str:
         return get_source_id_by_name(settings.inso_source_name)
 
-    def _country(self, name: str) -> inso.Country:
-        if self._countries is None:
-            self._countries = get_locations_by_level(0)
-        country = inso.match_country(name, self._countries)
-        if country is None:
-            raise Quarantined(f"country {name!r} matches no country location")
-        return country
-
     def to_silver_input(self, record: Any, source_id: str) -> dict:
         raise NotImplementedError("INSO fans out: the factory calls to_silver_batch")
 
     def extract(self, record: Any) -> dict:
-        try:
+        with _unusable_answer_quarantined(inso.InsoParseError):
             answer = inso.read_email(record)
             if answer.email_type == "WEEKLY_LIST":
                 return inso_weekly.read_narratives(inso_weekly.read_excel(record)).model_dump(mode="json")
             return answer.model_dump(mode="json")
-        except (inso.InsoParseError, *_UNREADABLE_ANSWER) as e:
-            raise Quarantined(f"extraction: {e}") from e
 
     def resume(self, stored: dict) -> dict | None:
         if stored["email_type"] != "WEEKLY_LIST":
@@ -576,7 +590,6 @@ class InsoGXSource(MailboxGXSource):
 class IomDtmNewsletterGXSource(MailboxGXSource):
     poll_interval_minutes: int = settings.iom_dtm_newsletter_poll_interval_minutes
     extraction_version: str = iom_dtm_newsletter.NEWSLETTER_PROMPT_VERSION
-    _country_id: str | None = field(default=None, repr=False)
 
     id_prefix = iom_dtm_newsletter.ID_PREFIX
     resolves_district = False
@@ -595,7 +608,7 @@ class IomDtmNewsletterGXSource(MailboxGXSource):
 
     @property
     def allowed_senders(self) -> set[str]:
-        return {s.strip().lower() for s in settings.iom_dtm_newsletter_allowed_senders.split(",") if s.strip()}
+        return _sender_set(settings.iom_dtm_newsletter_allowed_senders)
 
     @property
     def require_dkim(self) -> bool:
@@ -613,26 +626,16 @@ class IomDtmNewsletterGXSource(MailboxGXSource):
     def api_source_id(self) -> str:
         return get_source_id_by_name(self.api_source_name)
 
-    def _sudan_id(self) -> str:
-        if self._country_id is None:
-            country = inso.match_country(iom_dtm_newsletter.COUNTRY, get_locations_by_level(0))
-            if country is None:
-                raise Quarantined(f"country {iom_dtm_newsletter.COUNTRY!r} matches no country location")
-            self._country_id = country.location_id
-        return self._country_id
-
     def to_silver_input(self, record: Any, source_id: str) -> dict:
         raise NotImplementedError("the IOM DTM newsletter reads an extraction: the factory calls to_silver_inputs")
 
     def extract(self, record: Any) -> dict:
-        try:
+        with _unusable_answer_quarantined(iom_dtm_newsletter.NewsletterError):
             return iom_dtm_newsletter.read_newsletter(record).model_dump(mode="json")
-        except (iom_dtm_newsletter.NewsletterError, *_UNREADABLE_ANSWER) as e:
-            raise Quarantined(f"extraction: {e}") from e
 
     def to_silver_inputs(self, record: Any, source_id: str, extraction: dict) -> list[dict]:
         answer = iom_dtm_newsletter.NewsletterAnswer.model_validate(extraction)
-        return iom_dtm_newsletter.build_signal_inputs(record, answer, source_id, self._sudan_id())
+        return iom_dtm_newsletter.build_signal_inputs(record, answer, source_id, self._country(iom_dtm_newsletter.COUNTRY).location_id)
 
 
 GX_SOURCES: list[GXSource] = [
