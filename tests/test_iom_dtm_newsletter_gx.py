@@ -227,6 +227,7 @@ def test_a_second_displacement_the_model_missed_is_quarantined(h):
     "On 8 December 2026, Eighteen families fled Thirdville locality.",
     "On 8 December 2026, Nineteen families fled Thirdville locality.",
     "On 8 December 2026, Zero families fled Thirdville locality.",
+    "On 8 December 2026, (300) individuals fled Thirdville locality.",
     "On 8 December 2026, 1,185 individuals were displaced from Thirdville locality due to floods.",
     "On 8 December 2026, 1,185 thousand people left Thirdville locality.",
     "On 8 December 2026, hundreds of families left Thirdville locality.",

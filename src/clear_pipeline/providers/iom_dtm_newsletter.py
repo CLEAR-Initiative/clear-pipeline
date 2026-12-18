@@ -174,7 +174,7 @@ def _stated_figures(text: str, nouns: set[str]) -> list[int | str]:
             continue
         for before in reversed(words[max(0, i - _WORDS_BEFORE_A_NOUN):i]):
             bare = _bare(before)
-            if before[-1] in ",.;:)" or bare in _INDIVIDUALS | _HOUSEHOLDS or re.fullmatch(_MONTH, bare):
+            if before[-1] in ",.;:" or (before[-1] == ")" and not before.startswith("(")) or bare in _INDIVIDUALS | _HOUSEHOLDS or re.fullmatch(_MONTH, bare):
                 break
             for part in re.split(r"[-–]", bare):
                 if re.fullmatch(r"\d+(?:,\d{3})*", part):
