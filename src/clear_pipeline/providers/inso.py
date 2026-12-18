@@ -3,7 +3,7 @@ import html
 import logging
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from email import policy
 from email.parser import BytesParser
 from email.utils import getaddresses, parsedate_to_datetime
@@ -39,8 +39,8 @@ __all__ = [
     "event_code",
     "match_country",
     "parse",
-    "published_at",
     "read_email",
+    "sent_at",
     "squash",
 ]
 
@@ -77,9 +77,13 @@ class InsoParseError(ValueError):
 class InsoReport:
     message_id: str | None
     subject: str
-    published_at: str
+    sent_at: datetime
     text: str
     excel_files: tuple[bytes, ...] = ()
+
+    @property
+    def sent_on(self) -> date:
+        return self.sent_at.date()
 
 
 class _HtmlText(HTMLParser):
@@ -134,11 +138,11 @@ def _body_text(msg) -> str:
     return body
 
 
-def published_at(raw: bytes) -> str:
-    return _published_at(BytesParser(policy=policy.default).parsebytes(raw, headersonly=True))
+def sent_at(raw: bytes) -> datetime:
+    return _sent_at(BytesParser(policy=policy.default).parsebytes(raw, headersonly=True))
 
 
-def _published_at(msg) -> str:
+def _sent_at(msg) -> datetime:
     raw = msg.get("Date")
     if raw is None:
         raise InsoParseError("no Date header")
@@ -148,7 +152,7 @@ def _published_at(msg) -> str:
         raise InsoParseError(f"malformed Date header {str(raw)!r}") from e
     if sent.tzinfo is None:
         raise InsoParseError(f"Date header {str(raw)!r} has no timezone")
-    return sent.astimezone(UTC).isoformat()
+    return sent.astimezone(UTC)
 
 
 def parse(raw: bytes) -> InsoReport:
@@ -156,13 +160,12 @@ def parse(raw: bytes) -> InsoReport:
     addresses = [addr.lower() for _name, addr in getaddresses([str(h) for h in msg.get_all("From", [])])]
     if len(addresses) != 1:
         raise InsoParseError(f"expected exactly one From address, got {addresses!r}")
-    sent_at = _published_at(msg)
 
     message_id = msg.get("Message-ID")
     return InsoReport(
         message_id=str(message_id).strip() if message_id else None,
         subject=str(msg.get("Subject", "")).strip(),
-        published_at=sent_at,
+        sent_at=_sent_at(msg),
         text=_body_text(msg),
         excel_files=tuple(
             cast("bytes", part.get_payload(decode=True)) for part in msg.walk()
@@ -250,11 +253,11 @@ def _check_answer(report: InsoReport, answer: EmailAnswer) -> None:
         raise InsoParseError(f"serial {answer.serial!r} is not the full reference in the email")
     if not _states(text, squash(answer.country)):
         raise InsoParseError(f"country {answer.country!r} is not in the email")
-    sent = datetime.fromisoformat(report.published_at).date()
+    reported = _reported_on(report, answer)
     for ordinal, incident in enumerate(answer.incidents, start=1):
         try:
             _check_incident(incident, text)
-            incident_dates(incident, answer.report_date or sent, sent)
+            incident_dates(incident, reported, report.sent_on)
         except InsoParseError as e:
             raise InsoParseError(f"incident {ordinal}: {e}") from e
 
@@ -395,27 +398,40 @@ def casualties(incident: Incident) -> dict[str, int]:
     return {"casualties": sum(harmed)} if harmed else {}
 
 
+def _reported_on(report: InsoReport, answer: EmailAnswer) -> date:
+    return min(answer.report_date or report.sent_on, report.sent_on)
+
+
+def _published_at(report: InsoReport, answer: EmailAnswer) -> datetime:
+    reported = _reported_on(report, answer)
+    if answer.email_type == "MONTHLY_REPORT" or reported == report.sent_on:
+        return report.sent_at
+    return datetime.combine(reported, time.min, UTC)
+
+
 def build_inso_signal_inputs(
     report: InsoReport, answer: EmailAnswer, source_id: str, country: Country,
 ) -> list[dict]:
     inputs = []
-    sent = datetime.fromisoformat(report.published_at).date()
+    sent = report.sent_on
+    reported = _reported_on(report, answer)
+    published = _published_at(report, answer).isoformat()
     incidents = [] if answer.email_type == "MONTHLY_REPORT" else answer.incidents
     raw_report = {
         "message_id": report.message_id,
         "subject": report.subject,
-        "published_at": report.published_at,
+        "sent_at": report.sent_at.isoformat(),
         **answer.model_dump(mode="json", exclude={"incidents", "analysis_text"}),
     }
     for ordinal, incident in enumerate(incidents, start=1):
         if _only_in_initial_report(report, incident):
             logger.info("[inso] %s dropped: it comes from the initial report", external_id(answer.serial, ordinal))
             continue
-        when = incident_dates(incident, answer.report_date or sent, sent)
+        when = incident_dates(incident, reported, sent)
         input_data: dict = {
             "sourceId": source_id,
             "externalId": external_id(answer.serial, ordinal),
-            "publishedAt": report.published_at,
+            "publishedAt": published,
             "title": incident.title,
             "description": incident.description,
             "severity": None,
@@ -450,7 +466,7 @@ def build_inso_signal_inputs(
         inputs.append({
             "sourceId": source_id,
             "externalId": f"{ID_PREFIX}{reference}",
-            "publishedAt": report.published_at,
+            "publishedAt": published,
             "title": report.subject,
             "description": analysis_text,
             "severity": None,

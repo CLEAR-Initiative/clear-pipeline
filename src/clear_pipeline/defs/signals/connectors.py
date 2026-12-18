@@ -425,7 +425,7 @@ class InsoConnector:
         return SignalView(
             external_id=created.get("externalId") or created["id"],
             title=created.get("title") or "",
-            timestamp=created.get("publishedAt") or record.published_at,
+            timestamp=created.get("publishedAt") or record.sent_at.isoformat(),
             description=created.get("description"),
             location_name=country.get("name"),
             url=created.get("url"),

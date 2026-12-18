@@ -163,7 +163,6 @@ class IntakeRecord:
         *,
         external_id: str,
         source: str,
-        published_at: str | None = None,
     ) -> "IntakeRecord":
         """Project a source's ``CreateSignalInput``-shaped dict onto the typed
         intake surface, retaining the dict verbatim for ``to_signal_input``.
@@ -201,7 +200,7 @@ class IntakeRecord:
         return cls(
             external_id=external_id,
             source=source,
-            published_at=published_at if published_at is not None else si.get("publishedAt"),
+            published_at=si.get("publishedAt"),
             title=si.get("title"),
             lead=si.get("description"),
             url=si.get("url"),
