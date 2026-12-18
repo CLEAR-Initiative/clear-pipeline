@@ -38,16 +38,17 @@ answer that fails a check puts the email in quarantine:
   "thousands") in the four words before a noun such as "individuals",
   "residents" or "families". A second number, a range or the same number for a
   second group means a displacement that the model missed.
-- The days in the email must be the days of the answer, from the start date to
-  the end date. The check reads the whole email, not only the description, so a
-  date in a sentence that the model left out also counts. When the text gives a
-  year, the year must agree. A date after the word "previous" in a sentence does
-  not count. When the email states no date, the Signal has no start date, and
-  grouping uses the date the email was sent.
+- The start date and the end date of the answer must be on or before the date
+  the email was sent, and not more than 180 days before it. The end date must
+  not be before the start date, and an end date needs a start date. The check
+  does not read the dates in the email: the email also states the date it was
+  sent, and that date is not a displacement date. A date that the model gives
+  in that window passes, also when it is the date the email was sent. When the
+  answer has no date, the Signal has no start date, and grouping uses the date
+  the email was sent.
 
-The last two checks read English wording, such as "1,185 individuals", "7 and
-8 December" and "December 7, 2026". New wording sends the email to quarantine,
-and no wrong value reaches a Signal.
+The number check reads English wording, such as "1,185 individuals". New
+wording sends the email to quarantine, and no wrong value reaches a Signal.
 
 **The drain places the Signal from the email subject only.** The subject gives
 the locality and the state that people left. The description also names the
