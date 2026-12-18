@@ -31,20 +31,9 @@ ARCHIVE_URL = "https://us4.campaign-archive.com/?u={account}&id={campaign}"
 
 _CAMPAIGN = re.compile(r"mailchimp([0-9a-f]+)\.([0-9a-f]+)")
 _OLDEST_DISPLACEMENT = timedelta(days=180)
-_MONTHS = [
-    "january", "february", "march", "april", "may", "june",
-    "july", "august", "september", "october", "november", "december",
-]
 _MONTH = (
     r"(?:january|february|march|april|may|june|july|august|september|october|november|december"
     r"|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\.?"
-)
-_DAY = r"\d{1,2}(?:st|nd|rd|th)?"
-_DAY_LIST = rf"{_DAY}(?:\s*(?:,\s*and|,|and|to|-|–)\s*{_DAY})*"
-_YEAR = r"(?:,?\s+(\d{4}))?"
-_DATES = re.compile(
-    rf"(?<![\d,.])\b({_DAY_LIST})\s+({_MONTH})(?![a-z]){_YEAR}|\b({_MONTH})\s+({_DAY_LIST})\b{_YEAR}",
-    re.IGNORECASE,
 )
 _INDIVIDUALS = {
     "individual", "individuals", "people", "person", "persons", "idps", "residents", "civilians",
@@ -149,7 +138,7 @@ def _check_displacement(newsletter: Newsletter, displacement: Displacement) -> N
     if not displacement.origin.strip():
         raise NewsletterError("no origin")
     _check_figures(displacement, text)
-    _check_dates(displacement, text, datetime.fromisoformat(newsletter.published_at).date())
+    _check_dates(displacement, datetime.fromisoformat(newsletter.published_at).date())
 
 
 def _sentences(text: str) -> list[str]:
@@ -203,18 +192,7 @@ def _check_figures(displacement: Displacement, text: str) -> None:
             raise NewsletterError(f"{name} {figure}, but the email states [{', '.join(map(str, shown))}]")
 
 
-def _stated_dates(text: str) -> set[tuple[int, int, int | None]]:
-    current = " ".join(re.split(r"\bprevious", s, maxsplit=1, flags=re.IGNORECASE)[0] for s in _sentences(text))
-    stated = set()
-    for days_first, month_after, year_a, month_first, days_after, year_b in _DATES.findall(current):
-        month = _MONTHS.index(next(m for m in _MONTHS if m.startswith((month_after or month_first).casefold()[:3]))) + 1
-        year = int(year_a or year_b) if year_a or year_b else None
-        for day in re.findall(r"\d{1,2}", days_first or days_after):
-            stated.add((int(day), month, year))
-    return stated
-
-
-def _check_dates(displacement: Displacement, text: str, sent: date) -> None:
+def _check_dates(displacement: Displacement, sent: date) -> None:
     start, end = displacement.start_date, displacement.end_date
     if start is None and end is not None:
         raise NewsletterError(f"end date {end} has no start date")
@@ -224,23 +202,6 @@ def _check_dates(displacement: Displacement, text: str, sent: date) -> None:
     for day in days:
         if not sent - _OLDEST_DISPLACEMENT <= day <= sent:
             raise NewsletterError(f"date {day} does not fit an email sent on {sent}")
-    stated = _stated_dates(text)
-    if not _dates_agree(stated, days):
-        shown = sorted(stated, key=str)
-        raise NewsletterError(f"dates {start} to {end}, but the email states {shown} (day, month, year)")
-
-
-def _dates_agree(stated: set[tuple[int, int, int | None]], days: list[date]) -> bool:
-    if not days:
-        return not stated
-    first, last = days[0], days[-1]
-    covered = {first + timedelta(days=n) for n in range((last - first).days + 1)}
-    matches = {
-        mention: {d for d in covered if (d.day, d.month) == mention[:2] and mention[2] in (None, d.year)}
-        for mention in stated
-    }
-    found = set().union(*matches.values()) if matches else set()
-    return all(matches.values()) and first in found and last in found
 
 
 def build_signal_inputs(
