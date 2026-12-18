@@ -46,6 +46,7 @@ OTHER = {"email_type": "OTHER", "displacements": []}
 
 def _eml(
     subject: str = SUBJECT, campaign: str | None = "mailchimpabc123.0011223344", uid: int = 1, extra: str = "",
+    paragraph: str = PARAGRAPH,
 ) -> bytes:
     msg = EmailMessage()
     msg["Authentication-Results"] = "mx.example; dkim=pass header.d=displacement.example"
@@ -57,7 +58,7 @@ def _eml(
     if campaign:
         msg["X-Campaign"] = campaign
     msg.set_content("plain")
-    body = PARAGRAPH.replace("previously reported incident", '<a href="https://x.example">previously reported incident</a>')
+    body = paragraph.replace("previously reported incident", '<a href="https://x.example">previously reported incident</a>')
     msg.add_alternative(f"<html><body><p>Early Warning</p><p>{body}</p><p>{extra}</p><p>Disclaimer.</p></body></html>", subtype="html")
     return msg.as_bytes()
 
@@ -152,10 +153,15 @@ def test_the_same_newsletter_received_twice_has_one_signal_id(h):
     assert {signal["externalId"] for signal in h.created} == {"iom_dtm_newsletter:0011223344:1"}
 
 
-def test_a_focused_flash_alert_is_quarantined(h):
-    assert not h.run(_eml("DTM Sudan Focused Flash Alert: Test Region (update 09)"), answer=FOCUSED).success
+@pytest.mark.parametrize(("subject", "reason"), [
+    ("DTM Sudan Focused Flash Alert: Test Region (update 09)", "email type FOCUSED is not handled"),
+    ("DTM Sudan Cross-Border Monitoring Report (7)", "email type OTHER is not handled"),
+])
+def test_another_type_is_quarantined_before_the_model(h, subject, reason):
+    assert not h.run(_eml(subject), answer=EARLY_WARNING).success
     (stored,) = h.quarantine_reasons()
-    assert "email type FOCUSED is not handled" in stored
+    assert reason in stored
+    assert h.calls == 0
     assert h.created == []
 
 
@@ -184,14 +190,14 @@ def test_an_email_we_do_not_handle_is_quarantined(h, answer, reason):
     ({"origin": " "}, "no origin"),
     ({"causes": ["heightened insecurity", "floods"]}, "causes 'floods' is not in source_text"),
     ({"destinations": ["Elsewhere"]}, "destinations 'Elsewhere' is not in source_text"),
-    ({"start_date": "2026-12-05", "end_date": None}, "but source_text states [(7, 12), (8, 12)]"),
+    ({"start_date": "2026-12-05", "end_date": None}, "but source_text states [(7, 12, 2026), (8, 12, 2026)]"),
     ({"start_date": "2026-12-08", "end_date": "2026-12-07"}, "before it starts"),
     ({"start_date": "2027-12-07", "end_date": None}, "does not fit an email sent on"),
     ({"start_date": None}, "has no start date"),
-    ({"start_date": None, "end_date": None}, "but source_text states [(7, 12), (8, 12)]"),
-    ({"end_date": None}, "but source_text states [(7, 12), (8, 12)]"),
-    ({"start_date": "2026-12-06", "end_date": None}, "but source_text states [(7, 12), (8, 12)]"),
-    ({"start_date": "2026-11-07", "end_date": "2026-11-08"}, "but source_text states [(7, 12), (8, 12)]"),
+    ({"start_date": None, "end_date": None}, "but source_text states [(7, 12, 2026), (8, 12, 2026)]"),
+    ({"end_date": None}, "but source_text states [(7, 12, 2026), (8, 12, 2026)]"),
+    ({"start_date": "2026-12-06", "end_date": None}, "but source_text states [(7, 12, 2026), (8, 12, 2026)]"),
+    ({"start_date": "2026-11-07", "end_date": "2026-11-08"}, "but source_text states [(7, 12, 2026), (8, 12, 2026)]"),
 ])
 def test_an_answer_the_email_does_not_support_is_quarantined(h, change, reason):
     answer = {**EARLY_WARNING, "displacements": [{**DISPLACEMENT, **change}]}
@@ -201,22 +207,87 @@ def test_an_answer_the_email_does_not_support_is_quarantined(h, change, reason):
     assert h.created == []
 
 
-@pytest.mark.parametrize("subject", [
-    "DTM Sudan Focused Flash Alert: Test Region (update 09)", "DTM Sudan Cross-Border Monitoring Report (7)",
-])
-def test_another_type_read_as_an_early_warning_is_quarantined(h, subject):
-    assert not h.run(_eml(subject), answer=EARLY_WARNING).success
-    (stored,) = h.quarantine_reasons()
-    assert "read as EARLY_WARNING, but the subject is" in stored
-    assert h.created == []
-
-
 def test_a_second_displacement_the_model_missed_is_quarantined(h):
     extra = "On 8 December 2026, 300 individuals were displaced from Thirdville locality due to floods."
     assert not h.run(_eml(extra=extra), answer=EARLY_WARNING).success
     (stored,) = h.quarantine_reasons()
     assert "individuals 1185, but the email states [300, 1185]" in stored
     assert h.created == []
+
+
+@pytest.mark.parametrize("extra", [
+    "On 8 December 2026, 300 newly displaced people arrived in Thirdville locality.",
+    "On 8 December 2026, 300 residents left Thirdville locality.",
+    "On 8 December 2026, 300 internally displaced persons left Thirdville locality.",
+    "On 8 December 2026, Two hundred people left Thirdville locality.",
+    "On 8 December 2026, 1,185 individuals were displaced from Thirdville locality due to floods.",
+    "On 8 December 2026, 1,185 thousand people left Thirdville locality.",
+    "On 8 December 2026, hundreds of families left Thirdville locality.",
+])
+def test_a_number_of_people_besides_the_answer_is_quarantined(h, extra):
+    assert not h.run(_eml(extra=extra), answer=EARLY_WARNING).success
+    (stored,) = h.quarantine_reasons()
+    assert "individuals 1185, but the email states" in stored or "households None, but the email states" in stored
+    assert h.created == []
+
+
+@pytest.mark.parametrize("number", ["between 1,000 and 1,185 individuals", "1,000-1,185 individuals"])
+def test_a_range_of_people_is_quarantined(h, number):
+    paragraph = PARAGRAPH.replace("an additional 1,185 individuals", number)
+    answer = {**EARLY_WARNING, "displacements": [{**DISPLACEMENT, "source_text": paragraph}]}
+    assert not h.run(_eml(paragraph=paragraph), answer=answer).success
+    (stored,) = h.quarantine_reasons()
+    assert "individuals 1185, but the email states" in stored
+
+
+def test_people_and_households_in_one_sentence_are_both_read(h):
+    paragraph = PARAGRAPH.replace("1,185 individuals", "1,185 individuals (237 households)")
+    answer = {**EARLY_WARNING, "displacements": [{**DISPLACEMENT, "households": 237, "source_text": paragraph}]}
+    assert h.run(_eml(paragraph=paragraph), answer=answer).success
+
+
+@pytest.mark.parametrize(("dates", "start", "end"), [
+    ("Between 5, 6 and 7 December 2026", "2026-12-05", "2026-12-07"),
+    ("On December 7, 2026", "2026-12-07", None),
+    ("On December 7", "2026-12-07", None),
+    ("On 7 Dec 2026", "2026-12-07", None),
+    ("Between 30 November and 2 December 2026", "2026-11-30", "2026-12-02"),
+])
+def test_a_date_written_another_way_is_read(h, dates, start, end):
+    paragraph = PARAGRAPH.replace("Between 7 and 8 December 2026", dates)
+    answer = {**EARLY_WARNING, "displacements": [
+        {**DISPLACEMENT, "start_date": start, "end_date": end, "source_text": paragraph},
+    ]}
+    assert h.run(_eml(paragraph=paragraph), answer=answer).success, h.quarantine_reasons()
+
+
+@pytest.mark.parametrize(("dates", "start", "end"), [
+    ("Between 7 and 8 December 2025", "2026-12-07", "2026-12-08"),
+    ("Between 5, 6 and 7 December 2026", "2026-12-06", "2026-12-07"),
+    ("On December 7, 2026", None, None),
+    ("On 7 Dec", None, None),
+])
+def test_a_date_the_email_does_not_state_is_quarantined(h, dates, start, end):
+    paragraph = PARAGRAPH.replace("Between 7 and 8 December 2026", dates)
+    answer = {**EARLY_WARNING, "displacements": [
+        {**DISPLACEMENT, "start_date": start, "end_date": end, "source_text": paragraph},
+    ]}
+    assert not h.run(_eml(paragraph=paragraph), answer=answer).success
+    (stored,) = h.quarantine_reasons()
+    assert "but source_text states" in stored
+
+
+def test_a_date_before_the_word_previous_counts(h):
+    paragraph = PARAGRAPH.replace("heightened insecurity.", "heightened insecurity, after a previous attack.")
+    answer = {**EARLY_WARNING, "displacements": [{**DISPLACEMENT, "source_text": paragraph}]}
+    assert h.run(_eml(paragraph=paragraph), answer=answer).success, h.quarantine_reasons()
+
+
+def test_a_notice_between_two_sentences_is_left_out(h):
+    first, rest = PARAGRAPH.split(" Individuals were", 1)
+    paragraph = f"{first} Monitoring notice. Individuals were{rest}"
+    answer = {**EARLY_WARNING, "displacements": [{**DISPLACEMENT}]}
+    assert h.run(_eml(paragraph=paragraph), answer=answer).success, h.quarantine_reasons()
 
 
 @pytest.mark.parametrize("campaign", [None, "not-a-campaign"])
@@ -234,7 +305,7 @@ def test_a_quarantined_email_becomes_a_signal_on_replay(h):
     assert h.quarantine_reasons() == []
 
 
-def test_the_drain_locates_the_signal_from_its_text_inside_sudan():
+def test_the_drain_locates_the_signal_from_its_subject_inside_sudan():
     connector = IomDtmNewsletterConnector()
     created = {
         "id": "sig-1", "externalId": "iom_dtm_newsletter:0011223344:1", "title": SUBJECT, "description": PARAGRAPH,
@@ -242,7 +313,7 @@ def test_the_drain_locates_the_signal_from_its_text_inside_sudan():
     }
     with patch.object(connectors, "locate_from_text", return_value=Placement("loc-x", PlacedBy.AREA_CHOSEN)) as locate:
         connector.locate(connector.project(connector.parse(_eml()), created))
-    locate.assert_called_once_with(SUBJECT, PARAGRAPH, "Sudan", country_code="sd", plan=False)
+    locate.assert_called_once_with(SUBJECT, None, "Sudan", country_code="sd", plan=False)
 
 
 def test_the_drain_knows_the_source_and_scores_its_severity():

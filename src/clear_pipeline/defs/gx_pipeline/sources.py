@@ -34,6 +34,8 @@ from clear_pipeline.providers.prompts.inso_email import NARRATIVE_PROMPT_VERSION
 from clear_pipeline.providers.signal import build_signal_input
 from clear_pipeline.signals.config import settings
 
+_UNREADABLE_ANSWER = (EmptyResponseError, TruncatedResponseError, UnusableResponseError, ValidationError)
+
 
 class Quarantined(Exception):
     ...
@@ -530,13 +532,7 @@ class InsoGXSource(MailboxGXSource):
             if answer.email_type == "WEEKLY_LIST":
                 return inso_weekly.read_narratives(inso_weekly.read_excel(record)).model_dump(mode="json")
             return answer.model_dump(mode="json")
-        except (
-            inso.InsoParseError,
-            EmptyResponseError,
-            TruncatedResponseError,
-            UnusableResponseError,
-            ValidationError,
-        ) as e:
+        except (inso.InsoParseError, *_UNREADABLE_ANSWER) as e:
             raise Quarantined(f"extraction: {e}") from e
 
     def resume(self, stored: dict) -> dict | None:
@@ -622,13 +618,7 @@ class IomDtmNewsletterGXSource(MailboxGXSource):
     def extract(self, record: Any) -> dict:
         try:
             return iom_dtm_newsletter.read_newsletter(record).model_dump(mode="json")
-        except (
-            iom_dtm_newsletter.NewsletterError,
-            EmptyResponseError,
-            TruncatedResponseError,
-            UnusableResponseError,
-            ValidationError,
-        ) as e:
+        except (iom_dtm_newsletter.NewsletterError, *_UNREADABLE_ANSWER) as e:
             raise Quarantined(f"extraction: {e}") from e
 
     def to_silver_inputs(self, record: Any, source_id: str, extraction: dict) -> list[dict]:

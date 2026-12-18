@@ -27,17 +27,28 @@ of the current template would refuse every email after a change of layout. An
 answer that fails a check puts the email in quarantine:
 
 - The subject must agree with the type: "Flash Alert", with or without "Focused".
+  A subject without "Flash Alert", or with "Focused", goes to quarantine before
+  the model call.
 - The description, origin, causes and destinations must be copied from the email.
+  Each sentence of the description must be in the email, in the same order.
   Each cause is a separate quote, because one email can give two causes in
   different sentences.
-- The email must state exactly the numbers of people and households of the answer.
-  A second number means a displacement that the model missed.
-- The description must state exactly the days of the answer. A sentence about a
-  previous incident does not count.
+- The email must state the number of people and the number of households of the
+  answer, each one time only. A number is a figure or a word ("two hundred",
+  "thousands") in the four words before a noun such as "individuals",
+  "residents" or "families". A second number, a range or the same number for a
+  second group means a displacement that the model missed.
+- The days in the description must be the days of the answer, from the start
+  date to the end date. When the text gives a year, the year must agree. A date
+  after the word "previous" in a sentence does not count.
 
-The last two checks read English wording, such as "1,185 individuals" and "7 and
-8 December". New wording sends the email to quarantine, and no wrong value
-reaches a Signal.
+The last two checks read English wording, such as "1,185 individuals", "7 and
+8 December" and "December 7, 2026". New wording sends the email to quarantine,
+and no wrong value reaches a Signal.
+
+**The drain places the Signal from the email subject only.** The subject gives
+the locality and the state that people left. The description also names the
+places that people went to, and the drain could choose one of them.
 
 **The Signal id is the Mailchimp campaign id, plus `:1`.** The campaign id comes
 from the `X-Campaign` header, which all 12 emails of the test folder have. An email

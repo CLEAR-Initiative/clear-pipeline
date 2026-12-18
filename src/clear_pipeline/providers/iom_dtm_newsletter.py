@@ -35,15 +35,28 @@ _MONTHS = [
     "january", "february", "march", "april", "may", "june",
     "july", "august", "september", "october", "november", "december",
 ]
-_DAYS = re.compile(
-    rf"(?:\b(\d{{1,2}})\s*(?:and|to|-|–)\s*)?\b(\d{{1,2}})\s+({'|'.join(_MONTHS)})\b", re.IGNORECASE,
+_MONTH = (
+    r"(?:january|february|march|april|may|june|july|august|september|october|november|december"
+    r"|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\.?"
 )
-_PEOPLE = r"individuals|people|persons|idps"
-_HOUSEHOLDS = r"households|families"
-_COUNT = r"(?<![\d,.])(\d+(?:,\d{3})*)\s+(?:\w+\s+)?"
-_INDIVIDUAL_COUNT = re.compile(rf"{_COUNT}(?:{_PEOPLE})\b", re.IGNORECASE)
-_HOUSEHOLD_COUNT = re.compile(rf"{_COUNT}(?:{_HOUSEHOLDS})\b", re.IGNORECASE)
-
+_DAY = r"\d{1,2}(?:st|nd|rd|th)?"
+_DAY_LIST = rf"{_DAY}(?:\s*(?:,\s*and|,|and|to|-|–)\s*{_DAY})*"
+_YEAR = r"(?:,?\s+(\d{4}))?"
+_DATES = re.compile(
+    rf"(?<![\d,.])\b({_DAY_LIST})\s+({_MONTH})(?![a-z]){_YEAR}|\b({_MONTH})\s+({_DAY_LIST})\b{_YEAR}",
+    re.IGNORECASE,
+)
+_INDIVIDUALS = {
+    "individual", "individuals", "people", "person", "persons", "idps", "residents", "civilians",
+    "returnees", "refugees", "children", "women",
+}
+_HOUSEHOLDS = {"household", "households", "family", "families"}
+_NUMBER_WORDS = {
+    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "fifteen",
+    "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "hundreds",
+    "thousand", "thousands", "million", "millions", "dozen", "dozens", "several", "few",
+}
+_WORDS_BEFORE_A_NOUN = 4
 
 class NewsletterError(ValueError):
     ...
@@ -97,6 +110,11 @@ def parse(raw: bytes) -> Newsletter:
 
 
 def read_newsletter(newsletter: Newsletter) -> NewsletterAnswer:
+    subject = newsletter.subject.casefold()
+    if "flash alert" not in subject:
+        raise NewsletterError("email type OTHER is not handled")
+    if "focused" in subject:
+        raise NewsletterError("email type FOCUSED is not handled")
     answer = make_llm_provider("extraction").complete_structured(
         system=NEWSLETTER_SYSTEM_PROMPT,
         user=f"<email>\nSubject: {newsletter.subject}\n\n{newsletter.text}\n</email>",
@@ -108,56 +126,92 @@ def read_newsletter(newsletter: Newsletter) -> NewsletterAnswer:
     return answer
 
 
-def _squash(text: str) -> str:
-    return " ".join(text.split())
-
-
 def _check_answer(newsletter: Newsletter, answer: NewsletterAnswer) -> None:
     if answer.email_type == "OTHER":
         raise NewsletterError("email type OTHER is not handled")
-    subject = newsletter.subject.casefold()
-    if "flash alert" not in subject or ("focused" in subject) != (answer.email_type == "FOCUSED"):
+    if answer.email_type != "EARLY_WARNING":
         raise NewsletterError(f"read as {answer.email_type}, but the subject is {newsletter.subject!r}")
-    if answer.email_type == "FOCUSED":
-        raise NewsletterError("email type FOCUSED is not handled")
     if len(answer.displacements) != 1:
         raise NewsletterError(f"expected one displacement, got {len(answer.displacements)}")
     _check_displacement(newsletter, answer.displacements[0])
 
 
 def _check_displacement(newsletter: Newsletter, displacement: Displacement) -> None:
-    span = _squash(displacement.source_text)
-    if not span or span not in _squash(newsletter.text):
+    text = inso.squash(newsletter.text)
+    span = inso.squash(displacement.source_text)
+    if not span or not _in_order(_sentences(span), text):
         raise NewsletterError("source_text is not verbatim from the email")
     quotes = {"origin": [displacement.origin], "causes": displacement.causes, "destinations": displacement.destinations}
     for name, values in quotes.items():
         for value in values:
-            if _squash(value) not in span:
+            if inso.squash(value) not in span:
                 raise NewsletterError(f"{name} {value!r} is not in source_text")
     if not displacement.origin.strip():
         raise NewsletterError("no origin")
-    _check_figures(displacement, _squash(newsletter.text))
+    _check_figures(displacement, text)
     _check_dates(displacement, span, datetime.fromisoformat(newsletter.published_at).date())
+
+
+def _sentences(text: str) -> list[str]:
+    return re.split(r"(?<=[.!?])\s+", text)
+
+
+def _in_order(sentences: list[str], text: str) -> bool:
+    start = 0
+    for sentence in sentences:
+        found = text.find(sentence, start)
+        if found < 0:
+            return False
+        start = found + len(sentence)
+    return True
+
+
+def _stated_figures(text: str, nouns: set[str]) -> list[int | str]:
+    words = text.split()
+    stated: list[int | str] = []
+    for i, word in enumerate(words):
+        if _bare(word) not in nouns:
+            continue
+        for before in reversed(words[max(0, i - _WORDS_BEFORE_A_NOUN):i]):
+            bare = _bare(before)
+            if before[-1] in ",.;:)" or bare in _INDIVIDUALS | _HOUSEHOLDS or re.fullmatch(_MONTH, bare):
+                break
+            for part in re.split(r"[-–]", bare):
+                if re.fullmatch(r"\d+(?:,\d{3})*", part):
+                    stated.append(int(part.replace(",", "")))
+                elif part in _NUMBER_WORDS:
+                    stated.append(part)
+            if before.startswith("("):
+                break
+    return stated
+
+
+def _bare(word: str) -> str:
+    return word.strip("()[],.;:!?\"'").casefold()
 
 
 def _check_figures(displacement: Displacement, text: str) -> None:
     if displacement.individuals is None and displacement.households is None:
         raise NewsletterError("no number of people or households")
-    for name, figure, pattern in (
-        ("individuals", displacement.individuals, _INDIVIDUAL_COUNT),
-        ("households", displacement.households, _HOUSEHOLD_COUNT),
+    for name, figure, nouns in (
+        ("individuals", displacement.individuals, _INDIVIDUALS),
+        ("households", displacement.households, _HOUSEHOLDS),
     ):
-        stated = {int(number.replace(",", "")) for number in pattern.findall(text)}
-        if stated != ({figure} - {None}):
-            raise NewsletterError(f"{name} {figure}, but the email states {sorted(stated)}")
+        stated = _stated_figures(text, nouns)
+        if stated != ([] if figure is None else [figure]):
+            shown = sorted(stated, key=lambda x: (isinstance(x, str), str(x).zfill(12)))
+            raise NewsletterError(f"{name} {figure}, but the email states [{', '.join(map(str, shown))}]")
 
 
-def _stated_days(span: str) -> set[tuple[int, int]]:
-    current = " ".join(s for s in re.split(r"(?<=[.!?])\s+", span) if "previous" not in s.casefold())
-    return {
-        (int(day), _MONTHS.index(month.casefold()) + 1)
-        for first, last, month in _DAYS.findall(current) for day in (first, last) if day
-    }
+def _stated_dates(span: str) -> set[tuple[int, int, int | None]]:
+    current = " ".join(re.split(r"\bprevious", s, maxsplit=1, flags=re.IGNORECASE)[0] for s in _sentences(span))
+    stated = set()
+    for days_first, month_after, year_a, month_first, days_after, year_b in _DATES.findall(current):
+        month = _MONTHS.index(next(m for m in _MONTHS if m.startswith((month_after or month_first).casefold()[:3]))) + 1
+        year = int(year_a or year_b) if year_a or year_b else None
+        for day in re.findall(r"\d{1,2}", days_first or days_after):
+            stated.add((int(day), month, year))
+    return stated
 
 
 def _check_dates(displacement: Displacement, span: str, sent: date) -> None:
@@ -170,9 +224,23 @@ def _check_dates(displacement: Displacement, span: str, sent: date) -> None:
     for day in days:
         if not sent - _OLDEST_DISPLACEMENT <= day <= sent:
             raise NewsletterError(f"date {day} does not fit an email sent on {sent}")
-    stated = _stated_days(span)
-    if stated != {(day.day, day.month) for day in days}:
-        raise NewsletterError(f"dates {start} to {end}, but source_text states {sorted(stated)} (day, month)")
+    stated = _stated_dates(span)
+    if not _dates_agree(stated, days):
+        shown = sorted(stated, key=str)
+        raise NewsletterError(f"dates {start} to {end}, but source_text states {shown} (day, month, year)")
+
+
+def _dates_agree(stated: set[tuple[int, int, int | None]], days: list[date]) -> bool:
+    if not days:
+        return not stated
+    first, last = days[0], days[-1]
+    covered = {first + timedelta(days=n) for n in range((last - first).days + 1)}
+    matches = {
+        mention: {d for d in covered if (d.day, d.month) == mention[:2] and mention[2] in (None, d.year)}
+        for mention in stated
+    }
+    found = set().union(*matches.values()) if matches else set()
+    return all(matches.values()) and first in found and last in found
 
 
 def build_signal_inputs(
@@ -185,7 +253,7 @@ def build_signal_inputs(
         "publishedAt": newsletter.published_at,
         "url": newsletter.url,
         "title": newsletter.subject,
-        "description": _squash(displacement.source_text),
+        "description": inso.squash(displacement.source_text),
         "severity": None,
         "rawData": {
             "campaign_id": newsletter.campaign_id,

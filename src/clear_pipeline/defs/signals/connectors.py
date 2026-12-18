@@ -443,6 +443,11 @@ class InsoConnector:
 class IomDtmNewsletterConnector(InsoConnector):
     source = settings.iom_dtm_newsletter_source_name
 
+    def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
+        if not view.location_name:
+            return Placement(None, PlacedBy.NONE)
+        return locate_from_text(view.title, None, view.location_name, country_code=view.country_code, plan=plan)
+
 
 class IOMDTMFlashAlertsConnector:
     source = settings.iom_dtm_flash_alerts_source_name

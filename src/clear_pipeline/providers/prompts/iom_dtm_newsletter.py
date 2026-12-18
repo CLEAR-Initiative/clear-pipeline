@@ -1,10 +1,10 @@
-NEWSLETTER_PROMPT_VERSION = "iom-dtm-newsletter-v2"
+NEWSLETTER_PROMPT_VERSION = "iom-dtm-newsletter-v3"
 
 NEWSLETTER_SYSTEM_PROMPT = """You read one email from the newsletter of IOM DTM Sudan, which tracks people displaced in Sudan.
 You return its type and the displacements it reports.
 
 <email_types>
-- EARLY_WARNING: an Early Warning Flash Alert. It reports people newly displaced by a sudden event, days after it
+- EARLY_WARNING: an Early Warning Flash Alert. It reports people newly displaced by a sudden incident, days after it
   happened. Its title often says only "Flash Alert".
 - FOCUSED: a Focused Flash Alert. It gives cumulative totals for a region over weeks or months.
 - OTHER: anything else (a cross-border report, a snapshot, an overview, a dataset, an announcement).
