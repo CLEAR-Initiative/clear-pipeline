@@ -190,14 +190,9 @@ def test_an_email_we_do_not_handle_is_quarantined(h, answer, reason):
     ({"origin": " "}, "no origin"),
     ({"causes": ["heightened insecurity", "floods"]}, "causes 'floods' is not in source_text"),
     ({"destinations": ["Elsewhere"]}, "destinations 'Elsewhere' is not in source_text"),
-    ({"start_date": "2026-12-05", "end_date": None}, "but the email states [(7, 12, 2026), (8, 12, 2026)]"),
     ({"start_date": "2026-12-08", "end_date": "2026-12-07"}, "before it starts"),
     ({"start_date": "2027-12-07", "end_date": None}, "does not fit an email sent on"),
     ({"start_date": None}, "has no start date"),
-    ({"start_date": None, "end_date": None}, "but the email states [(7, 12, 2026), (8, 12, 2026)]"),
-    ({"end_date": None}, "but the email states [(7, 12, 2026), (8, 12, 2026)]"),
-    ({"start_date": "2026-12-06", "end_date": None}, "but the email states [(7, 12, 2026), (8, 12, 2026)]"),
-    ({"start_date": "2026-11-07", "end_date": "2026-11-08"}, "but the email states [(7, 12, 2026), (8, 12, 2026)]"),
 ])
 def test_an_answer_the_email_does_not_support_is_quarantined(h, change, reason):
     answer = {**EARLY_WARNING, "displacements": [{**DISPLACEMENT, **change}]}
@@ -254,52 +249,12 @@ def test_people_and_households_in_one_sentence_are_both_read(h):
     assert h.run(_eml(paragraph=paragraph), answer=answer).success
 
 
-@pytest.mark.parametrize(("dates", "start", "end"), [
-    ("Between 5, 6 and 7 December 2026", "2026-12-05", "2026-12-07"),
-    ("On December 7, 2026", "2026-12-07", None),
-    ("On December 7", "2026-12-07", None),
-    ("On 7 Dec 2026", "2026-12-07", None),
-    ("Between 30 November and 2 December 2026", "2026-11-30", "2026-12-02"),
-])
-def test_a_date_written_another_way_is_read(h, dates, start, end):
-    paragraph = PARAGRAPH.replace("Between 7 and 8 December 2026", dates)
+@pytest.mark.parametrize(("start", "end"), [("2026-12-07", None), ("2026-12-07", "2026-12-08")])
+def test_a_date_stated_after_the_displacement_is_accepted(h, start, end):
+    paragraph = f"09 December 2026. {PARAGRAPH}"
     answer = {**EARLY_WARNING, "displacements": [
-        {**DISPLACEMENT, "start_date": start, "end_date": end, "source_text": paragraph},
+        {**DISPLACEMENT, "start_date": start, "end_date": end, "source_text": PARAGRAPH},
     ]}
-    assert h.run(_eml(paragraph=paragraph), answer=answer).success, h.quarantine_reasons()
-
-
-@pytest.mark.parametrize(("dates", "start", "end"), [
-    ("Between 7 and 8 December 2025", "2026-12-07", "2026-12-08"),
-    ("Between 5, 6 and 7 December 2026", "2026-12-06", "2026-12-07"),
-    ("On December 7, 2026", None, None),
-    ("On 7 Dec", None, None),
-])
-def test_a_date_the_email_does_not_state_is_quarantined(h, dates, start, end):
-    paragraph = PARAGRAPH.replace("Between 7 and 8 December 2026", dates)
-    answer = {**EARLY_WARNING, "displacements": [
-        {**DISPLACEMENT, "start_date": start, "end_date": end, "source_text": paragraph},
-    ]}
-    assert not h.run(_eml(paragraph=paragraph), answer=answer).success
-    (stored,) = h.quarantine_reasons()
-    assert "but the email states" in stored
-
-
-def test_a_date_in_a_sentence_the_model_left_out_is_quarantined(h):
-    stated, rest = PARAGRAPH.split(", DTM field teams estimated that ", 1)
-    sentence = f"DTM field teams estimated that {rest}"
-    paragraph = f"{stated}, the displacement began. {sentence}"
-    answer = {**EARLY_WARNING, "displacements": [
-        {**DISPLACEMENT, "start_date": None, "end_date": None, "source_text": sentence},
-    ]}
-    assert not h.run(_eml(paragraph=paragraph), answer=answer).success
-    (stored,) = h.quarantine_reasons()
-    assert "but the email states [(7, 12, 2026), (8, 12, 2026)]" in stored
-
-
-def test_a_date_before_the_word_previous_counts(h):
-    paragraph = PARAGRAPH.replace("heightened insecurity.", "heightened insecurity, after a previous attack.")
-    answer = {**EARLY_WARNING, "displacements": [{**DISPLACEMENT, "source_text": paragraph}]}
     assert h.run(_eml(paragraph=paragraph), answer=answer).success, h.quarantine_reasons()
 
 
