@@ -29,10 +29,10 @@ answer that fails a check puts the email in quarantine:
 - The subject must agree with the type: "Flash Alert", with or without "Focused".
   A subject without "Flash Alert", or with "Focused", goes to quarantine before
   the model call.
-- The description, origin, causes and destinations must be copied from the email.
-  Each sentence of the description must be in the email, in the same order.
-  Each cause is a separate quote, because one email can give two causes in
-  different sentences.
+- The description must be copied from the email: each of its sentences must be
+  in the email, in the same order. The model returns no places and no causes.
+  Nothing read them, and to copy a place "with its locality and state" the
+  model joined text from two sentences, so a correct email went to quarantine.
 - The email must state the number of people and the number of households of the
   answer, each one time only. A number is a figure or a word ("two hundred",
   "thousands") in the four words before a noun such as "individuals",

@@ -67,9 +67,6 @@ class Displacement(BaseModel):
     individuals: int | None = Field(None, ge=0, description="People displaced; null if not stated.")
     households: int | None = Field(None, ge=0, description="Households displaced; null if not stated.")
     is_additional: bool = Field(False, description="True when the number comes on top of an earlier one.")
-    origin: str = Field(description="The places the people left, copied exactly.")
-    destinations: list[str] = Field(default_factory=list, description="The places they went to, copied exactly.")
-    causes: list[str] = Field(default_factory=list, description="Each reason they left, copied exactly.")
     source_text: str = Field(description="Every sentence about this displacement, copied exactly and in order.")
 
 
@@ -129,13 +126,6 @@ def _check_displacement(newsletter: Newsletter, displacement: Displacement) -> N
     span = squash(displacement.source_text)
     if not span or not _in_order(_sentences(span), text):
         raise NewsletterError("source_text is not verbatim from the email")
-    quotes = {"origin": [displacement.origin], "causes": displacement.causes, "destinations": displacement.destinations}
-    for name, values in quotes.items():
-        for value in values:
-            if squash(value) not in span:
-                raise NewsletterError(f"{name} {value!r} is not in source_text")
-    if not displacement.origin.strip():
-        raise NewsletterError("no origin")
     _check_figures(displacement, text)
     _check_dates(displacement, datetime.fromisoformat(newsletter.published_at).date())
 
