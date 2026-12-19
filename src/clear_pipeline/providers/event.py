@@ -347,6 +347,19 @@ def _signal_event_date(signal: dict) -> datetime | None:
     return None
 
 
+def _event_onset(
+    members: list[dict], *estimates: str | None, reference_ts: str
+) -> str | None:
+    dated = [
+        m["startDate"]
+        for m in members
+        if m.get("startDate") and m.get("startDateAccuracy") == "DAY"
+    ]
+    return earliest_onset_iso(*dated, reference_ts=reference_ts) or earliest_onset_iso(
+        *estimates, reference_ts=reference_ts
+    )
+
+
 def _open_by_event_date(events: list[dict], now: datetime | None = None) -> list[dict]:
     """The events still open: the latest event date among their newest
     REWRITE_MEMBERS signals is within ACTIVE_EVENTS_WINDOW_DAYS of today. An
@@ -741,23 +754,6 @@ def _match_and_act(
         # cached `target` may be stale); a failed rewrite keeps stored text.
         rewrite, signals = _rewrite_event(target_id, location_name, (target.get("types") or [glide_code])[0])
         final_update = _rewrite_fields(signals, rewrite, fallback_severity=None)
-        # Onset: keep the EARLIEST across the event's signals — the new signal's
-        # parsed onset, the LLM's (it saw the full set), and the event's current
-        # startedAt. Only write when it moves the value earlier.
-        #
-        # `startedAtAccuracy` is deliberately NOT written here, which is why an
-        # event can have an onset and a null accuracy (every one of the 48 in
-        # clear #1732 did). The field means "precision of the per-signal
-        # extracted date" and is owned by `_aggregate_signal_event_fields`,
-        # which rolls up `signals.startDateAccuracy`. This onset comes from a
-        # different estimator: a regex over the signal text (day-granular) OR
-        # the LLM rewrite's `start_date`, which is a bare date with no stated
-        # precision. Labelling it DAY would assert a precision we have not
-        # measured and would overwrite a value the data-quality path owns.
-        # Populating it honestly needs the rewrite to return a precision
-        # alongside the date — `IntakeRecord.start_date_accuracy` already models
-        # exactly that for the router path, so that is the shape to copy when
-        # it is worth doing.
         new_onset = extract_event_start_from_text(
             signal_title, signal_description, classification.summary, reference_ts=ts,
         )
@@ -765,8 +761,12 @@ def _match_and_act(
         # is measured against the record rather than the moment of processing.
         onset = earliest_onset_iso(
             target.get("startedAt"),
-            new_onset,
-            rewrite.start_date if rewrite else None,
+            _event_onset(
+                signals,
+                new_onset,
+                rewrite.start_date if rewrite else None,
+                reference_ts=ts,
+            ),
             reference_ts=ts,
         )
         stored_onset = target.get("startedAt")
@@ -863,10 +863,8 @@ def _match_and_act(
     rewrite, signals = _rewrite_event(event["id"], location_name, glide_code)
     final_update = _rewrite_fields(signals, rewrite, fallback_severity=None)
 
-    # Onset fallback: if the regex couldn't parse a start date, take the LLM's
-    # (it saw the full signal text). Keep the earliest of the two either way.
-    onset = earliest_onset_iso(
-        started_at, rewrite.start_date if rewrite else None, reference_ts=ts
+    onset = _event_onset(
+        signals, started_at, rewrite.start_date if rewrite else None, reference_ts=ts
     )
     if onset is not None and onset != started_at:
         final_update["startedAt"] = onset
