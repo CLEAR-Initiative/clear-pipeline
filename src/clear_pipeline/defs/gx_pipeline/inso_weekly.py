@@ -27,6 +27,7 @@ from clear_pipeline.providers.llm import (
     make_llm_provider,
 )
 from clear_pipeline.providers.observability import capture_message
+from clear_pipeline.providers.signal import signal_dates
 from clear_pipeline.providers.prompts.inso_email import NARRATIVE_PROMPT_VERSION, NARRATIVE_SYSTEM_PROMPT
 
 WEEKLY_ID_PREFIX = f"{ID_PREFIX}weekly:"
@@ -166,6 +167,7 @@ def _read_narrative(number: int, narrative: str) -> Incident:
 def _signal_input(report: InsoReport, source_id: str, number: int, cells: Cells, incident: Incident) -> dict:
     day = cells.day.isoformat()
     return {
+        **signal_dates(cells.day),
         "sourceId": source_id,
         "externalId": f"{WEEKLY_ID_PREFIX}{cells.id}:{day}",
         "publishedAt": report.sent_at.isoformat(),
@@ -174,8 +176,6 @@ def _signal_input(report: InsoReport, source_id: str, number: int, cells: Cells,
         "severity": None,
         "lat": cells.lat,
         "lng": cells.lng,
-        "startDate": day,
-        "startDateAccuracy": "DAY",
         "rawData": {
             "weekly_id": cells.id,
             "weekly_row": number,

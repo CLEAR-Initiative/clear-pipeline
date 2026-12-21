@@ -212,12 +212,12 @@ def test_signal_input_carries_reporting_period_as_day_dates():
     assert signal_input["endDateAccuracy"] == "DAY"
 
 
-def test_signal_input_omits_a_missing_period_bound():
+def test_signal_input_sends_null_for_a_missing_period_bound():
     signal_input = build_iom_dtm_flash_alert_signal_input(
         parse_record(_raw(field_from="")), "source-1", None
     )
-    assert "startDate" not in signal_input
-    assert "startDateAccuracy" not in signal_input
+    assert signal_input["startDate"] is None
+    assert signal_input["startDateAccuracy"] is None
     assert signal_input["endDate"] == "2026-06-23"
 
 

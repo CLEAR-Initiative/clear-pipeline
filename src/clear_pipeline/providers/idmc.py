@@ -27,7 +27,7 @@ from datetime import UTC, date, datetime
 import httpx
 import redis
 
-from clear_pipeline.providers.signal import enrich_with_geoparser
+from clear_pipeline.providers.signal import enrich_with_geoparser, signal_dates
 from clear_pipeline.providers.event_extraction import extract_event, extracted_signal_fields
 from clear_pipeline.providers.translation_hash import _stable_stringify
 from clear_pipeline.signals.config import settings
@@ -394,16 +394,7 @@ def _displacement_dates(idu: dict) -> dict:
     start = _iso_day(idu.get("displacement_start_date"))
     if start is None:
         return {}
-    dates = {
-        "startDate": start.isoformat(),
-        "startDateAccuracy": "DAY",
-        "endDate": None,
-        "endDateAccuracy": None,
-    }
-    end = _iso_day(idu.get("displacement_end_date"))
-    if end is not None and end >= start:
-        dates |= {"endDate": end.isoformat(), "endDateAccuracy": "DAY"}
-    return dates
+    return signal_dates(start, _iso_day(idu.get("displacement_end_date")))
 
 
 def build_signal_content_update(input_data: dict, *, retracted: bool | None = None) -> dict:

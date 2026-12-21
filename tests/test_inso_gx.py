@@ -205,7 +205,7 @@ def test_an_incident_signal_carries_its_own_place_date_and_casualties(h):
     assert market["description"].startswith("On 18 October, the RSF shelled a market in El Fasher city")
     assert market["rawData"]["incident"]["start_date"] == "2026-10-18"
     assert (market["startDate"], market["startDateAccuracy"]) == ("2026-10-18", "DAY")
-    assert "endDate" not in market and "endDateAccuracy" not in market
+    assert (market["endDate"], market["endDateAccuracy"]) == (None, None)
     assert market["actors"] == ["RSF"]
     assert market["countryIds"] == ["loc-sd"]
     assert market["rawData"]["incident"]["source_text"].endswith("nine injuries among civilians.")
@@ -290,7 +290,7 @@ def test_an_incident_with_no_stated_date_has_no_date_not_the_report_date(h):
     h.run()
     signal = _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")
     assert signal["rawData"]["incident"]["start_date"] is None
-    assert "startDate" not in signal and "startDateAccuracy" not in signal
+    assert (signal["startDate"], signal["startDateAccuracy"]) == (None, None)
 
 
 @pytest.mark.parametrize("field", ["killed", "injured"])

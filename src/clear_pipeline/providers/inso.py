@@ -18,6 +18,7 @@ from clear_pipeline.providers.classify import (
 from clear_pipeline.providers import mailbox_source
 from clear_pipeline.providers.location import Country
 from clear_pipeline.providers.mailbox_source import Email, squash
+from clear_pipeline.providers.signal import signal_dates
 from clear_pipeline.providers.prompts.inso_email import EMAIL_PROMPT_VERSION, EMAIL_SYSTEM_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -341,11 +342,10 @@ def build_inso_signal_inputs(
             },
             "countryIds": [country.location_id],
             "_envelope": {"occurrence": True, "analysis": False},
+            **signal_dates(
+                when.start, when.end, start_accuracy=when.start_accuracy, end_accuracy=when.end_accuracy,
+            ),
         }
-        if when.start:
-            input_data["startDate"], input_data["startDateAccuracy"] = when.start.isoformat(), when.start_accuracy
-        if when.end:
-            input_data["endDate"], input_data["endDateAccuracy"] = when.end.isoformat(), when.end_accuracy
         actors = [a for a in incident.event_actors if a != "UNKNOWN"]
         if actors:
             input_data["actors"] = actors

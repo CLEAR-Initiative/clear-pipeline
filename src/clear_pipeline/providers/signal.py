@@ -3,7 +3,8 @@
 import calendar
 import logging
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from typing import Literal
 
 from clear_pipeline.providers.clear_api import (
     create_signal,
@@ -25,6 +26,8 @@ from clear_pipeline.providers.location import (
 )
 
 logger = logging.getLogger(__name__)
+
+SignalDateAccuracy = Literal["DAY", "WEEK", "MONTH", "YEAR"]
 
 
 # ─── Casualty extraction ─────────────────────────────────────────────────
@@ -744,3 +747,20 @@ def ingest_signal(signal: DataminrSignal, source_id: str) -> dict:
         result.get("originLocation", {}).get("name") if result.get("originLocation") else "none",
     )
     return result
+
+
+def signal_dates(
+    start: date | None,
+    end: date | None = None,
+    *,
+    start_accuracy: SignalDateAccuracy | None = "DAY",
+    end_accuracy: SignalDateAccuracy | None = "DAY",
+) -> dict:
+    if start is not None and end is not None and end < start:
+        end = None
+    return {
+        "startDate": start.isoformat() if start else None,
+        "startDateAccuracy": start_accuracy if start else None,
+        "endDate": end.isoformat() if end else None,
+        "endDateAccuracy": end_accuracy if end else None,
+    }
