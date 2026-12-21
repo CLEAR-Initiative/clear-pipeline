@@ -43,6 +43,7 @@ __all__ = [
     "parse",
     "read_email",
     "resolve_group",
+    "serial_prefix",
 ]
 
 _REPORTS_AND_ALERTS = ("REPORT", "REPORT_CORRECTION", "ALERT", "ALERT_UPDATE")
@@ -292,8 +293,12 @@ def incident_dates(incident: Incident, reported: date, sent: date) -> IncidentDa
     )
 
 
+def serial_prefix(serial: str) -> str:
+    return f"{ID_PREFIX}{serial}:"
+
+
 def external_id(serial: str, ordinal: int) -> str:
-    return f"{ID_PREFIX}{serial}:{ordinal}"
+    return f"{serial_prefix(serial)}{ordinal}"
 
 
 def casualties(incident: Incident) -> dict[str, int]:

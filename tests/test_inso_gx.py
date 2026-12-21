@@ -419,6 +419,18 @@ def test_an_alert_update_does_not_retract_its_alert(h):
     assert _retracted(h) == set() and h.updated == []
 
 
+def test_a_second_email_with_a_serial_already_stored_is_quarantined(h):
+    h.folder.add("02_single_incident")
+    assert h.run().success
+    resent = _eml("02_single_incident").replace(b"Message-ID: <synthetic-", b"Message-ID: <resent-", 1)
+    h.folder.messages.append((99, resent))
+    assert not h.run().success
+    assert h.created == []
+    (sidecar,) = h.quarantine().values()
+    assert sidecar["stage"] == "silver"
+    assert "serial SDN/Khartoum/IR/20261410/R1 already came in another email" in sidecar["reason"]
+
+
 def test_a_report_forwarded_a_year_late_keeps_the_year_of_its_date_and_time(h):
     raw = _eml("02_single_incident").replace(b"14 Oct 2026 16:05", b"14 Oct 2027 16:05")
     h.folder.messages = [(1, raw)]

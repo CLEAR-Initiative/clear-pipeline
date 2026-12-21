@@ -576,11 +576,20 @@ class InsoGXSource(MailboxGXSource):
                 seen=seen, stored={signal["externalId"]: signal for signal in stored},
             )
         answer = inso.EmailAnswer.model_validate(extraction)
+        self._refuse_serial_of_another_email(record, answer.serial)
         country = self._country(answer.country_in_english)
         try:
             return SilverBatch(inso.build_inso_signal_inputs(record, answer, source_id, country))
         except inso.InsoParseError as e:
             raise Quarantined(f"extraction: {e}") from e
+
+    def _refuse_serial_of_another_email(self, report: inso.InsoReport, serial: str) -> None:
+        stored = iceberg_signals.signal_inputs_by_prefix(
+            iceberg_signals.get_signals_table(self.source), inso.serial_prefix(serial),
+        )
+        others = sorted({signal["rawData"]["report"]["message_id"] for signal in stored} - {report.message_id})
+        if others:
+            raise Quarantined(f"serial {serial} already came in another email: {others}")
 
     def classify(self, row: dict) -> SignalClassification:
         return inso.classify_record(row["signalInput"])
