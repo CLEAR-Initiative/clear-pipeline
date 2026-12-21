@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, ClassVar, Protocol, runtime_checkable
+from typing import Any, ClassVar, NoReturn, Protocol, runtime_checkable
 
 import dagster as dg
 from pydantic import ValidationError
@@ -542,9 +542,12 @@ class InsoGXSource(MailboxGXSource):
 
     def parse(self, raw: bytes) -> Any:
         try:
-            return inso.parse(raw)
+            report = inso.parse(raw)
         except inso.InsoParseError as e:
             raise Quarantined(f"parse: {e}") from e
+        if report.message_id is None:
+            self._quarantine(f"email sent {report.sent_at.isoformat()} has no Message-ID", ["inso-no-message-id"])
+        return report
 
     def api_source_id(self) -> str:
         return get_source_id_by_name(settings.inso_source_name)
@@ -588,14 +591,13 @@ class InsoGXSource(MailboxGXSource):
         stored = iceberg_signals.signal_inputs_by_prefix(
             iceberg_signals.get_signals_table(self.source), inso.serial_prefix(serial),
         )
-        others = sorted({signal["rawData"]["report"]["message_id"] for signal in stored} - {report.message_id})
+        others = inso.other_message_ids(stored, report.message_id)
         if others:
-            message = f"serial {serial} already came in another email: {others}"
-            capture_message(
-                f"INSO email quarantined: {message}", level="warning",
-                fingerprint=["inso-serial-reused", serial], source="inso",
-            )
-            raise Quarantined(message)
+            self._quarantine(f"serial {serial} already came in another email: {others}", ["inso-serial-reused", serial])
+
+    def _quarantine(self, message: str, fingerprint: list[str]) -> NoReturn:
+        capture_message(f"INSO email quarantined: {message}", level="warning", fingerprint=fingerprint, source="inso")
+        raise Quarantined(message)
 
     def classify(self, row: dict) -> SignalClassification:
         return inso.classify_record(row["signalInput"])

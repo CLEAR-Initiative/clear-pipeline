@@ -1,6 +1,7 @@
 import email
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from email import policy
 from pathlib import Path
@@ -19,6 +20,8 @@ from tests.test_gx_pipeline import FakeS3, _FakeEmbedder, _gold_rows
 
 GOLDEN = Path(__file__).parent / "golden" / "inso"
 SENDER = "reports@security-reports.example"
+REPORT_IDS = {f"inso:SDN/Darfur/IR/20262010/R1:{n}" for n in (1, 2, 3)}
+CORRECTION_ID = "inso:SDN/Darfur/IR/20262010/R1-C:1"
 L0 = [
     {"id": "loc-sd", "name": "Sudan", "level": 0, "pCode": "SD"},
     {"id": "loc-af", "name": "Afghanistan", "level": 0, "pCode": "AF"},
@@ -376,10 +379,6 @@ def test_each_report_and_alert_type_becomes_signals(h, name, signal_ids):
     assert {c["externalId"] for c in h.created} == signal_ids
 
 
-REPORT_IDS = {f"inso:SDN/Darfur/IR/20262010/R1:{n}" for n in (1, 2, 3)}
-CORRECTION_ID = "inso:SDN/Darfur/IR/20262010/R1-C:1"
-
-
 def _retracted(h) -> set[str]:
     return {external_id for external_id, row in h.gold.items() if row["retracted"]}
 
@@ -433,6 +432,20 @@ def test_a_second_email_with_a_serial_already_stored_is_quarantined(h):
     (sidecar,) = h.quarantine().values()
     assert sidecar["stage"] == "silver"
     assert "serial SDN/Khartoum/IR/20261410/R1 already came in another email" in sidecar["reason"]
+
+
+def test_an_email_without_message_id_is_quarantined_before_the_llm(h):
+    raw = re.sub(rb"^Message-ID:.*\r?\n", b"", _eml("02_single_incident"), count=1, flags=re.MULTILINE)
+    assert b"Message-ID" not in raw
+    h.folder.messages = [(1, raw)]
+    with patch.object(sources, "capture_message") as alert:
+        assert not h.run().success
+    assert h.created == [] and h.llm.calls == []
+    (call,) = alert.call_args_list
+    assert call.args[0].startswith("INSO email quarantined: email sent ")
+    assert call.kwargs["fingerprint"] == ["inso-no-message-id"] and call.kwargs["level"] == "warning"
+    (sidecar,) = h.quarantine().values()
+    assert sidecar["stage"] == "extract" and "has no Message-ID" in sidecar["reason"]
 
 
 def test_a_report_forwarded_a_year_late_keeps_the_year_of_its_date_and_time(h):
