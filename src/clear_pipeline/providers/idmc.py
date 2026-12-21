@@ -390,8 +390,8 @@ def _iso_day(value: object) -> date | None:
         return None
 
 
-def _displacement_dates(event: dict) -> dict:
-    start = _iso_day(event.get("displacement_start_date"))
+def _displacement_dates(idu: dict) -> dict:
+    start = _iso_day(idu.get("displacement_start_date"))
     if start is None:
         return {}
     dates = {
@@ -400,7 +400,7 @@ def _displacement_dates(event: dict) -> dict:
         "endDate": None,
         "endDateAccuracy": None,
     }
-    end = _iso_day(event.get("displacement_end_date"))
+    end = _iso_day(idu.get("displacement_end_date"))
     if end is not None and end >= start:
         dates |= {"endDate": end.isoformat(), "endDateAccuracy": "DAY"}
     return dates
