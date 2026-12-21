@@ -585,6 +585,15 @@ class InsoGXSource(MailboxGXSource):
     def classify(self, row: dict) -> SignalClassification:
         return inso.classify_record(row["signalInput"])
 
+    def content_update_input(self, signal_input: dict, *, retracted: bool) -> dict:
+        return inso.build_signal_content_update(signal_input, retracted=retracted)
+
+    def group_member(self, external_id: str, raw_data: dict | None) -> dict | None:
+        return inso.group_member(external_id, raw_data)
+
+    def resolve_group(self, members: list[dict]) -> dict[str, str]:
+        return inso.resolve_group(members)
+
 
 @dataclass
 class IomDtmNewsletterGXSource(MailboxGXSource):

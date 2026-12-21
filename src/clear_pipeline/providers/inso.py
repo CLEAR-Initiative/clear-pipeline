@@ -1,4 +1,5 @@
 import hashlib
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -32,12 +33,16 @@ __all__ = [
     "InsoParseError",
     "InsoReport",
     "build_inso_signal_inputs",
+    "build_signal_content_update",
     "casualties",
     "check_count",
     "classify_record",
+    "content_hash",
     "event_code",
+    "group_member",
     "parse",
     "read_email",
+    "resolve_group",
 ]
 
 _REPORTS_AND_ALERTS = ("REPORT", "REPORT_CORRECTION", "ALERT", "ALERT_UPDATE")
@@ -63,6 +68,10 @@ _NONE_STATED = re.compile(
     r"\b(?:no|none|nobody|neither|nor|without|zero|unharmed|zéro|aucune?|personne|sans|ni|indemnes?)\b",
 )
 _INITIAL_REPORT = re.compile(r"^(?:initial report|rapport initial)\s*:?\s*$", re.IGNORECASE | re.MULTILINE)
+_CORRECTION_SUFFIX = "-C"
+_SUPERSEDED_TYPES = ("REPORT", "REPORT_CORRECTION")
+KEEP = "keep"
+RETRACT = "retract"
 
 
 class InsoParseError(ValueError):
@@ -367,7 +376,46 @@ def build_inso_signal_inputs(
             "countryIds": [country.location_id],
             "_envelope": {"occurrence": False, "analysis": True},
         })
-    return inputs
+    return [{**signal_input, "contentHash": content_hash(signal_input["rawData"])} for signal_input in inputs]
+
+
+def content_hash(raw_data: object) -> str:
+    return hashlib.sha256(json.dumps(raw_data, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def build_signal_content_update(signal_input: dict, *, retracted: bool) -> dict:
+    update = {
+        key: signal_input[key]
+        for key in (
+            "sourceId", "externalId", "rawData", "title", "description",
+            "startDate", "startDateAccuracy", "endDate", "endDateAccuracy", "countryIds", "rawS3Key",
+        )
+        if signal_input.get(key) is not None
+    }
+    return {**update, "contentHash": signal_input.get("contentHash") or content_hash(signal_input["rawData"]),
+            "retracted": retracted}
+
+
+def group_member(external_id: str, raw_data: dict | None) -> dict | None:
+    report = (raw_data or {}).get("report") or {}
+    serial = report.get("serial")
+    if not serial or report.get("email_type") not in _SUPERSEDED_TYPES:
+        return None
+    return {
+        "externalId": external_id,
+        "groupKey": f"{ID_PREFIX}report:{serial.removesuffix(_CORRECTION_SUFFIX)}",
+        "serial": serial,
+        "correction": serial.endswith(_CORRECTION_SUFFIX),
+        "sentAt": report.get("sent_at") or "",
+    }
+
+
+def resolve_group(members: list[dict]) -> dict[str, str]:
+    corrections = [m for m in members if m["correction"]]
+    if not corrections:
+        return {m["externalId"]: KEEP for m in members}
+    latest = max(corrections, key=lambda m: (m["sentAt"], m["serial"]))["serial"]
+    return {m["externalId"]: (KEEP if m["serial"] == latest else RETRACT) for m in members}
 
 
 def _level3_codes() -> dict[str, list[str]]:
