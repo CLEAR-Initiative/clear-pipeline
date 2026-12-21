@@ -1,4 +1,5 @@
 import hashlib
+import json
 import logging
 import re
 from dataclasses import dataclass
@@ -32,12 +33,18 @@ __all__ = [
     "InsoParseError",
     "InsoReport",
     "build_inso_signal_inputs",
+    "build_signal_content_update",
     "casualties",
     "check_count",
     "classify_record",
+    "content_hash",
     "event_code",
+    "group_member",
+    "other_message_ids",
     "parse",
     "read_email",
+    "resolve_group",
+    "serial_prefix",
 ]
 
 _REPORTS_AND_ALERTS = ("REPORT", "REPORT_CORRECTION", "ALERT", "ALERT_UPDATE")
@@ -63,6 +70,10 @@ _NONE_STATED = re.compile(
     r"\b(?:no|none|nobody|neither|nor|without|zero|unharmed|zéro|aucune?|personne|sans|ni|indemnes?)\b",
 )
 _INITIAL_REPORT = re.compile(r"^(?:initial report|rapport initial)\s*:?\s*$", re.IGNORECASE | re.MULTILINE)
+_CORRECTION_SUFFIX = "-C"
+_SUPERSEDED_TYPES = ("REPORT", "REPORT_CORRECTION")
+KEEP = "keep"
+RETRACT = "retract"
 
 
 class InsoParseError(ValueError):
@@ -283,8 +294,12 @@ def incident_dates(incident: Incident, reported: date, sent: date) -> IncidentDa
     )
 
 
+def serial_prefix(serial: str) -> str:
+    return f"{ID_PREFIX}{serial}:"
+
+
 def external_id(serial: str, ordinal: int) -> str:
-    return f"{ID_PREFIX}{serial}:{ordinal}"
+    return f"{serial_prefix(serial)}{ordinal}"
 
 
 def casualties(incident: Incident) -> dict[str, int]:
@@ -322,6 +337,17 @@ def build_inso_signal_inputs(
             logger.info("[inso] %s dropped: it comes from the initial report", external_id(answer.serial, ordinal))
             continue
         when = incident_dates(incident, reported, sent)
+        raw_data = {
+            "ordinal": ordinal,
+            "incident": {
+                **incident.model_dump(),
+                "start_date": when.start.isoformat() if when.start else None,
+                "start_date_accuracy": when.start_accuracy,
+                "end_date": when.end.isoformat() if when.end else None,
+                "end_date_accuracy": when.end_accuracy,
+            },
+            "report": raw_report,
+        }
         input_data: dict = {
             "sourceId": source_id,
             "externalId": external_id(answer.serial, ordinal),
@@ -329,17 +355,8 @@ def build_inso_signal_inputs(
             "title": incident.title,
             "description": incident.description,
             "severity": None,
-            "rawData": {
-                "ordinal": ordinal,
-                "incident": {
-                    **incident.model_dump(),
-                    "start_date": when.start.isoformat() if when.start else None,
-                    "start_date_accuracy": when.start_accuracy,
-                    "end_date": when.end.isoformat() if when.end else None,
-                    "end_date_accuracy": when.end_accuracy,
-                },
-                "report": raw_report,
-            },
+            "rawData": raw_data,
+            "contentHash": content_hash(raw_data),
             "countryIds": [country.location_id],
             "_envelope": {"occurrence": True, "analysis": False},
             **signal_dates(
@@ -356,6 +373,7 @@ def build_inso_signal_inputs(
     if analysis_text:
         subject_hash = hashlib.sha256(report.subject.encode()).hexdigest()[:8]
         reference = f"{answer.serial}:analysis" if incidents else f"monthly:{country.location_id}:{sent.isoformat()}:{subject_hash}"
+        raw_data = {"report": raw_report}
         inputs.append({
             "sourceId": source_id,
             "externalId": f"{ID_PREFIX}{reference}",
@@ -363,11 +381,49 @@ def build_inso_signal_inputs(
             "title": report.subject,
             "description": analysis_text,
             "severity": None,
-            "rawData": {"report": raw_report},
+            "rawData": raw_data,
+            "contentHash": content_hash(raw_data),
             "countryIds": [country.location_id],
             "_envelope": {"occurrence": False, "analysis": True},
         })
     return inputs
+
+
+def content_hash(raw_data: object) -> str:
+    return hashlib.sha256(json.dumps(raw_data, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def build_signal_content_update(signal_input: dict, *, retracted: bool) -> dict:
+    update = {
+        key: signal_input[key]
+        for key in (
+            "sourceId", "externalId", "rawData", "title", "description",
+            "startDate", "startDateAccuracy", "endDate", "endDateAccuracy", "countryIds", "rawS3Key",
+        )
+        if signal_input.get(key) is not None
+    }
+    return {**update, "contentHash": signal_input["contentHash"], "retracted": retracted}
+
+
+def group_member(external_id: str, raw_data: dict | None) -> dict | None:
+    report = (raw_data or {}).get("report") or {}
+    serial = report.get("serial")
+    if not serial or report.get("email_type") not in _SUPERSEDED_TYPES:
+        return None
+    return {
+        "externalId": external_id,
+        "groupKey": f"{ID_PREFIX}report:{serial.removesuffix(_CORRECTION_SUFFIX)}",
+        "correction": serial.endswith(_CORRECTION_SUFFIX),
+    }
+
+
+def other_message_ids(stored: list[dict], message_id: str | None) -> list[str]:
+    return sorted({signal["rawData"]["report"]["message_id"] for signal in stored} - {message_id})
+
+
+def resolve_group(members: list[dict]) -> dict[str, str]:
+    corrected = any(m["correction"] for m in members)
+    return {m["externalId"]: (RETRACT if corrected and not m["correction"] else KEEP) for m in members}
 
 
 def _level3_codes() -> dict[str, list[str]]:
