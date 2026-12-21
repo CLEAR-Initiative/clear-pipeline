@@ -141,6 +141,10 @@ class DataminrGXSource:
 class ACLEDGXSource:
     id_prefix = acled.ID_PREFIX
 
+    places_from_source_point: ClassVar[bool] = True
+    poll_interval_minutes: ClassVar[int] = settings.acled_poll_interval_minutes
+    poll_default_status: ClassVar[dg.DefaultSensorStatus] = dg.DefaultSensorStatus.STOPPED
+
     @property
     def source(self) -> str:
         return settings.acled_source_name
@@ -171,6 +175,27 @@ class ACLEDGXSource:
 
     def to_silver_input(self, record: Any, source_id: str) -> dict:
         return acled.build_acled_signal_input(record, source_id, promote=False)
+
+    def placement_locale(self, signal_input: dict) -> tuple[str | None, str | None]:
+        raw = (signal_input or {}).get("rawData") or {}
+        return (raw.get("country") or None), None
+
+    def placement_source_point(self, signal_input: dict) -> tuple[float, float] | None:
+        raw = (signal_input or {}).get("rawData") or {}
+        try:
+            precision = int(raw.get("geo_precision"))
+        except (TypeError, ValueError):
+            return None
+        if precision > settings.acled_trusted_geo_precision:
+            return None
+        lat = (signal_input or {}).get("lat")
+        lng = (signal_input or {}).get("lng")
+        if lat is None or lng is None:
+            return None
+        try:
+            return float(lat), float(lng)
+        except (TypeError, ValueError):
+            return None
 
     def mark_seen(self, external_id: str) -> None:
         acled.mark_seen(external_id)

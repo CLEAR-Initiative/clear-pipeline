@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import logging
 
-from clear_pipeline.defs.signals.placement import locate_from_text
+from clear_pipeline.defs.signals.placement import locate_from_text, place_signal
+from clear_pipeline.providers import geoparser
 from clear_pipeline.providers.location import (
     PlacedBy,
     Placement,
@@ -31,6 +32,34 @@ def plan_from_text(
         return locate_from_text(title, text, country, country_code=country_code, plan=plan)
     except Exception as exc:
         log.warning("[gx placement] text placement failed, keeping existing location: %s", exc)
+        return None
+
+
+def plan_from_source_point(
+    title: str | None,
+    text: str | None,
+    country: str,
+    source_point: tuple[float, float],
+    *,
+    country_code: str | None = None,
+    source_location_id: str | None = None,
+    plan: bool = False,
+    log: logging.Logger | None = None,
+) -> Placement | None:
+    log = log or logger
+    try:
+        code = country_code or geoparser.country_from_coords(*source_point)
+        return place_signal(
+            title,
+            text,
+            country,
+            country_code=code,
+            source_point=source_point,
+            source_location_id=source_location_id,
+            plan=plan,
+        )
+    except Exception as exc:
+        log.warning("[gx placement] source-point placement failed, keeping the source's coordinates: %s", exc)
         return None
 
 

@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     acled_publication_lag_days: int = 14
     acled_source_name: str = "acled"
     acled_token_ttl: int = 23 * 3600  # 23 hours (valid 24h)
+    acled_trusted_geo_precision: int = 1
 
     # darfur24.com (Sudanese news outlet — public WordPress RSS, no auth).
     # Comma-separated feed URLs. English edition by default; the Arabic

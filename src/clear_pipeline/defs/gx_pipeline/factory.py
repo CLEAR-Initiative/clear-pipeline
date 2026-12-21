@@ -801,11 +801,15 @@ def build_gx_source_assets(source: GXSource) -> list:
         ins={"classify_df": dg.AssetIn(key=f"{src}_reconcile")},
         description=(
             "Heuristic district key from the geoparser's display_name. For a "
-            "`places_from_text` source (C-2174), also runs the sudan-war-x LLM "
-            "text placer (best-effort per signal) to fold a resolved locationId "
-            "onto the signalInput and set districtKey from the placement — a "
-            "free-text source otherwise pins to its country L0. With plan=False "
-            "a named place is promoted to an L4 point (a clear-api write)."
+            "`places_from_text` source (C-2174) or a `places_from_source_point` "
+            "source (ACLED, C-2191), also runs the sudan-war-x LLM placer "
+            "(best-effort per signal) to fold a resolved locationId onto the "
+            "signalInput and set districtKey from the placement — otherwise the "
+            "signal pins to its country L0. A source-point source whose provider "
+            "coordinates clear its accuracy gate places from the point (coords "
+            "win, text only supplements within-state); below the gate the coords "
+            "are dropped and it falls back to text. With plan=False a named place "
+            "is promoted to an L4 point (a clear-api write)."
         ),
     )
     def _geo(context: dg.AssetExecutionContext, classify_df: pd.DataFrame) -> pd.DataFrame:
@@ -815,7 +819,7 @@ def build_gx_source_assets(source: GXSource) -> list:
             return df
         df["districtKey"] = df["geoparsedData"].map(_district_key)
         placement_meta: dict[str, int] = {}
-        if getattr(source, "places_from_text", False):
+        if getattr(source, "places_from_text", False) or getattr(source, "places_from_source_point", False):
             placement_meta = _place_from_text(context, df)
         unresolved = int(df["districtKey"].isna().sum())
         context.add_output_metadata(
@@ -826,19 +830,38 @@ def build_gx_source_assets(source: GXSource) -> list:
     def _place_from_text(context: dg.AssetExecutionContext, df: pd.DataFrame) -> dict[str, int]:
         from clear_pipeline.defs.gx_pipeline import text_placement
 
-        country = getattr(source, "placement_country", None)
-        code = getattr(source, "placement_country_code", None)
-        if country is None:
-            return {"text_placed": 0, "text_failed": 0, "text_kept_at_country": 0}
+        default_country = getattr(source, "placement_country", None)
+        default_code = getattr(source, "placement_country_code", None)
+        locale_fn = getattr(source, "placement_locale", None)
+        if default_country is None and locale_fn is None:
+            return {"text_placed": 0, "text_failed": 0, "text_kept_at_country": 0, "source_placed": 0}
+        point_fn = getattr(source, "placement_source_point", None)
         place_text = getattr(source, "placement_text", None)
-        placed = failed = kept_at_country = 0
+        placed = failed = kept_at_country = source_placed = 0
         resolved: list[tuple[Any, Any]] = []
         for i in df.index:
             signal_input = dict(df.at[i, "signalInput"] or {})
+            country, code = locale_fn(signal_input) if locale_fn is not None else (default_country, default_code)
+            if country is None:
+                kept_at_country += 1
+                continue
             text = (place_text(signal_input) if place_text is not None else None) or df.at[i, "description"]
-            placement = text_placement.plan_from_text(
-                df.at[i, "title"], text, country, code, log=context.log,
-            )
+            point = point_fn(signal_input) if point_fn is not None else None
+            if point is not None:
+                placement = text_placement.plan_from_source_point(
+                    df.at[i, "title"], text, country, point, country_code=code, log=context.log,
+                )
+                from_source = True
+            else:
+                if point_fn is not None:
+                    dropped_lat = signal_input.pop("lat", None) is not None
+                    dropped_lng = signal_input.pop("lng", None) is not None
+                    if dropped_lat or dropped_lng:
+                        df.at[i, "signalInput"] = signal_input
+                placement = text_placement.plan_from_text(
+                    df.at[i, "title"], text, country, code, log=context.log,
+                )
+                from_source = False
             if placement is None:
                 failed += 1
                 continue
@@ -850,16 +873,21 @@ def build_gx_source_assets(source: GXSource) -> list:
             df.at[i, "signalInput"] = signal_input
             resolved.append((i, placement))
             placed += 1
+            source_placed += int(from_source)
         if resolved:
             text_placement.refresh_locations(log=context.log)
         for i, placement in resolved:
             if (dk := text_placement.district_key(placement, log=context.log)) is not None:
                 df.at[i, "districtKey"] = dk
         context.log.info(
-            "[%s geo] text placement resolved %d/%d signal(s) beyond country level (%d failed, %d kept at country)",
-            src, placed, len(df), failed, kept_at_country,
+            "[%s geo] placement resolved %d/%d signal(s) beyond country level "
+            "(%d from source point, %d failed, %d kept at country)",
+            src, placed, len(df), source_placed, failed, kept_at_country,
         )
-        return {"text_placed": placed, "text_failed": failed, "text_kept_at_country": kept_at_country}
+        return {
+            "text_placed": placed, "text_failed": failed,
+            "text_kept_at_country": kept_at_country, "source_placed": source_placed,
+        }
 
     def _load_open_gold_event_ids(now: datetime) -> dict[tuple[str, str], str]:
         cutoff = now - timedelta(days=ACTIVE_EVENTS_WINDOW_DAYS)
