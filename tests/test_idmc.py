@@ -543,8 +543,8 @@ def test_displacement_dates_replace_the_llm_dates():
 def test_llm_end_date_is_dropped_when_the_displacement_end_date_is_unusable():
     input_data = _build_with_llm_dates(_LLM_DATES, displacement_end_date=None)
     assert input_data["startDate"] == "2026-01-01"
-    assert "endDate" not in input_data
-    assert "endDateAccuracy" not in input_data
+    assert input_data["endDate"] is None
+    assert input_data["endDateAccuracy"] is None
 
 
 @pytest.mark.parametrize("start", [None, "", "2026-01", "2026-13-01", "soon", 20260101])
@@ -562,11 +562,11 @@ def test_no_signal_dates_without_a_displacement_start_date_or_llm_dates(start):
 
 
 @pytest.mark.parametrize("end", [None, "", "2025-12-31", "2026-01", "later"])
-def test_end_date_is_left_out_when_missing_malformed_or_before_the_start(end):
+def test_end_date_is_null_when_missing_malformed_or_before_the_start(end):
     input_data = _build(displacement_end_date=end)
     assert input_data["startDate"] == "2026-01-01"
-    assert "endDate" not in input_data
-    assert "endDateAccuracy" not in input_data
+    assert input_data["endDate"] is None
+    assert input_data["endDateAccuracy"] is None
 
 
 def test_one_day_displacement_has_the_same_start_and_end():
@@ -585,3 +585,10 @@ def test_content_update_carries_the_displacement_dates():
     assert update["startDateAccuracy"] == "DAY"
     assert update["endDate"] == "2026-01-05"
     assert update["endDateAccuracy"] == "DAY"
+
+
+def test_content_update_clears_a_stored_end_date_when_the_displacement_end_date_is_unusable():
+    update = build_signal_content_update(_build_with_llm_dates(_LLM_DATES, displacement_end_date="later"))
+    assert update["startDate"] == "2026-01-01"
+    assert update["endDate"] is None
+    assert update["endDateAccuracy"] is None

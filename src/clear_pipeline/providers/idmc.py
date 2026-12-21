@@ -402,7 +402,12 @@ def _displacement_dates(event: dict) -> dict:
     start = _iso_day(event.get("displacement_start_date"))
     if start is None:
         return {}
-    dates = {"startDate": start.isoformat(), "startDateAccuracy": "DAY"}
+    dates = {
+        "startDate": start.isoformat(),
+        "startDateAccuracy": "DAY",
+        "endDate": None,
+        "endDateAccuracy": None,
+    }
     end = _iso_day(event.get("displacement_end_date"))
     if end is not None and end >= start:
         dates |= {"endDate": end.isoformat(), "endDateAccuracy": "DAY"}
