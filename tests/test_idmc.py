@@ -13,6 +13,7 @@ from clear_pipeline.providers import idmc
 from clear_pipeline.providers.idmc import (
     KEEP,
     RETRACT,
+    _SIGNAL_DATE_KEYS,
     _content_hash,
     _parse_coordinate,
     _parse_event,
@@ -22,6 +23,14 @@ from clear_pipeline.providers.idmc import (
     group_member,
     resolve_group,
 )
+
+
+_LLM_DATES = {
+    "startDate": "2026-01-03",
+    "startDateAccuracy": "MONTH",
+    "endDate": "2026-01-04",
+    "endDateAccuracy": "WEEK",
+}
 
 
 def _raw(**overrides) -> dict:
@@ -514,14 +523,6 @@ def _build_with_llm_dates(llm_dates: dict, **raw_overrides) -> dict:
         return build_idmc_signal_input(_parsed(**raw_overrides), source_id="src-1")
 
 
-_LLM_DATES = {
-    "startDate": "2026-01-03",
-    "startDateAccuracy": "MONTH",
-    "endDate": "2026-01-04",
-    "endDateAccuracy": "WEEK",
-}
-
-
 def test_signal_dates_are_the_displacement_dates():
     input_data = _build()
     assert input_data["startDate"] == "2026-01-01"
@@ -556,7 +557,7 @@ def test_llm_dates_stay_when_the_displacement_start_date_is_unusable(start):
 @pytest.mark.parametrize("start", [None, "", "2026-01", "soon"])
 def test_no_signal_dates_without_a_displacement_start_date_or_llm_dates(start):
     input_data = _build(displacement_start_date=start)
-    for key in ("startDate", "startDateAccuracy", "endDate", "endDateAccuracy"):
+    for key in _SIGNAL_DATE_KEYS:
         assert key not in input_data
 
 
