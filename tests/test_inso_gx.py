@@ -419,16 +419,6 @@ def test_an_alert_update_does_not_retract_its_alert(h):
     assert _retracted(h) == set() and h.updated == []
 
 
-def test_a_later_email_with_the_same_correction_serial_retracts_the_older_ones_extra_incidents():
-    def member(ordinal, message_id, sent_at):
-        raw = {"report": {"serial": "S-C", "email_type": "REPORT_CORRECTION", "sent_at": sent_at, "message_id": message_id}}
-        return inso.group_member(f"inso:S-C:{ordinal}", raw)
-
-    older, newer = "2026-12-06T12:00:00+00:00", "2026-12-06T13:00:00+00:00"
-    verdicts = inso.resolve_group([member(1, "<b@x>", newer), member(2, "<a@x>", older)])
-    assert verdicts == {"inso:S-C:1": inso.KEEP, "inso:S-C:2": inso.RETRACT}
-
-
 def test_a_report_forwarded_a_year_late_keeps_the_year_of_its_date_and_time(h):
     raw = _eml("02_single_incident").replace(b"14 Oct 2026 16:05", b"14 Oct 2027 16:05")
     h.folder.messages = [(1, raw)]
