@@ -22,7 +22,7 @@ Docs: https://helix-tools-api.idmcdb.org/external-api/#/IDU/idus_last_180_days_r
 import hashlib
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import httpx
 import redis
@@ -42,6 +42,8 @@ ID_PREFIX = "idmc:"
 _redis = redis.from_url(settings.redis_url, decode_responses=True)
 
 IDU_URL = "https://helix-tools-api.idmcdb.org/external-api/idus/last-180-days/"
+
+_SIGNAL_DATE_KEYS = ("startDate", "startDateAccuracy", "endDate", "endDateAccuracy")
 
 # IDMC's popup/info text is HTML-ish: a `<b>` headline (fields padded to a
 # fixed width), then `<br>`-separated body and source lines. Drop the bold
@@ -372,12 +374,39 @@ def build_idmc_signal_input(event: dict, source_id: str, *, promote: bool = True
         description=event.get("description"),
         log_tag=f"idmc:{event.get('idu_id')}",
     )
-    if extracted is not None:
-        input_data.update(
-            extracted_signal_fields(extracted, reference_ts=input_data.get("publishedAt"))
-        )
+    extracted_fields = (
+        extracted_signal_fields(extracted, reference_ts=input_data.get("publishedAt"))
+        if extracted is not None
+        else {}
+    )
+    displacement_dates = _displacement_dates(event)
+    if displacement_dates:
+        extracted_fields = {
+            key: value for key, value in extracted_fields.items() if key not in _SIGNAL_DATE_KEYS
+        }
+    input_data.update(extracted_fields | displacement_dates)
 
     return input_data
+
+
+def _iso_day(value: object) -> date | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def _displacement_dates(event: dict) -> dict:
+    start = _iso_day(event.get("displacement_start_date"))
+    if start is None:
+        return {}
+    dates = {"startDate": start.isoformat(), "startDateAccuracy": "DAY"}
+    end = _iso_day(event.get("displacement_end_date"))
+    if end is not None and end >= start:
+        dates |= {"endDate": end.isoformat(), "endDateAccuracy": "DAY"}
+    return dates
 
 
 def build_signal_content_update(input_data: dict, *, retracted: bool | None = None) -> dict:
