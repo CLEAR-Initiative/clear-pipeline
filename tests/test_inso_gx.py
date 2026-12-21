@@ -424,8 +424,12 @@ def test_a_second_email_with_a_serial_already_stored_is_quarantined(h):
     assert h.run().success
     resent = _eml("02_single_incident").replace(b"Message-ID: <synthetic-", b"Message-ID: <resent-", 1)
     h.folder.messages.append((99, resent))
-    assert not h.run().success
+    with patch.object(sources, "capture_message") as alert:
+        assert not h.run().success
     assert h.created == []
+    (call,) = alert.call_args_list
+    assert call.args[0].startswith("INSO email quarantined: serial SDN/Khartoum/IR/20261410/R1 already came in another email")
+    assert call.kwargs["fingerprint"] == ["inso-serial-reused", "SDN/Khartoum/IR/20261410/R1"]
     (sidecar,) = h.quarantine().values()
     assert sidecar["stage"] == "silver"
     assert "serial SDN/Khartoum/IR/20261410/R1 already came in another email" in sidecar["reason"]

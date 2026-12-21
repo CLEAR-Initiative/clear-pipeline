@@ -34,6 +34,7 @@ from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
 from clear_pipeline.defs.gx_pipeline.silver_batch import SilverBatch
 from clear_pipeline.providers.classify import SignalClassification
 from clear_pipeline.providers.llm import EmptyResponseError, TruncatedResponseError, UnusableResponseError
+from clear_pipeline.providers.observability import capture_message
 from clear_pipeline.providers.prompts.inso_email import NARRATIVE_PROMPT_VERSION
 from clear_pipeline.providers.signal import build_signal_input
 from clear_pipeline.signals.config import settings
@@ -589,7 +590,12 @@ class InsoGXSource(MailboxGXSource):
         )
         others = sorted({signal["rawData"]["report"]["message_id"] for signal in stored} - {report.message_id})
         if others:
-            raise Quarantined(f"serial {serial} already came in another email: {others}")
+            message = f"serial {serial} already came in another email: {others}"
+            capture_message(
+                f"INSO email quarantined: {message}", level="warning",
+                fingerprint=["inso-serial-reused", serial], source="inso",
+            )
+            raise Quarantined(message)
 
     def classify(self, row: dict) -> SignalClassification:
         return inso.classify_record(row["signalInput"])
