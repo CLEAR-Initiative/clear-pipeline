@@ -170,6 +170,8 @@ def _signal_input(report: InsoReport, source_id: str, number: int, cells: Cells,
     raw_data = {
         "weekly_id": cells.id,
         "weekly_row": number,
+        "latitude": cells.lat,
+        "longitude": cells.lng,
         "incident": incident.model_dump(),
         "report": {
             "message_id": report.message_id,
