@@ -89,6 +89,7 @@ class Harness:
         self.folder = FakeFolder()
         self.llm = FakeLLM()
         self.created: list[dict] = []
+        self.updated: list[dict] = []
         self.texts: dict[str, dict] = {}
         self.fail_texts = False
         self.embedder = _FakeEmbedder()
@@ -104,6 +105,10 @@ class Harness:
     def _create(self, data):
         self.created.append(data)
         return {"id": f"sig-{len(self.created)}", **data}
+
+    def _update(self, data):
+        self.updated.append(data)
+        return {"id": data["externalId"], **data}
 
     def _store_text(self, **report):
         if self.fail_texts:
@@ -127,6 +132,7 @@ class Harness:
 
     def run(self, *, require_dkim=True, replay=False, gate=True, context=True) -> dg.ExecuteInProcessResult:
         self.created.clear()
+        self.updated.clear()
         with (
             patch.object(self.s3, "put_object", side_effect=self._put),
             patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=self.s3),
@@ -134,6 +140,7 @@ class Harness:
             patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", self.warehouse),
             patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", self.catalog_uri),
             patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=self._create),
+            patch("clear_pipeline.defs.gx_pipeline.factory.update_signal_content", side_effect=self._update),
             patch.object(sources, "get_source_id_by_name", side_effect=self._source_id),
             patch.object(sources, "get_locations_by_level", return_value=L0),
             patch.object(sources.settings, "inso_allowed_senders", f"{SENDER}, other@security-reports.example"),
@@ -367,6 +374,59 @@ def test_each_report_and_alert_type_becomes_signals(h, name, signal_ids):
     h.folder.add(name)
     assert h.run().success
     assert {c["externalId"] for c in h.created} == signal_ids
+
+
+REPORT_IDS = {f"inso:SDN/Darfur/IR/20262010/R1:{n}" for n in (1, 2, 3)}
+CORRECTION_ID = "inso:SDN/Darfur/IR/20262010/R1-C:1"
+
+
+def _retracted(h) -> set[str]:
+    return {external_id for external_id, row in h.gold.items() if row["retracted"]}
+
+
+def test_a_correction_retracts_the_signals_of_its_report_in_clear_api(h):
+    h.folder.add("01_multi_incident")
+    assert h.run().success
+    pushed = {c["externalId"] for c in h.created}
+    h.folder.add("08_report_correction")
+    assert h.run().success
+    assert _retracted(h) == REPORT_IDS
+    assert {c["externalId"] for c in h.created} == {CORRECTION_ID}
+    assert {u["externalId"] for u in h.updated if u["retracted"]} == pushed
+    assert all(u["contentHash"] for u in h.updated)
+
+
+def test_a_report_that_arrives_after_its_correction_is_never_created(h):
+    h.folder.add("08_report_correction")
+    assert h.run().success
+    h.folder.add("01_multi_incident")
+    assert h.run().success
+    assert h.created == [] and h.updated == []
+    assert CORRECTION_ID not in _retracted(h)
+
+
+def test_a_report_and_its_correction_in_one_run_create_only_the_correction(h):
+    h.folder.add("01_multi_incident", "08_report_correction")
+    assert h.run().success
+    assert {c["externalId"] for c in h.created} == {CORRECTION_ID}
+
+
+def test_an_alert_update_does_not_retract_its_alert(h):
+    h.folder.add("09_alert")
+    assert h.run().success
+    h.folder.add("10_alert_update")
+    assert h.run().success
+    assert _retracted(h) == set() and h.updated == []
+
+
+def test_a_later_email_with_the_same_correction_serial_retracts_the_older_ones_extra_incidents():
+    def member(ordinal, message_id, sent_at):
+        raw = {"report": {"serial": "S-C", "email_type": "REPORT_CORRECTION", "sent_at": sent_at, "message_id": message_id}}
+        return inso.group_member(f"inso:S-C:{ordinal}", raw)
+
+    older, newer = "2026-12-06T12:00:00+00:00", "2026-12-06T13:00:00+00:00"
+    verdicts = inso.resolve_group([member(1, "<b@x>", newer), member(2, "<a@x>", older)])
+    assert verdicts == {"inso:S-C:1": inso.KEEP, "inso:S-C:2": inso.RETRACT}
 
 
 def test_a_report_forwarded_a_year_late_keeps_the_year_of_its_date_and_time(h):

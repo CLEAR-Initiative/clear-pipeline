@@ -407,15 +407,14 @@ def group_member(external_id: str, raw_data: dict | None) -> dict | None:
         "serial": serial,
         "correction": serial.endswith(_CORRECTION_SUFFIX),
         "sentAt": report.get("sent_at") or "",
+        "messageId": report.get("message_id") or "",
     }
 
 
 def resolve_group(members: list[dict]) -> dict[str, str]:
-    corrections = [m for m in members if m["correction"]]
-    if not corrections:
-        return {m["externalId"]: KEEP for m in members}
-    latest = max(corrections, key=lambda m: (m["sentAt"], m["serial"]))["serial"]
-    return {m["externalId"]: (KEEP if m["serial"] == latest else RETRACT) for m in members}
+    latest = max(members, key=lambda m: (m["correction"], m["sentAt"], m["messageId"]))
+    email = (latest["serial"], latest["messageId"])
+    return {m["externalId"]: (KEEP if (m["serial"], m["messageId"]) == email else RETRACT) for m in members}
 
 
 def _level3_codes() -> dict[str, list[str]]:
