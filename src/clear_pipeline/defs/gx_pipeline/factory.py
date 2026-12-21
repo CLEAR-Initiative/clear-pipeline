@@ -852,12 +852,13 @@ def build_gx_source_assets(source: GXSource) -> list:
                     df.at[i, "title"], text, country, point, country_code=code, log=context.log,
                 )
                 from_source = True
+                coarse_point = False
             else:
-                if point_fn is not None:
-                    dropped_lat = signal_input.pop("lat", None) is not None
-                    dropped_lng = signal_input.pop("lng", None) is not None
-                    if dropped_lat or dropped_lng:
-                        df.at[i, "signalInput"] = signal_input
+                coarse_point = point_fn is not None
+                if coarse_point and not code:
+                    code = text_placement.country_code_at(
+                        signal_input.get("lat"), signal_input.get("lng"), log=context.log,
+                    )
                 placement = text_placement.plan_from_text(
                     df.at[i, "title"], text, country, code, log=context.log,
                 )
@@ -866,14 +867,18 @@ def build_gx_source_assets(source: GXSource) -> list:
                 failed += 1
                 continue
             loc_id = text_placement.resolved_location_id(placement)
-            if not loc_id:
+            if loc_id:
+                if coarse_point:
+                    signal_input.pop("lat", None)
+                    signal_input.pop("lng", None)
+                signal_input["locationId"] = loc_id
+                df.at[i, "signalInput"] = signal_input
+                placed += 1
+                source_placed += int(from_source)
+            else:
                 kept_at_country += 1
-                continue
-            signal_input["locationId"] = loc_id
-            df.at[i, "signalInput"] = signal_input
-            resolved.append((i, placement))
-            placed += 1
-            source_placed += int(from_source)
+            if loc_id or from_source:
+                resolved.append((i, placement))
         if resolved:
             text_placement.refresh_locations(log=context.log)
         for i, placement in resolved:

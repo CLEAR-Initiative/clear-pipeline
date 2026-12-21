@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 _RESOLVED: frozenset[PlacedBy] = frozenset(
     {PlacedBy.ALIAS, PlacedBy.POINT, PlacedBy.DISTRICT_KEPT, PlacedBy.AREA_CHOSEN}
 )
+_DISTRICTABLE: frozenset[PlacedBy] = _RESOLVED | frozenset({PlacedBy.SOURCE_KEPT})
 
 
 def plan_from_text(
@@ -63,6 +64,18 @@ def plan_from_source_point(
         return None
 
 
+def country_code_at(
+    lat: float | None, lng: float | None, log: logging.Logger | None = None,
+) -> str | None:
+    if lat is None or lng is None:
+        return None
+    try:
+        return geoparser.country_from_coords(float(lat), float(lng))
+    except Exception as exc:
+        (log or logger).warning("[gx placement] country-from-coords failed: %s", exc)
+        return None
+
+
 def refresh_locations(log: logging.Logger | None = None) -> None:
     log = log or logger
     try:
@@ -84,7 +97,7 @@ def resolved_location_id(placement: Placement) -> str | None:
 
 
 def district_key(placement: Placement, log: logging.Logger | None = None) -> str | None:
-    if placement.placed_by not in _RESOLVED:
+    if placement.placed_by not in _DISTRICTABLE:
         return None
     log = log or logger
     try:

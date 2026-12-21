@@ -182,8 +182,11 @@ class ACLEDGXSource:
 
     def placement_source_point(self, signal_input: dict) -> tuple[float, float] | None:
         raw = (signal_input or {}).get("rawData") or {}
+        raw_precision = raw.get("geo_precision")
+        if raw_precision is None:
+            return None
         try:
-            precision = int(raw.get("geo_precision"))
+            precision = int(raw_precision)
         except (TypeError, ValueError):
             return None
         if precision > settings.acled_trusted_geo_precision:

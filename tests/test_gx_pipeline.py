@@ -1174,7 +1174,7 @@ def _acled_classify_df(geo_precision: str) -> pd.DataFrame:
     }])
 
 
-def test_acled_geo_trusts_a_precise_point_keeps_coords_and_skips_text():
+def test_acled_geo_trusts_a_precise_point_keeps_coords_and_sets_point_district():
     from clear_pipeline.defs.gx_pipeline import text_placement
     from clear_pipeline.providers.location import PlacedBy, Placement
 
@@ -1182,7 +1182,7 @@ def test_acled_geo_trusts_a_precise_point_keeps_coords_and_skips_text():
 
     def fake_source_point(title, text, country, point, **kw):
         calls["source_point"] = (country, point, kw.get("country_code"))
-        return Placement(location_id=None, placed_by=PlacedBy.SOURCE_KEPT, area_id="state")
+        return Placement(location_id=None, placed_by=PlacedBy.SOURCE_KEPT, area_id="nyala")
 
     def fake_text(*a, **k):
         calls["text"] = True
@@ -1191,6 +1191,8 @@ def test_acled_geo_trusts_a_precise_point_keeps_coords_and_skips_text():
     with (
         patch.object(text_placement, "plan_from_source_point", fake_source_point),
         patch.object(text_placement, "plan_from_text", fake_text),
+        patch.object(text_placement, "refresh_locations", lambda **k: None),
+        patch.object(text_placement, "containing_district", {"nyala": "south_darfur"}.get),
     ):
         out = _acled_geo_asset()(context=dg.build_asset_context(), classify_df=_acled_classify_df("1"))
 
@@ -1198,9 +1200,10 @@ def test_acled_geo_trusts_a_precise_point_keeps_coords_and_skips_text():
     assert calls["source_point"] == ("Sudan", (12.0, 24.9), None)
     si = out["signalInput"].iloc[0]
     assert si["lat"] == 12.0 and si["lng"] == 24.9
+    assert out["districtKey"].iloc[0] == "south_darfur"
 
 
-def test_acled_geo_drops_a_coarse_point_strips_coords_and_uses_text():
+def test_acled_geo_drops_a_coarse_point_only_when_text_resolves():
     from clear_pipeline.defs.gx_pipeline import text_placement
     from clear_pipeline.providers.location import PlacedBy, Placement
 
@@ -1212,18 +1215,44 @@ def test_acled_geo_drops_a_coarse_point_strips_coords_and_uses_text():
 
     def fake_text(title, text, country, code, **kw):
         calls["text"] = (country, code)
+        return Placement(location_id="town-1", placed_by=PlacedBy.ALIAS, area_id="state")
+
+    with (
+        patch.object(text_placement, "plan_from_source_point", fake_source_point),
+        patch.object(text_placement, "plan_from_text", fake_text),
+        patch.object(text_placement, "country_code_at", lambda *a, **k: "sd"),
+        patch.object(text_placement, "refresh_locations", lambda **k: None),
+        patch.object(text_placement, "containing_district", lambda _id: None),
+    ):
+        out = _acled_geo_asset()(context=dg.build_asset_context(), classify_df=_acled_classify_df("3"))
+
+    assert "source_point" not in calls
+    assert calls["text"] == ("Sudan", "sd")
+    si = out["signalInput"].iloc[0]
+    assert si["locationId"] == "town-1"
+    assert "lat" not in si and "lng" not in si
+
+
+def test_acled_geo_keeps_coarse_coords_when_text_cannot_resolve():
+    from clear_pipeline.defs.gx_pipeline import text_placement
+    from clear_pipeline.providers.location import PlacedBy, Placement
+
+    def fake_source_point(*a, **k):
+        return None
+
+    def fake_text(title, text, country, code, **kw):
         return Placement(location_id=None, placed_by=PlacedBy.COUNTRY, area_id="sudan")
 
     with (
         patch.object(text_placement, "plan_from_source_point", fake_source_point),
         patch.object(text_placement, "plan_from_text", fake_text),
+        patch.object(text_placement, "country_code_at", lambda *a, **k: "sd"),
     ):
         out = _acled_geo_asset()(context=dg.build_asset_context(), classify_df=_acled_classify_df("3"))
 
-    assert "text" in calls and "source_point" not in calls
-    assert calls["text"] == ("Sudan", None)
     si = out["signalInput"].iloc[0]
-    assert "lat" not in si and "lng" not in si
+    assert si["lat"] == 12.0 and si["lng"] == 24.9
+    assert "locationId" not in si
 
 
 # ── document source: envelope survival through the factory (C-1661) ───────────

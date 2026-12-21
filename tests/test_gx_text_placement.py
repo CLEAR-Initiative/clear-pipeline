@@ -153,6 +153,25 @@ def test_acled_without_coordinates_has_no_source_point():
     assert source.placement_source_point({"lat": 12.0, "rawData": {"geo_precision": "1"}}) is None
 
 
+def test_district_key_uses_a_source_kept_points_area(monkeypatch):
+    monkeypatch.setattr(text_placement, "containing_district", {"nyala": "south_darfur"}.get)
+    kept = Placement(location_id=None, placed_by=PlacedBy.SOURCE_KEPT, area_id="nyala")
+    assert text_placement.resolved_location_id(kept) is None
+    assert text_placement.district_key(kept) == "south_darfur"
+
+
+def test_country_code_at_is_derived_and_best_effort(monkeypatch):
+    monkeypatch.setattr(text_placement.geoparser, "country_from_coords", lambda lat, lng: "sd")
+    assert text_placement.country_code_at(12.0, 24.9) == "sd"
+    assert text_placement.country_code_at(None, 24.9) is None
+
+    def boom(lat, lng):
+        raise RuntimeError("no gazetteer")
+
+    monkeypatch.setattr(text_placement.geoparser, "country_from_coords", boom)
+    assert text_placement.country_code_at(12.0, 24.9) is None
+
+
 def test_darfur24_placement_text_uses_full_article_past_the_display_cutoff():
     place = "Tawila"
     raw_html = "<p>" + ("x " * 400) + place + " and more</p>"
