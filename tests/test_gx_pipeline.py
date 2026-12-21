@@ -53,7 +53,7 @@ def test_only_gx_only_jobs_are_polled():
         for s in GX_SOURCES
     }
     assert {src: len(v) for src, v in sensors.items()} == {
-        "dataminr": 0, "acled": 1, "darfur24": 1, "idmc": 1, "sudan_witness": 1,
+        "dataminr": 1, "acled": 1, "darfur24": 1, "idmc": 1, "sudan_witness": 1,
         "iom_dtm_flash_alerts": 1, "inso": 1, "iom_dtm_newsletter": 1,
         # reliefweb sets no poll_interval_minutes → no poll sensor → nothing
         # auto-runs on deploy; the dev-run validation materializes it by hand.
@@ -63,7 +63,7 @@ def test_only_gx_only_jobs_are_polled():
         (sensor,) = sensors[src]
         assert sensor.job_name == f"{src}_gx"
         assert sensor.default_status == dg.DefaultSensorStatus.RUNNING
-    for src in ("inso", "iom_dtm_newsletter", "darfur24", "acled"):
+    for src in ("inso", "iom_dtm_newsletter", "darfur24", "acled", "dataminr"):
         (sensor,) = sensors[src]
         assert sensor.job_name == f"{src}_gx"
         assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
@@ -1282,6 +1282,55 @@ def test_acled_geo_keeps_a_trusted_point_outside_the_placement_flow(monkeypatch)
     si = out["signalInput"].iloc[0]
     assert si["lat"] == 34.5 and si["lng"] == 69.2
     assert "locationId" not in si
+
+
+def _dataminr_geo_asset():
+    src = DataminrGXSource()
+    return next(
+        d for d in build_gx_source_assets(src)
+        if isinstance(d, dg.AssetsDefinition) and d.key.path[-1] == "dataminr_geo"
+    )
+
+
+def _dataminr_classify_df(radius: float) -> pd.DataFrame:
+    return pd.DataFrame([{
+        "title": "Clashes near town",
+        "description": "Fighting reported.",
+        "geoparsedData": {},
+        "signalInput": {
+            "lat": 12.0, "lng": 24.9, "description": "Fighting reported.",
+            "rawData": {"estimatedEventLocation": {"probabilityRadius": radius, "coordinates": [12.0, 24.9]}},
+        },
+    }])
+
+
+def test_dataminr_geo_trusts_a_tight_radius_and_keeps_coords():
+    from clear_pipeline.defs.gx_pipeline import text_placement
+    from clear_pipeline.providers.location import PlacedBy, Placement
+
+    calls: dict[str, object] = {}
+
+    def fake_source_point(title, text, country, point, **kw):
+        calls["source_point"] = (country, point)
+        return Placement(location_id=None, placed_by=PlacedBy.SOURCE_KEPT, area_id="nyala")
+
+    def fake_text(*a, **k):
+        calls["text"] = True
+        return None
+
+    with (
+        patch.object(text_placement, "plan_from_source_point", fake_source_point),
+        patch.object(text_placement, "plan_from_text", fake_text),
+        patch.object(text_placement, "refresh_locations", lambda **k: None),
+        patch.object(text_placement, "containing_district", lambda _id: None),
+        patch.object(text_placement.geoparser, "country_name_from_coords", lambda lat, lng: "Sudan"),
+    ):
+        out = _dataminr_geo_asset()(context=dg.build_asset_context(), classify_df=_dataminr_classify_df(3.0))
+
+    assert "source_point" in calls and "text" not in calls
+    assert calls["source_point"] == ("Sudan", (12.0, 24.9))
+    si = out["signalInput"].iloc[0]
+    assert si["lat"] == 12.0 and si["lng"] == 24.9
 
 
 # ── document source: envelope survival through the factory (C-1661) ───────────

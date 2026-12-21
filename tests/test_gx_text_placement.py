@@ -3,8 +3,8 @@ from unittest.mock import patch
 import dagster as dg
 
 from clear_pipeline.defs.gx_pipeline import text_placement
-from clear_pipeline.defs.gx_pipeline.sources import ACLEDGXSource, Darfur24GXSource
-from clear_pipeline.providers import location
+from clear_pipeline.defs.gx_pipeline.sources import ACLEDGXSource, DataminrGXSource, Darfur24GXSource
+from clear_pipeline.providers import dataminr, geoparser, location
 from clear_pipeline.providers.location import PlacedBy, Placement, PlannedLandmark
 from clear_pipeline.signals.config import settings
 
@@ -211,6 +211,56 @@ def test_acled_without_coordinates_has_no_source_point():
     source = ACLEDGXSource()
     assert source.placement_source_point({"rawData": {"geo_precision": "1"}}) is None
     assert source.placement_source_point({"lat": 12.0, "rawData": {"geo_precision": "1"}}) is None
+
+
+def test_dataminr_gx_source_places_from_its_source_point_stopped():
+    assert DataminrGXSource.places_from_source_point is True
+    assert getattr(DataminrGXSource, "placement_country", None) is None
+    assert DataminrGXSource.poll_default_status is dg.DefaultSensorStatus.STOPPED
+    assert DataminrGXSource.poll_interval_minutes == settings.dataminr_poll_interval_minutes
+
+
+def test_dataminr_trusts_a_tight_radius_and_reads_country_from_coords(monkeypatch):
+    monkeypatch.setattr(geoparser, "country_name_from_coords", lambda lat, lng: "Sudan")
+    source = DataminrGXSource()
+    signal_input = {
+        "lat": 12.0, "lng": 24.9,
+        "rawData": {"estimatedEventLocation": {"probabilityRadius": 5.0}},
+    }
+    assert source.placement_source_point(signal_input) == (12.0, 24.9)
+    assert source.placement_locale(signal_input) == ("Sudan", None)
+
+
+def test_dataminr_drops_a_wide_or_missing_radius():
+    source = DataminrGXSource()
+    base = {"lat": 12.0, "lng": 24.9}
+    wide = {**base, "rawData": {"estimatedEventLocation": {"probabilityRadius": 25.0}}}
+    assert source.placement_source_point(wide) is None
+    missing = {**base, "rawData": {"estimatedEventLocation": {}}}
+    assert source.placement_source_point(missing) is None
+    no_loc = {**base, "rawData": {}}
+    assert source.placement_source_point(no_loc) is None
+
+
+def test_dataminr_without_coordinates_has_no_source_point():
+    source = DataminrGXSource()
+    raw = {"rawData": {"estimatedEventLocation": {"probabilityRadius": 1.0}}}
+    assert source.placement_source_point(raw) is None
+    assert source.placement_source_point({"lat": 12.0, **raw}) is None
+
+
+def test_dataminr_mark_seen_writes_the_provider_seen_set(monkeypatch):
+    calls = []
+    monkeypatch.setattr(dataminr, "mark_seen", lambda alert_id: calls.append(alert_id))
+    DataminrGXSource().mark_seen("alert-123")
+    assert calls == ["alert-123"]
+
+
+def test_country_name_from_coords_maps_the_configured_code(monkeypatch):
+    monkeypatch.setattr(geoparser, "country_from_coords", lambda lat, lng: "sd")
+    assert geoparser.country_name_from_coords(12.0, 24.9) == "Sudan"
+    monkeypatch.setattr(geoparser, "country_from_coords", lambda lat, lng: None)
+    assert geoparser.country_name_from_coords(None, None) is None
 
 
 def test_district_key_uses_a_source_kept_points_area(monkeypatch):

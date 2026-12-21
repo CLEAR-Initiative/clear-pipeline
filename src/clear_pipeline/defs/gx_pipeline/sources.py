@@ -16,6 +16,7 @@ from clear_pipeline.providers import (
     acled,
     darfur24,
     dataminr,
+    geoparser,
     idmc,
     inso,
     iom_dtm_flash_alerts,
@@ -103,9 +104,38 @@ class GXSource(Protocol):
 class DataminrGXSource:
     id_prefix = dataminr.ID_PREFIX
 
+    places_from_source_point: ClassVar[bool] = True
+    poll_interval_minutes: ClassVar[int] = settings.dataminr_poll_interval_minutes
+    poll_default_status: ClassVar[dg.DefaultSensorStatus] = dg.DefaultSensorStatus.STOPPED
+
     @property
     def source(self) -> str:
         return settings.dataminr_source_name
+
+    def placement_locale(self, signal_input: dict) -> tuple[str | None, str | None]:
+        si = signal_input or {}
+        return geoparser.country_name_from_coords(si.get("lat"), si.get("lng")), None
+
+    def placement_source_point(self, signal_input: dict) -> tuple[float, float] | None:
+        si = signal_input or {}
+        lat = si.get("lat")
+        lng = si.get("lng")
+        if lat is None or lng is None:
+            return None
+        loc = (si.get("rawData") or {}).get("estimatedEventLocation") or {}
+        radius = loc.get("probabilityRadius")
+        if radius is None:
+            return None
+        try:
+            radius = float(radius)
+        except (TypeError, ValueError):
+            return None
+        if radius > settings.dataminr_trusted_radius_km:
+            return None
+        try:
+            return float(lat), float(lng)
+        except (TypeError, ValueError):
+            return None
 
     def poll(self, since: datetime | None) -> list[Any]:
         return dataminr.fetch_signals(since=since)
@@ -135,7 +165,7 @@ class DataminrGXSource:
         return build_signal_input(record, source_id, promote=False)
 
     def mark_seen(self, external_id: str) -> None:
-        pass
+        dataminr.mark_seen(external_id)
 
 
 @dataclass(frozen=True)
