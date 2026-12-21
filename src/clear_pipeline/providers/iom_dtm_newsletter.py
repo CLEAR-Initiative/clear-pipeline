@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from clear_pipeline.providers import mailbox_source
 from clear_pipeline.providers.mailbox_source import squash
+from clear_pipeline.providers.signal import signal_dates
 from clear_pipeline.providers.prompts.iom_dtm_newsletter import NEWSLETTER_PROMPT_VERSION, NEWSLETTER_SYSTEM_PROMPT
 
 __all__ = [
@@ -212,9 +213,6 @@ def build_signal_inputs(
             "displacement": displacement.model_dump(mode="json"),
         },
         "countryIds": [country_id],
+        **signal_dates(displacement.start_date, displacement.end_date),
     }
-    if displacement.start_date:
-        signal |= {"startDate": displacement.start_date.isoformat(), "startDateAccuracy": "DAY"}
-    if displacement.end_date:
-        signal |= {"endDate": displacement.end_date.isoformat(), "endDateAccuracy": "DAY"}
     return [signal]

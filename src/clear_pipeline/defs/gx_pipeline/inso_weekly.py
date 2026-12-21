@@ -27,6 +27,7 @@ from clear_pipeline.providers.llm import (
     make_llm_provider,
 )
 from clear_pipeline.providers.observability import capture_message
+from clear_pipeline.providers.signal import signal_dates
 from clear_pipeline.providers.prompts.inso_email import NARRATIVE_PROMPT_VERSION, NARRATIVE_SYSTEM_PROMPT
 
 WEEKLY_ID_PREFIX = f"{ID_PREFIX}weekly:"
@@ -174,8 +175,7 @@ def _signal_input(report: InsoReport, source_id: str, number: int, cells: Cells,
         "severity": None,
         "lat": cells.lat,
         "lng": cells.lng,
-        "startDate": day,
-        "startDateAccuracy": "DAY",
+        **signal_dates(cells.day),
         "rawData": {
             "weekly_id": cells.id,
             "weekly_row": number,

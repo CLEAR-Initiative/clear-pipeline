@@ -24,6 +24,14 @@ from clear_pipeline.providers.idmc import (
 )
 
 
+_LLM_DATES = {
+    "startDate": "2026-01-03",
+    "startDateAccuracy": "MONTH",
+    "endDate": "2026-01-04",
+    "endDateAccuracy": "WEEK",
+}
+
+
 def _raw(**overrides) -> dict:
     row = {
         "id": 1,
@@ -500,3 +508,86 @@ def test_fetch_all_logs_a_failed_request_without_the_client_id(caplog):
         assert idmc._fetch_all() == []
     assert "HTTP 403" in caplog.text
     assert "s3cret" not in caplog.text
+
+
+def _build(**raw_overrides) -> dict:
+    with patch("clear_pipeline.providers.idmc.enrich_with_geoparser"):
+        return build_idmc_signal_input(_parsed(**raw_overrides), source_id="src-1")
+
+
+def _build_with_llm_dates(llm_dates: dict, **raw_overrides) -> dict:
+    with patch("clear_pipeline.providers.idmc.enrich_with_geoparser"), \
+         patch("clear_pipeline.providers.idmc.extract_event", return_value=object()), \
+         patch("clear_pipeline.providers.idmc.extracted_signal_fields", return_value=dict(llm_dates)):
+        return build_idmc_signal_input(_parsed(**raw_overrides), source_id="src-1")
+
+
+def test_signal_dates_are_the_displacement_dates():
+    input_data = _build()
+    assert input_data["startDate"] == "2026-01-01"
+    assert input_data["startDateAccuracy"] == "DAY"
+    assert input_data["endDate"] == "2026-01-05"
+    assert input_data["endDateAccuracy"] == "DAY"
+    assert input_data["publishedAt"] == "2026-01-06T00:00:00Z"
+
+
+def test_displacement_dates_replace_the_llm_dates():
+    input_data = _build_with_llm_dates(_LLM_DATES)
+    assert input_data["startDate"] == "2026-01-01"
+    assert input_data["startDateAccuracy"] == "DAY"
+    assert input_data["endDate"] == "2026-01-05"
+    assert input_data["endDateAccuracy"] == "DAY"
+
+
+def test_llm_end_date_is_dropped_when_the_displacement_end_date_is_unusable():
+    input_data = _build_with_llm_dates(_LLM_DATES, displacement_end_date=None)
+    assert input_data["startDate"] == "2026-01-01"
+    assert input_data["endDate"] is None
+    assert input_data["endDateAccuracy"] is None
+
+
+@pytest.mark.parametrize("start", [None, "", "2026-01", "2026-13-01", "soon", 20260101])
+def test_llm_dates_stay_when_the_displacement_start_date_is_unusable(start):
+    input_data = _build_with_llm_dates(_LLM_DATES, displacement_start_date=start)
+    for key, value in _LLM_DATES.items():
+        assert input_data[key] == value
+
+
+@pytest.mark.parametrize("start", [None, "", "2026-01", "soon"])
+def test_no_signal_dates_without_a_displacement_start_date_or_llm_dates(start):
+    input_data = _build(displacement_start_date=start)
+    for key in _LLM_DATES:
+        assert key not in input_data
+
+
+@pytest.mark.parametrize("end", [None, "", "2025-12-31", "2026-01", "later"])
+def test_end_date_is_null_when_missing_malformed_or_before_the_start(end):
+    input_data = _build(displacement_end_date=end)
+    assert input_data["startDate"] == "2026-01-01"
+    assert input_data["endDate"] is None
+    assert input_data["endDateAccuracy"] is None
+
+
+def test_one_day_displacement_has_the_same_start_and_end():
+    input_data = _build(displacement_end_date="2026-01-01")
+    assert input_data["startDate"] == input_data["endDate"] == "2026-01-01"
+
+
+def test_displacement_start_date_more_than_180_days_before_publication_is_kept():
+    input_data = _build(displacement_start_date="2025-06-01", created_at="2026-01-06T00:00:00Z")
+    assert input_data["startDate"] == "2025-06-01"
+
+
+def test_content_update_carries_the_displacement_dates():
+    update = build_signal_content_update(_build())
+    assert update["startDate"] == "2026-01-01"
+    assert update["startDateAccuracy"] == "DAY"
+    assert update["endDate"] == "2026-01-05"
+    assert update["endDateAccuracy"] == "DAY"
+
+
+def test_content_update_clears_a_stored_end_date_when_the_displacement_end_date_is_unusable():
+    update = build_signal_content_update(_build_with_llm_dates(_LLM_DATES, displacement_end_date="later"))
+    assert update["startDate"] == "2026-01-01"
+    assert update["endDate"] is None
+    assert update["endDateAccuracy"] is None
