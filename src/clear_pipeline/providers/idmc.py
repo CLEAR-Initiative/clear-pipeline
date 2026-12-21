@@ -43,8 +43,6 @@ _redis = redis.from_url(settings.redis_url, decode_responses=True)
 
 IDU_URL = "https://helix-tools-api.idmcdb.org/external-api/idus/last-180-days/"
 
-_SIGNAL_DATE_KEYS = ("startDate", "startDateAccuracy", "endDate", "endDateAccuracy")
-
 # IDMC's popup/info text is HTML-ish: a `<b>` headline (fields padded to a
 # fixed width), then `<br>`-separated body and source lines. Drop the bold
 # tags, collapse the padding, and turn each break into a newline, swallowing
@@ -374,17 +372,11 @@ def build_idmc_signal_input(event: dict, source_id: str, *, promote: bool = True
         description=event.get("description"),
         log_tag=f"idmc:{event.get('idu_id')}",
     )
-    extracted_fields = (
-        extracted_signal_fields(extracted, reference_ts=input_data.get("publishedAt"))
-        if extracted is not None
-        else {}
-    )
-    displacement_dates = _displacement_dates(event)
-    if displacement_dates:
-        extracted_fields = {
-            key: value for key, value in extracted_fields.items() if key not in _SIGNAL_DATE_KEYS
-        }
-    input_data.update(extracted_fields | displacement_dates)
+    if extracted is not None:
+        input_data.update(
+            extracted_signal_fields(extracted, reference_ts=input_data.get("publishedAt"))
+        )
+    input_data.update(_displacement_dates(event))
 
     return input_data
 
