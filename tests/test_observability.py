@@ -221,7 +221,6 @@ def test_dagster_log_events_get_a_fingerprint_and_tags():
 
 
 def _exc_event(value, *, exc_type="BadRequestError", function="request", filename="anthropic/_base_client.py"):
-    """A sentry exception event, shaped as the SDK builds one."""
     return {
         "exception": {
             "values": [
@@ -235,7 +234,6 @@ def _exc_event(value, *, exc_type="BadRequestError", function="request", filenam
     }
 
 
-# The real pair off prod clear-dagster: 45 issues that differed only here (#2225).
 _CREDIT = (
     "Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', "
     "'message': 'Your credit balance is too low to access the Anthropic API.'}, "
@@ -286,7 +284,6 @@ def test_malformed_exception_payloads_never_raise():
 
 
 def test_normalise_keeps_step_keys_and_job_names_intact():
-    # The request-id pattern must not eat an underscored identifier (#2225).
     for name in ("idmc_push_quarantine_empty", "iom_dtm_flash_alerts_silver", "location_metadata_daily"):
         assert observability._normalise(name) == name
 
