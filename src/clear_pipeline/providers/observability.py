@@ -46,8 +46,9 @@ def init_sentry() -> None:
             # The httpx integration records every request's query string in a
             # breadcrumb, which carries secrets such as IDMC's client_id.
             event_scrubber=EventScrubber(denylist=DEFAULT_DENYLIST + ["http.query"]),
-            # Group Dagster log-line events by job + step, not by run (#1526).
-            before_send=group_dagster_log_events,
+            # Group Dagster log-line events by job + step, not by run (#1526),
+            # and exception events by type + frame + message (#2225).
+            before_send=group_events,
             # Unhandled exceptions + ERROR-level logs become GlitchTip events via
             # the SDK's default logging/excepthook integrations.
         )
@@ -58,8 +59,15 @@ def init_sentry() -> None:
 
 # A run id, or any other UUID or long hex/number id, in a log message. Stripped
 # before grouping so the same failure on the next run lands on the same issue.
+# The third alternative catches a vendor request id such as Anthropic's
+# `req_011Ci54ZgMto828b5cjPcKxc` — a short prefix, then a long mixed-case run.
+# `_` is a word character, so the closing \b only matches at a real boundary:
+# a step key like `idmc_push_quarantine_empty` has no segment that reaches it.
 _VOLATILE = re.compile(
-    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\b[0-9a-f]{12,}\b|\b\d{4,}\b",
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    r"|\b[0-9a-f]{12,}\b"
+    r"|\b[a-z][a-z0-9]{1,9}_[A-Za-z0-9]{10,}\b"
+    r"|\b\d{4,}\b",
     re.IGNORECASE,
 )
 
@@ -91,22 +99,62 @@ def dagster_log_fingerprint(meta: Any) -> list[str] | None:
     ]
 
 
-def group_dagster_log_events(event: dict, hint: dict) -> dict:
+def exception_fingerprint(event: Any) -> list[str] | None:
+    """GlitchTip fingerprint for an exception event: the raised type, the frame
+    it came from, and the message with volatile ids removed.
+
+    Without a fingerprint GlitchTip hashes the event itself, and two identical
+    failures hash apart: the SDK ships each frame's local variables, which
+    differ per call, and many messages end in a per-call id such as Anthropic's
+    `request_id` (#2225). Grouping on type, innermost frame and normalised
+    message keeps one issue per distinct failure, while still splitting the same
+    exception type raised somewhere else. `lineno` is left out on purpose, so
+    editing the file does not start a second issue for the same failure."""
+    if not isinstance(event, dict):
+        return None
+    exception = event.get("exception")
+    values = exception.get("values") if isinstance(exception, dict) else None
+    if not values:
+        return None
+    # The raised exception is last; anything before it is its __cause__ chain.
+    exc = values[-1]
+    if not isinstance(exc, dict):
+        return None
+    stacktrace = exc.get("stacktrace")
+    frames = stacktrace.get("frames") if isinstance(stacktrace, dict) else None
+    frame = frames[-1] if frames and isinstance(frames[-1], dict) else {}
+    where = f"{frame.get('filename') or frame.get('module') or '-'}:{frame.get('function') or '-'}"
+    return [
+        "exception|",
+        f"type={exc.get('type') or 'Exception'}|",
+        f"at={where}|",
+        _normalise(str(exc.get("value") or "")),
+    ]
+
+
+def group_events(event: dict, hint: dict) -> dict:
     """``before_send`` hook: fingerprint Dagster log-line events (see
-    :func:`dagster_log_fingerprint`) and tag them with job, step and run id.
-    Every other event passes through unchanged. Never raises."""
+    :func:`dagster_log_fingerprint`) and exception events (see
+    :func:`exception_fingerprint`), and tag log-line events with job, step and
+    run id. A fingerprint the caller already set wins. Never raises."""
     try:
+        if event.get("fingerprint"):
+            return event
         record = (hint or {}).get("log_record")
         meta = getattr(record, "dagster_meta", None)
         fingerprint = dagster_log_fingerprint(meta)
-        if fingerprint and not event.get("fingerprint"):
+        if fingerprint:
             event["fingerprint"] = fingerprint
             tags = event.setdefault("tags", {})
             for tag, key in (("job", "job_name"), ("step", "step_key"), ("run_id", "run_id")):
                 if meta.get(key):
                     tags.setdefault(tag, meta[key])
+            return event
+        fingerprint = exception_fingerprint(event)
+        if fingerprint:
+            event["fingerprint"] = fingerprint
     except Exception:  # noqa: BLE001 — grouping must never drop an event
-        logger.debug("[observability] could not fingerprint a Dagster log event", exc_info=True)
+        logger.debug("[observability] could not fingerprint an event", exc_info=True)
     return event
 
 
