@@ -749,6 +749,15 @@ def ingest_signal(signal: DataminrSignal, source_id: str) -> dict:
     return result
 
 
+def iso_day(value: object) -> date | None:
+    if not isinstance(value, str) or len(value) < 10:
+        return None
+    try:
+        return date.fromisoformat(value[:10])
+    except ValueError:
+        return None
+
+
 def signal_dates(
     start: date | None,
     end: date | None = None,

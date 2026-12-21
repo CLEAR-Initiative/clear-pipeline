@@ -5,14 +5,14 @@ import hashlib
 import html
 import json
 import logging
-from datetime import date, datetime
+from datetime import datetime
 from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 import redis
 
-from clear_pipeline.providers.signal import signal_dates
+from clear_pipeline.providers.signal import iso_day, signal_dates
 from clear_pipeline.signals.config import settings
 
 logger = logging.getLogger(__name__)
@@ -154,17 +154,6 @@ def set_last_synced(ts: datetime) -> None:
     _redis.set("iom_dtm_flash_alerts:last_synced", ts.isoformat())
 
 
-def _day(value: Any) -> date | None:
-    """Calendar day of a `field_from`/`field_to` value, or None when empty/unparseable.
-    Drops the export's placeholder 12:00, which clear-api would store as server-local noon."""
-    if not isinstance(value, str) or len(value) < 10:
-        return None
-    try:
-        return date.fromisoformat(value[:10])
-    except ValueError:
-        return None
-
-
 def build_iom_dtm_flash_alert_signal_input(
     record: dict, source_id: str, country_id: str | None
 ) -> dict:
@@ -185,7 +174,7 @@ def build_iom_dtm_flash_alert_signal_input(
         # TODO: no "casualties" — Sudan's summaries never state one; revisit if a country
         # whose reports carry casualty figures (e.g. Nigeria) is added.
     }
-    input_data |= signal_dates(_day(record.get("field_from")), _day(record.get("field_to")))
+    input_data |= signal_dates(iso_day(record.get("field_from")), iso_day(record.get("field_to")))
     # No locationId: the drain locates the signal from its text (`IOMDTMFlashAlertsConnector.locate`).
     if country_id is not None:
         input_data["countryIds"] = [country_id]

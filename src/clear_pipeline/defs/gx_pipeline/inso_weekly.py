@@ -167,7 +167,6 @@ def _read_narrative(number: int, narrative: str) -> Incident:
 def _signal_input(report: InsoReport, source_id: str, number: int, cells: Cells, incident: Incident) -> dict:
     day = cells.day.isoformat()
     return {
-        **signal_dates(cells.day),
         "sourceId": source_id,
         "externalId": f"{WEEKLY_ID_PREFIX}{cells.id}:{day}",
         "publishedAt": report.sent_at.isoformat(),
@@ -176,6 +175,7 @@ def _signal_input(report: InsoReport, source_id: str, number: int, cells: Cells,
         "severity": None,
         "lat": cells.lat,
         "lng": cells.lng,
+        **signal_dates(cells.day),
         "rawData": {
             "weekly_id": cells.id,
             "weekly_row": number,

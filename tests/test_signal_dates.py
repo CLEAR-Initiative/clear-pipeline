@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from clear_pipeline.providers.signal import signal_dates
+from clear_pipeline.providers.signal import iso_day, signal_dates
 
 _START = date(2026, 1, 1)
 _END = date(2026, 1, 5)
@@ -60,3 +60,20 @@ def test_a_one_day_period_keeps_its_end():
 def test_the_accuracy_of_a_missing_date_is_null(accuracy):
     dates = signal_dates(None, None, start_accuracy=accuracy, end_accuracy=accuracy)
     assert (dates["startDateAccuracy"], dates["endDateAccuracy"]) == (None, None)
+
+
+@pytest.mark.parametrize(
+    ("value", "day"),
+    [
+        ("2026-01-01", _START),
+        ("2026-01-01T12:00:00", _START),
+        ("2026-01", None),
+        ("2026-13-01", None),
+        ("", None),
+        (None, None),
+        (20260101, None),
+        ("not a date", None),
+    ],
+)
+def test_iso_day_reads_the_calendar_day_or_none(value, day):
+    assert iso_day(value) == day

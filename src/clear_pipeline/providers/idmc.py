@@ -22,12 +22,12 @@ Docs: https://helix-tools-api.idmcdb.org/external-api/#/IDU/idus_last_180_days_r
 import hashlib
 import logging
 import re
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 
 import httpx
 import redis
 
-from clear_pipeline.providers.signal import enrich_with_geoparser, signal_dates
+from clear_pipeline.providers.signal import enrich_with_geoparser, iso_day, signal_dates
 from clear_pipeline.providers.event_extraction import extract_event, extracted_signal_fields
 from clear_pipeline.providers.translation_hash import _stable_stringify
 from clear_pipeline.signals.config import settings
@@ -381,20 +381,11 @@ def build_idmc_signal_input(event: dict, source_id: str, *, promote: bool = True
     return input_data
 
 
-def _iso_day(value: object) -> date | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return date.fromisoformat(value)
-    except ValueError:
-        return None
-
-
 def _displacement_dates(idu: dict) -> dict:
-    start = _iso_day(idu.get("displacement_start_date"))
+    start = iso_day(idu.get("displacement_start_date"))
     if start is None:
         return {}
-    return signal_dates(start, _iso_day(idu.get("displacement_end_date")))
+    return signal_dates(start, iso_day(idu.get("displacement_end_date")))
 
 
 def build_signal_content_update(input_data: dict, *, retracted: bool | None = None) -> dict:
