@@ -228,9 +228,37 @@ def test_a_casualty_figure_stated_in_the_text_is_kept(text, words, count):
     pytest.param("The number of deaths is not known.", "not", 0, id="unknown-is-not-zero"),
     pytest.param("No deaths were reported.", "No", 4, id="none-is-not-four"),
 ])
-def test_a_casualty_figure_the_text_does_not_state_is_refused(field, text, words, count):
-    with pytest.raises(InsoParseError, match=f"{field} {count}"):
-        _read_incident(text, **{field: count, f"{field}_words": words})
+def test_a_casualty_figure_the_text_does_not_state_is_left_empty(field, text, words, count):
+    incident = _read_incident(text, **{field: count, f"{field}_words": words})
+    assert (getattr(incident, field), getattr(incident, f"{field}_words")) == (None, "")
+
+
+@pytest.mark.parametrize("text, field, words, count", [
+    ("Four guards were killed and another was injured.", "injured", "another was injured", 1),
+    ("Three civilians were killed and 12 were injured.", "injured", "12", 12),
+    ("Three civilians were killed and 12 were injured.", "killed", "Three", 3),
+    ("This resulted in four fatalities and nine injuries.", "injured", "nine", 9),
+    ("No casualties were reported.", "injured", "No", 0),
+    ("Aucun blessé n'a été signalé.", "injured", "Aucun", 0),
+    ("Gunmen attacked the convoy, injuring one driver.", "injured", "one", 1),
+    ("The strike hit the market, killing two traders.", "killed", "two", 2),
+    ("One guard was injured.", "injured", "one", 1),
+])
+def test_a_figure_is_kept_when_its_words_sit_next_to_a_casualty_term_of_its_field(text, field, words, count):
+    assert getattr(_read_incident(text, **{field: count, f"{field}_words": words}), field) == count
+
+
+@pytest.mark.parametrize("text, field, words, count", [
+    pytest.param("No injuries were reported.", "killed", "No", 0, id="no-injuries-says-nothing-of-deaths"),
+    pytest.param("No access to the site. Three vehicles were burned.", "killed", "No", 0, id="none-word-about-something-else"),
+    pytest.param("No access to the site; three vehicles were burned.", "injured", "three", 3, id="number-of-something-else"),
+    pytest.param("Three civilians were killed and 12 were injured.", "killed", "12", 12, id="number-of-the-other-field"),
+    pytest.param("No one was injured.", "killed", "aucun", 0, id="words-from-the-prompt-not-the-email"),
+    pytest.param("A group of people was injured.", "injured", "A group", 1, id="an-article-in-a-longer-quote"),
+    pytest.param("Two were killed and three were injured.", "injured", "Two were killed and three", 3, id="two-numbers"),
+])
+def test_a_figure_its_words_do_not_prove_for_its_field_is_left_empty(text, field, words, count):
+    assert getattr(_read_incident(text, **{field: count, f"{field}_words": words}), field) is None
 
 
 def _dates(reported: date, sent: date | None = None, **when) -> inso.IncidentDates:

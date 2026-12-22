@@ -33,8 +33,8 @@ __all__ = [
     "InsoReport",
     "build_inso_signal_inputs",
     "casualties",
-    "check_count",
     "classify_record",
+    "drop_unproved_counts",
     "event_code",
     "parse",
     "read_email",
@@ -62,6 +62,19 @@ _THOUSANDS = re.compile(r"(?<=\d)[ ,.](?=\d{3}(?!\d))")
 _NONE_STATED = re.compile(
     r"\b(?:no|none|nobody|neither|nor|without|zero|unharmed|zéro|aucune?|personne|sans|ni|indemnes?)\b",
 )
+_ARTICLES = frozenset({"a", "an", "un", "une"})
+_CASUALTY_TERMS = {
+    "killed": re.compile(
+        r"(?<!\w)(?:kill(?:ed|s|ing)?|dead|deaths?|died|fatalit(?:y|ies)|tu(?:[ée]e?s?|ant)|morts?|d[ée]c[èe]s"
+        r"|d[ée]c[ée]d[ée]e?s?)(?!\w)",
+    ),
+    "injured": re.compile(
+        r"(?<!\w)(?:injur(?:ed|es|ing|y|ies)|wound(?:ed|s|ing)?|hurt|bless(?:[ée]e?s?|ant|ures?))(?!\w)",
+    ),
+    "both": re.compile(r"(?<!\w)(?:casualt(?:y|ies)|victimes?)(?!\w)"),
+}
+_SENTENCE_END = re.compile(r"(?<=[.!?;])\s+")
+_CLAUSE_BREAK = re.compile(r"(?<!\w)(?:and|et)(?!\w)")
 _INITIAL_REPORT = re.compile(r"^(?:initial report|rapport initial)\s*:?\s*$", re.IGNORECASE | re.MULTILINE)
 
 
@@ -133,7 +146,7 @@ def parse(raw: bytes) -> InsoReport:
 
 
 def read_email(report: InsoReport) -> EmailAnswer:
-    return mailbox_source.read_answer(
+    answer = mailbox_source.read_answer(
         report,
         system=EMAIL_SYSTEM_PROMPT,
         schema=EmailAnswer,
@@ -141,6 +154,11 @@ def read_email(report: InsoReport) -> EmailAnswer:
         cache_key=EMAIL_PROMPT_VERSION,
         check=_check_answer,
     )
+    incidents = [
+        drop_unproved_counts(incident, incident.source_text, f"{answer.serial} incident {ordinal}")
+        for ordinal, incident in enumerate(answer.incidents, start=1)
+    ]
+    return answer.model_copy(update={"incidents": incidents})
 
 
 def _states(text: str, quote: str) -> bool:
@@ -195,19 +213,15 @@ def _check_incident(incident: Incident, text: str) -> None:
     span = squash(incident.source_text)
     if not span or any(passage not in text for passage in _passages(incident)):
         raise InsoParseError("source_text is not verbatim from the email")
-    check_count("killed", incident.killed, squash(incident.killed_words), span)
-    check_count("injured", incident.injured, squash(incident.injured_words), span)
     event_code(incident.event_type)
 
 
-def _number_in_words(words: str) -> int | None:
+def _number_in_words(tokens: list[str]) -> int:
     total = group = 0
-    for word in re.split(r"[\s-]+", words.casefold()):
+    for word in tokens:
         if word in _NUMBER_FILLERS:
             continue
-        value = _NUMBER_WORDS.get(word)
-        if value is None:
-            return None
+        value = _NUMBER_WORDS[word]
         if value == 1000:
             total, group = total + (group or 1) * 1000, 0
         elif value == 100:
@@ -219,17 +233,71 @@ def _number_in_words(words: str) -> int | None:
     return total + group
 
 
-def check_count(name: str, count: int | None, words: str, span: str) -> None:
-    if count is None:
-        return
+def _number_of(words: str) -> int | None:
     figures = re.findall(r"\d+", _THOUSANDS.sub("", words))
     if figures:
-        agrees = str(count) in figures
-    else:
-        says_none = _NONE_STATED.search(words.casefold()) is not None
-        agrees = says_none if count == 0 else _number_in_words(words) == count
-    if not (agrees and _states(span, words)):
-        raise InsoParseError(f"{name} {count} is not stated by {words!r} in source_text")
+        return int(figures[0]) if len(figures) == 1 else None
+    tokens = [token for token in re.split(r"[\W_]+", words.casefold()) if token]
+    runs: list[list[str]] = []
+    run: list[str] = []
+    for token in tokens:
+        if (token in _NUMBER_WORDS and (token not in _ARTICLES or run)) or (token in _NUMBER_FILLERS and run):
+            run.append(token)
+        elif run:
+            runs.append(run)
+            run = []
+    if run:
+        runs.append(run)
+    if len(runs) == 1:
+        return _number_in_words(runs[0])
+    if runs:
+        return None
+    if tokens and all(token in _ARTICLES | _NUMBER_FILLERS for token in tokens) and len(_ARTICLES & set(tokens)) == 1:
+        return 1
+    return 0 if _NONE_STATED.search(words.casefold()) else None
+
+
+def _closest_term(sentence: str, start: int, end: int, count: int) -> str | None:
+    distances: dict[str, int] = {}
+    for field, pattern in _CASUALTY_TERMS.items():
+        if field == "both" and count != 0:
+            continue
+        for term in pattern.finditer(sentence):
+            distance = max(term.start() - end, start - term.end(), 0)
+            distances[field] = min(distance, distances.get(field, distance))
+    if not distances:
+        return None
+    closest = [field for field, distance in distances.items() if distance == min(distances.values())]
+    return closest[0] if len(closest) == 1 else None
+
+
+def _clause(sentence: str, quote: re.Match[str]) -> tuple[str, int, int]:
+    start = max((b.end() for b in _CLAUSE_BREAK.finditer(sentence, 0, quote.start())), default=0)
+    after = _CLAUSE_BREAK.search(sentence, quote.end())
+    end = after.start() if after else len(sentence)
+    return sentence[start:end], quote.start() - start, quote.end() - start
+
+
+def _check_count(name: str, count: int | None, words: str, span: str) -> None:
+    if count is None:
+        return
+    if words and _number_of(words) == count:
+        quote = re.compile(rf"(?<!\w){re.escape(words.casefold())}(?!\w)")
+        for sentence in _SENTENCE_END.split(span.casefold()):
+            if any(_closest_term(*_clause(sentence, m), count) in (name, "both") for m in quote.finditer(sentence)):
+                return
+    raise InsoParseError(f"{name} {count} is not stated by {words!r} in source_text")
+
+
+def drop_unproved_counts(incident: Incident, text: str, where: str) -> Incident:
+    update: dict = {}
+    for name in ("killed", "injured"):
+        try:
+            _check_count(name, getattr(incident, name), squash(getattr(incident, f"{name}_words")), squash(text))
+        except InsoParseError:
+            logger.warning("[inso] %s: %s is not stated in source_text, left empty", where, name)
+            update |= {name: None, f"{name}_words": ""}
+    return incident.model_copy(update=update)
 
 
 DateAccuracy = Literal["DAY", "MONTH"]

@@ -16,7 +16,7 @@ from clear_pipeline.providers.inso import (
     InsoParseError,
     InsoReport,
     casualties,
-    check_count,
+    drop_unproved_counts,
     event_code,
 )
 from clear_pipeline.providers.mailbox_source import squash
@@ -151,17 +151,8 @@ def _read_narrative(number: int, narrative: str) -> Incident:
         cache_key=NARRATIVE_PROMPT_VERSION,
     )
     event_code(incident.event_type)
-    copied: dict = {"source_text": narrative, "description": narrative}
-    for name, count, words in (
-        ("killed", incident.killed, incident.killed_words),
-        ("injured", incident.injured, incident.injured_words),
-    ):
-        try:
-            check_count(name, count, squash(words), narrative)
-        except InsoParseError:
-            logger.warning("[inso] weekly row %s: %s is not stated in the narrative, left empty", number, name)
-            copied[name] = None
-    return incident.model_copy(update=copied)
+    incident = drop_unproved_counts(incident, narrative, f"weekly row {number}")
+    return incident.model_copy(update={"source_text": narrative, "description": narrative})
 
 
 def _signal_input(report: InsoReport, source_id: str, number: int, cells: Cells, incident: Incident) -> dict:

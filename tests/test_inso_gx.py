@@ -348,12 +348,21 @@ def test_a_new_prompt_version_reads_the_email_again(h):
 
 
 def test_an_answer_that_fails_a_check_is_quarantined_and_never_stored(h):
-    h.llm.incident("02_single_incident").update(killed=4)
+    h.llm.incident("02_single_incident").update(source_text="Armed men stole a car.")
     h.folder.add("02_single_incident")
     assert not h.run().success
     (sidecar,) = h.quarantine().values()
-    assert (sidecar["stage"], "killed 4" in sidecar["reason"]) == ("extract", True)
+    assert (sidecar["stage"], "not verbatim" in sidecar["reason"]) == ("extract", True)
     assert _extracted(h) == {} and h.created == []
+
+
+def test_a_casualty_figure_the_email_does_not_state_is_left_empty_and_the_email_goes_through(h):
+    h.llm.incident("02_single_incident").update(injured=4)
+    h.folder.add("02_single_incident")
+    assert h.run().success
+    assert h.quarantine() == {}
+    (incident,) = (signal["rawData"]["incident"] for signal in h.created)
+    assert (incident["injured"], incident["injured_words"]) == (None, "")
 
 
 @pytest.mark.parametrize("name, signal_ids", [
