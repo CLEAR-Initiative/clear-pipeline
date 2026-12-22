@@ -2129,9 +2129,31 @@ def _execute_with_run(
     return execute(legacy_query, legacy_variables)
 
 
+_country_location_supported = True
+
+_COUNTRY_LOCATION_UNKNOWN = re.compile(r'Field \\?"countryLocationId\\?" is not defined by type')
+
+
+def _rejects_country_location(exc: Exception) -> bool:
+    return bool(_COUNTRY_LOCATION_UNKNOWN.search(str(exc)))
+
+
 def _create_signal(query: str, input_data: dict) -> dict:
+    global _country_location_supported
+    if "countryLocationId" in input_data and not _country_location_supported:
+        input_data = {k: v for k, v in input_data.items() if k != "countryLocationId"}
     with_run = {**input_data, **_run_fields()}
-    result = _execute_with_run(query, {"input": with_run}, query, {"input": input_data})
+    try:
+        result = _execute_with_run(query, {"input": with_run}, query, {"input": input_data})
+    except (ClearApiError, GraphQLErrors) as exc:
+        if "countryLocationId" not in input_data or not _rejects_country_location(exc):
+            raise
+        _country_location_supported = False
+        logger.warning(
+            "clear-api does not accept Signal countryLocationId yet (#2236); "
+            "creating signals without it until restart"
+        )
+        return _create_signal(query, input_data)
     return result["createSignal"]
 
 
