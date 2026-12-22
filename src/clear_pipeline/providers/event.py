@@ -200,7 +200,7 @@ ACTIVE_EVENTS_TTL = 300  # 5 min
 # creates a fresh event instead of merging into an old one. Shorter window =
 # more distinct events, less risk of unrelated incidents getting grouped just
 # because they share district + level-3 type.
-ACTIVE_EVENTS_WINDOW_DAYS = 3
+ACTIVE_EVENTS_WINDOW_DAYS = 1
 
 
 def _compute_event_severity(
