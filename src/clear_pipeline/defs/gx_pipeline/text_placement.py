@@ -2,7 +2,12 @@ from __future__ import annotations
 
 import logging
 
-from clear_pipeline.defs.signals.placement import locate_from_text, place_signal
+from clear_pipeline.defs.signals.placement import (
+    locate_from_text,
+    place_signal,
+    state_at,
+    state_of,
+)
 from clear_pipeline.providers import geoparser
 from clear_pipeline.providers.location import (
     PlacedBy,
@@ -10,6 +15,7 @@ from clear_pipeline.providers.location import (
     containing_district,
     refresh_locations_cache,
 )
+from clear_pipeline.signals.config import placement_flow_countries
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +56,8 @@ def plan_from_source_point(
     log = log or logger
     try:
         code = country_code or geoparser.country_from_coords(*source_point)
+        if not code or code.lower() not in placement_flow_countries():
+            return Placement(location_id=source_location_id, placed_by=PlacedBy.SOURCE_KEPT)
         return place_signal(
             title,
             text,
@@ -62,6 +70,39 @@ def plan_from_source_point(
     except Exception as exc:
         log.warning("[gx placement] source-point placement failed, keeping the source's coordinates: %s", exc)
         return None
+
+
+def plan_from_coarse_point(
+    title: str | None,
+    text: str | None,
+    country: str,
+    coarse_point: tuple[float, float],
+    *,
+    country_code: str | None = None,
+    plan: bool = False,
+    log: logging.Logger | None = None,
+) -> Placement | None:
+    log = log or logger
+    kept = Placement(location_id=None, placed_by=PlacedBy.SOURCE_KEPT)
+    try:
+        code = country_code or geoparser.country_from_coords(*coarse_point)
+        if not code or code.lower() not in placement_flow_countries():
+            return kept
+        placement = locate_from_text(title, text, country, country_code=code, plan=plan)
+        loc_id = resolved_location_id(placement)
+        if not loc_id:
+            return kept
+        point_state = state_at(*coarse_point)
+        if point_state is not None and state_of(loc_id) != point_state:
+            log.info(
+                "[gx placement] text placed %s outside the coarse point's state %s, keeping the coarse point",
+                loc_id, point_state,
+            )
+            return kept
+        return placement
+    except Exception as exc:
+        log.warning("[gx placement] coarse-point placement failed, keeping the coarse point: %s", exc)
+        return kept
 
 
 def country_code_at(

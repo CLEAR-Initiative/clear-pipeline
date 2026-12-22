@@ -139,6 +139,14 @@ def _state_at(lat: float, lng: float) -> str | None:
     return _state_of(placed.get("id")) if placed.get("id") else None
 
 
+def state_at(lat: float, lng: float) -> str | None:
+    return _state_at(lat, lng)
+
+
+def state_of(location_id: str | None) -> str | None:
+    return _state_of(location_id)
+
+
 def source_point(created: dict) -> tuple[float, float, str] | None:
     loc = created.get("generalLocation") or {}
     geometry = loc.get("geometry") or {}

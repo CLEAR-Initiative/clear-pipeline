@@ -103,6 +103,7 @@ def test_plan_from_source_point_is_best_effort(monkeypatch):
     def boom(*args, **kwargs):
         raise RuntimeError("gazetteer unavailable")
 
+    monkeypatch.setattr(settings, "placement_flow_country_codes", "sd")
     monkeypatch.setattr(text_placement, "place_signal", boom)
     assert text_placement.plan_from_source_point("t", "x", "Sudan", (12.0, 24.9), country_code="sd") is None
 
@@ -115,6 +116,7 @@ def test_plan_from_source_point_passes_the_source_point_and_derives_the_code(mon
         captured["country"] = country
         return Placement(location_id="src", placed_by=PlacedBy.SOURCE_KEPT, area_id="state")
 
+    monkeypatch.setattr(settings, "placement_flow_country_codes", "sd")
     monkeypatch.setattr(text_placement, "place_signal", fake_place_signal)
     monkeypatch.setattr(text_placement.geoparser, "country_from_coords", lambda lat, lng: "sd")
     out = text_placement.plan_from_source_point("t", "x", "Sudan", (12.0, 24.9))
@@ -122,6 +124,57 @@ def test_plan_from_source_point_passes_the_source_point_and_derives_the_code(mon
     assert captured["source_point"] == (12.0, 24.9)
     assert captured["country_code"] == "sd"
     assert captured["country"] == "Sudan"
+
+
+def test_plan_from_source_point_keeps_the_point_when_the_country_is_not_in_the_flow(monkeypatch):
+    def fake_place_signal(*args, **kwargs):
+        raise AssertionError("place_signal must not run for a country outside the flow")
+
+    monkeypatch.setattr(settings, "placement_flow_country_codes", "sd")
+    monkeypatch.setattr(text_placement, "place_signal", fake_place_signal)
+    out = text_placement.plan_from_source_point(
+        "t", "x", "Afghanistan", (34.5, 69.2), country_code="af", source_location_id="pt-1",
+    )
+    assert out is not None and out.placed_by is PlacedBy.SOURCE_KEPT
+    assert out.location_id == "pt-1"
+    assert text_placement.resolved_location_id(out) is None
+
+
+def test_plan_from_coarse_point_keeps_text_inside_the_points_state(monkeypatch):
+    monkeypatch.setattr(settings, "placement_flow_country_codes", "sd")
+    monkeypatch.setattr(
+        text_placement, "locate_from_text",
+        lambda *a, **k: Placement(location_id="town-1", placed_by=PlacedBy.ALIAS, area_id="state-1"),
+    )
+    monkeypatch.setattr(text_placement, "state_at", lambda lat, lng: "state-1")
+    monkeypatch.setattr(text_placement, "state_of", lambda loc: "state-1")
+    out = text_placement.plan_from_coarse_point("t", "x", "Sudan", (12.0, 24.9), country_code="sd")
+    assert out is not None
+    assert text_placement.resolved_location_id(out) == "town-1"
+
+
+def test_plan_from_coarse_point_rejects_text_outside_the_points_state(monkeypatch):
+    monkeypatch.setattr(settings, "placement_flow_country_codes", "sd")
+    monkeypatch.setattr(
+        text_placement, "locate_from_text",
+        lambda *a, **k: Placement(location_id="town-2", placed_by=PlacedBy.ALIAS, area_id="state-2"),
+    )
+    monkeypatch.setattr(text_placement, "state_at", lambda lat, lng: "state-1")
+    monkeypatch.setattr(text_placement, "state_of", lambda loc: "state-2")
+    out = text_placement.plan_from_coarse_point("t", "x", "Sudan", (12.0, 24.9), country_code="sd")
+    assert out is not None and out.placed_by is PlacedBy.SOURCE_KEPT
+    assert text_placement.resolved_location_id(out) is None
+
+
+def test_plan_from_coarse_point_keeps_the_point_when_the_country_is_not_in_the_flow(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("text placement must not run for a country outside the flow")
+
+    monkeypatch.setattr(settings, "placement_flow_country_codes", "sd")
+    monkeypatch.setattr(text_placement, "locate_from_text", boom)
+    out = text_placement.plan_from_coarse_point("t", "x", "Afghanistan", (34.5, 69.2), country_code="af")
+    assert out is not None and out.placed_by is PlacedBy.SOURCE_KEPT
+    assert text_placement.resolved_location_id(out) is None
 
 
 def test_acled_gx_source_places_from_its_source_point_stopped():
@@ -136,6 +189,13 @@ def test_acled_trusts_a_precise_source_point_and_reads_its_country():
     source = ACLEDGXSource()
     assert source.placement_source_point(signal_input) == (12.0, 24.9)
     assert source.placement_locale(signal_input) == ("Sudan", None)
+
+
+def test_acled_without_a_country_or_coords_has_no_locale_and_no_point():
+    source = ACLEDGXSource()
+    assert source.placement_locale({"rawData": {}}) == (None, None)
+    assert source.placement_locale({}) == (None, None)
+    assert source.placement_source_point({"rawData": {}}) is None
 
 
 def test_acled_drops_a_coarse_source_point():
