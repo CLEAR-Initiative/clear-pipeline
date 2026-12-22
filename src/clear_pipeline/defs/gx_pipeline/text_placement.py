@@ -93,9 +93,9 @@ def plan_from_coarse_point(
         if not loc_id:
             return kept
         point_state = state_at(*coarse_point)
-        if point_state is not None and state_of(loc_id) != point_state:
+        if point_state is None or state_of(loc_id) != point_state:
             log.info(
-                "[gx placement] text placed %s outside the coarse point's state %s, keeping the coarse point",
+                "[gx placement] text placed %s could not be bound to the coarse point's state %s, keeping the coarse point",
                 loc_id, point_state,
             )
             return kept

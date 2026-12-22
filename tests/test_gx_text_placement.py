@@ -166,6 +166,19 @@ def test_plan_from_coarse_point_rejects_text_outside_the_points_state(monkeypatc
     assert text_placement.resolved_location_id(out) is None
 
 
+def test_plan_from_coarse_point_keeps_the_point_when_the_state_is_unknown(monkeypatch):
+    monkeypatch.setattr(settings, "placement_flow_country_codes", "sd")
+    monkeypatch.setattr(
+        text_placement, "locate_from_text",
+        lambda *a, **k: Placement(location_id="town-9", placed_by=PlacedBy.ALIAS, area_id="state-9"),
+    )
+    monkeypatch.setattr(text_placement, "state_at", lambda lat, lng: None)
+    monkeypatch.setattr(text_placement, "state_of", lambda loc: "state-9")
+    out = text_placement.plan_from_coarse_point("t", "x", "Sudan", (12.0, 24.9), country_code="sd")
+    assert out is not None and out.placed_by is PlacedBy.SOURCE_KEPT
+    assert text_placement.resolved_location_id(out) is None
+
+
 def test_plan_from_coarse_point_keeps_the_point_when_the_country_is_not_in_the_flow(monkeypatch):
     def boom(*a, **k):
         raise AssertionError("text placement must not run for a country outside the flow")
