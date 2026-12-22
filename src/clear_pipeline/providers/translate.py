@@ -36,6 +36,7 @@ from typing import Any, Iterable
 from clear_pipeline.providers import clear_api
 from clear_pipeline.providers.llm import (
     STOP_LENGTH,
+    TIMEOUT_ERRORS,
     UnusableResponseError,
     make_llm_provider,
     parse_json_object,
@@ -664,6 +665,9 @@ _MAX_PARALLEL_LOCALES = 4
 # instead.
 _CUT_OFF = "reply cut off at the token cap"
 _NO_USABLE_REPLY = "no usable reply"
+_TIMED_OUT = "request timed out"
+_NOT_TRIED = "not tried after a timeout"
+_RETRYABLE = frozenset({_NO_USABLE_REPLY, _TIMED_OUT, _NOT_TRIED})
 
 
 #: One queued model call: the locales and fields it covers, and the
@@ -775,7 +779,7 @@ def _translate_bulk_and_upsert(
                 outcomes[locale] = TRANSLATED
                 to_write.append(rows[locale])
                 continue
-            if _NO_USABLE_REPLY in reasons.values() and failed_attempt() < _MAX_ATTEMPTS:
+            if _RETRYABLE.intersection(reasons.values()) and failed_attempt() < _MAX_ATTEMPTS:
                 # Not written, so an existing queue row stays. But every
                 # configured locale is translated, queued or not (one
                 # locale's enqueue can have failed) — so make sure this
@@ -805,10 +809,26 @@ def _translate_bulk_and_upsert(
                 break
             locales, fields, max_tokens = calls.popleft()
             count += 1
-            translated, truncated = _translate_call(
-                entity_type, canonical, locales, fields,
-                entity_id=entity_id, max_tokens=max_tokens,
-            )
+            try:
+                translated, truncated = _translate_call(
+                    entity_type, canonical, locales, fields,
+                    entity_id=entity_id, max_tokens=max_tokens,
+                )
+            except TIMEOUT_ERRORS as exc:
+                logger.warning(
+                    "[TRANSLATE] %s %s: %s timed out — %s",
+                    entity_type, entity_id, ", ".join(locales), exc,
+                )
+                skipped = [*calls]
+                calls.clear()
+                for locale in locales:
+                    failed[locale].update(dict.fromkeys(fields, _TIMED_OUT))
+                for later_locales, later_fields, _ in skipped:
+                    for locale in later_locales:
+                        for field in later_fields:
+                            failed[locale].setdefault(field, _NOT_TRIED)
+                finish(sorted({*locales, *(loc for later, _, _ in skipped for loc in later)}))
+                break
             if translated is None and truncated:
                 smaller = _split_call(locales, fields)
                 if smaller:
