@@ -3,6 +3,7 @@ run-health sensors must be registered so a stuck/failed run pages next time."""
 
 import http.server
 import threading
+import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -532,6 +533,44 @@ def test_glitchtip_events_never_carry_the_idmc_client_id(monkeypatch):
 
     assert any("API request failed" in e for e in transport.envelopes)
     assert not any("s3cret" in e for e in transport.envelopes)
+
+
+def test_init_sentry_turns_off_frame_local_variables(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(sentry_sdk, "init", lambda **kw: captured.update(kw))
+    monkeypatch.setattr(observability.settings, "sentry_dsn", "http://key@127.0.0.1:1/1")
+    monkeypatch.setattr(observability, "_initialized", False)
+
+    observability.init_sentry()
+
+    assert captured["include_local_variables"] is False
+
+
+def _raise_holding(hotline_message):
+    raise RuntimeError("enrichment failed")
+
+
+def test_glitchtip_events_never_carry_frame_local_variables(monkeypatch):
+    transport = _CapturingTransport()
+    real_init = sentry_sdk.init
+    monkeypatch.setattr(sentry_sdk, "init", lambda **kw: real_init(transport=transport, **kw))
+    monkeypatch.setattr(observability.settings, "sentry_dsn", "http://key@127.0.0.1:1/1")
+    monkeypatch.setattr(observability, "_initialized", False)
+    secret = uuid.uuid4().hex
+    try:
+        observability.init_sentry()
+        try:
+            _raise_holding(secret)
+        except RuntimeError:
+            sentry_sdk.capture_exception()
+        sentry_sdk.flush()
+    finally:
+        real_init()
+
+    assert any("enrichment failed" in e for e in transport.envelopes)
+    assert any("_raise_holding" in e for e in transport.envelopes)
+    assert not any(secret in e for e in transport.envelopes)
+    assert not any('"vars"' in e for e in transport.envelopes)
 
 
 def _check_event(asset, check, passed, severity=dg.AssetCheckSeverity.WARN):
