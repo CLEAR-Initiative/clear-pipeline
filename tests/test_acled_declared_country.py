@@ -106,3 +106,58 @@ def test_an_unrelated_create_failure_is_not_swallowed():
     ):
         with pytest.raises(clear_api.GraphQLErrors):
             clear_api.create_signal({"title": "t", "countryLocationId": SUDAN_L0})
+
+
+def test_a_country_refusal_does_not_disable_the_run_inputs():
+    refusal = [{
+        "message": 'Field "countryLocationId" is not defined by type "CreateSignalInput". Did you mean "locationId"?',
+        "locations": [{"line": 2, "column": 3}],
+        "extensions": {"code": "GRAPHQL_VALIDATION_FAILED"},
+    }]
+    sent: list[dict] = []
+
+    def execute(query, variables):
+        sent.append(variables["input"])
+        if "countryLocationId" in variables["input"]:
+            raise clear_api.GraphQLErrors(refusal)
+        return {"createSignal": {"id": "sig-1"}}
+
+    with (
+        patch.object(clear_api, "_execute", execute),
+        patch.object(clear_api, "_run_fields", lambda: {"runId": "run-1", "pipelineVersion": "abc123"}),
+        patch.object(clear_api, "_country_location_supported", True),
+        patch.object(clear_api, "_run_inputs_supported", True),
+    ):
+        created = clear_api.create_signal({"title": "t", "countryLocationId": SUDAN_L0})
+        still_supported = clear_api._run_inputs_supported
+
+    assert created == {"id": "sig-1"}
+    assert still_supported is True
+    assert not clear_api._rejects_run_inputs(clear_api.GraphQLErrors(refusal))
+    assert any("countryLocationId" not in i and i.get("runId") == "run-1" for i in sent)
+
+
+def test_a_clear_api_that_knows_neither_field_still_creates_the_signal():
+    refusal = [
+        {"message": 'Field "countryLocationId" is not defined by type "CreateSignalInput".'},
+        {"message": 'Field "runId" is not defined by type "CreateSignalInput".'},
+    ]
+    sent: list[dict] = []
+
+    def execute(query, variables):
+        sent.append(variables["input"])
+        bad = [k for k in ("countryLocationId", "runId", "pipelineVersion") if k in variables["input"]]
+        if bad:
+            raise clear_api.GraphQLErrors(refusal)
+        return {"createSignal": {"id": "sig-1"}}
+
+    with (
+        patch.object(clear_api, "_execute", execute),
+        patch.object(clear_api, "_run_fields", lambda: {"runId": "run-1", "pipelineVersion": "abc123"}),
+        patch.object(clear_api, "_country_location_supported", True),
+        patch.object(clear_api, "_run_inputs_supported", True),
+    ):
+        created = clear_api.create_signal({"title": "t", "countryLocationId": SUDAN_L0})
+
+    assert created == {"id": "sig-1"}
+    assert sent[-1] == {"title": "t"}
