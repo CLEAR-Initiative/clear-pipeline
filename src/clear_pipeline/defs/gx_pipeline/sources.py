@@ -16,7 +16,6 @@ from clear_pipeline.providers import (
     acled,
     darfur24,
     dataminr,
-    geoparser,
     idmc,
     inso,
     iom_dtm_flash_alerts,
@@ -31,6 +30,7 @@ from clear_pipeline.providers.clear_api import (
     get_source_id_by_name,
 )
 from clear_pipeline.defs.gx_pipeline import iceberg_signals, inso_weekly, mailbox_files
+from clear_pipeline.defs.signals import placement
 from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
 from clear_pipeline.defs.gx_pipeline.silver_batch import SilverBatch
 from clear_pipeline.providers.classify import SignalClassification
@@ -114,7 +114,7 @@ class DataminrGXSource:
 
     def placement_locale(self, signal_input: dict) -> tuple[str | None, str | None]:
         si = signal_input or {}
-        return geoparser.country_name_from_coords(si.get("lat"), si.get("lng")), None
+        return placement.country_at(si.get("lat"), si.get("lng")) or (None, None)
 
     def placement_source_point(self, signal_input: dict) -> tuple[float, float] | None:
         si = signal_input or {}

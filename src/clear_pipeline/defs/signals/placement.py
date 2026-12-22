@@ -232,6 +232,24 @@ def _country_name(loc: dict) -> str | None:
     return None
 
 
+def country_at(lat: float | None, lng: float | None) -> tuple[str, str] | None:
+    if lat is None or lng is None:
+        return None
+    try:
+        coords = (float(lat), float(lng))
+    except (TypeError, ValueError):
+        return None
+    try:
+        name = _country_name(clear_api.location_placement(*coords) or {})
+    except _OUTAGES as exc:
+        logger.warning("[place] country at %s,%s unavailable, leaving the signal as it is: %s", *coords, exc)
+        return None
+    if not name:
+        return None
+    code = geoparser.country_code_for_name(name)
+    return (name, code) if code else None
+
+
 def _place_at_source(
     title: str | None,
     description: str | None,

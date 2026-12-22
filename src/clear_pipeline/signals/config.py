@@ -1,6 +1,6 @@
 from datetime import date
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings
 
 
@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     dataminr_alerts_url: str = "https://api.dataminr.com/firstalert/v1/alerts"
     dataminr_token_ttl: int = 12600  # 3.5 hours in seconds
     dataminr_poll_interval_minutes: int = 60
-    dataminr_trusted_radius_km: float = 5.0
+    dataminr_trusted_radius_km: float = Field(default=5.0, ge=0, allow_inf_nan=False)
 
     # Legacy API fallback (firstalert-api.dataminr.com)
     dataminr_use_legacy: bool = False  # Set to true to force legacy API

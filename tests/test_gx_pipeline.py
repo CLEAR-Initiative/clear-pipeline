@@ -1306,12 +1306,13 @@ def _dataminr_classify_df(radius: float) -> pd.DataFrame:
 
 def test_dataminr_geo_trusts_a_tight_radius_and_keeps_coords():
     from clear_pipeline.defs.gx_pipeline import text_placement
+    from clear_pipeline.defs.signals import placement
     from clear_pipeline.providers.location import PlacedBy, Placement
 
     calls: dict[str, object] = {}
 
     def fake_source_point(title, text, country, point, **kw):
-        calls["source_point"] = (country, point)
+        calls["source_point"] = (country, point, kw.get("country_code"))
         return Placement(location_id=None, placed_by=PlacedBy.SOURCE_KEPT, area_id="nyala")
 
     def fake_text(*a, **k):
@@ -1323,14 +1324,50 @@ def test_dataminr_geo_trusts_a_tight_radius_and_keeps_coords():
         patch.object(text_placement, "plan_from_text", fake_text),
         patch.object(text_placement, "refresh_locations", lambda **k: None),
         patch.object(text_placement, "containing_district", lambda _id: None),
-        patch.object(text_placement.geoparser, "country_name_from_coords", lambda lat, lng: "Sudan"),
+        patch.object(placement, "country_at", lambda lat, lng: ("Sudan", "sd")),
     ):
         out = _dataminr_geo_asset()(context=dg.build_asset_context(), classify_df=_dataminr_classify_df(3.0))
 
     assert "source_point" in calls and "text" not in calls
-    assert calls["source_point"] == ("Sudan", (12.0, 24.9))
+    assert calls["source_point"] == ("Sudan", (12.0, 24.9), "sd")
     si = out["signalInput"].iloc[0]
     assert si["lat"] == 12.0 and si["lng"] == 24.9
+
+
+def _dataminr_neighbour_classify_df() -> pd.DataFrame:
+    return pd.DataFrame([{
+        "title": "Clashes in Adre",
+        "description": "Fighting reported.",
+        "geoparsedData": {},
+        "signalInput": {
+            "lat": 13.47, "lng": 22.2, "description": "Fighting reported.",
+            "rawData": {"estimatedEventLocation": {"probabilityRadius": 3.0, "coordinates": [13.47, 22.2]}},
+        },
+    }])
+
+
+def test_dataminr_geo_keeps_a_trusted_point_in_a_neighbour_country(monkeypatch):
+    from clear_pipeline.defs.gx_pipeline import text_placement
+    from clear_pipeline.defs.signals import placement
+    from clear_pipeline.signals.config import settings
+
+    monkeypatch.setattr(settings, "placement_flow_country_codes", "sd")
+    monkeypatch.setattr(placement.clear_api, "location_placement", lambda lat, lng: None)
+    monkeypatch.setattr(placement.location, "_get_locations", lambda: [])
+    monkeypatch.setattr(text_placement, "refresh_locations", lambda **k: None)
+    monkeypatch.setattr(text_placement, "containing_district", lambda _id: None)
+
+    def must_not_run(*a, **k):
+        raise AssertionError("a point in a neighbour country must not enter the Sudan flow")
+
+    monkeypatch.setattr(text_placement, "plan_from_source_point", must_not_run)
+    monkeypatch.setattr(text_placement, "plan_from_text", must_not_run)
+
+    out = _dataminr_geo_asset()(context=dg.build_asset_context(), classify_df=_dataminr_neighbour_classify_df())
+
+    si = out["signalInput"].iloc[0]
+    assert si["lat"] == 13.47 and si["lng"] == 22.2
+    assert "locationId" not in si
 
 
 # ── document source: envelope survival through the factory (C-1661) ───────────

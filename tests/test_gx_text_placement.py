@@ -1,9 +1,11 @@
 from unittest.mock import patch
 
 import dagster as dg
+import pytest
 
 from clear_pipeline.defs.gx_pipeline import text_placement
 from clear_pipeline.defs.gx_pipeline.sources import ACLEDGXSource, DataminrGXSource, Darfur24GXSource
+from clear_pipeline.defs.signals import placement
 from clear_pipeline.providers import dataminr, geoparser, location
 from clear_pipeline.providers.location import PlacedBy, Placement, PlannedLandmark
 from clear_pipeline.signals.config import settings
@@ -233,18 +235,25 @@ def test_dataminr_gx_source_places_from_its_source_point_stopped():
     assert DataminrGXSource.poll_interval_minutes == settings.dataminr_poll_interval_minutes
 
 
-def test_dataminr_trusts_a_tight_radius_and_reads_country_from_coords(monkeypatch):
-    monkeypatch.setattr(geoparser, "country_name_from_coords", lambda lat, lng: "Sudan")
+def test_dataminr_trusts_a_tight_radius_and_reads_country_from_its_point(monkeypatch):
+    monkeypatch.setattr(placement, "country_at", lambda lat, lng: ("Sudan", "sd"))
     source = DataminrGXSource()
     signal_input = {
         "lat": 12.0, "lng": 24.9,
         "rawData": {"estimatedEventLocation": {"probabilityRadius": 5.0}},
     }
     assert source.placement_source_point(signal_input) == (12.0, 24.9)
-    assert source.placement_locale(signal_input) == ("Sudan", None)
+    assert source.placement_locale(signal_input) == ("Sudan", "sd")
 
 
-def test_dataminr_drops_a_wide_or_missing_radius():
+def test_dataminr_locale_is_empty_when_the_point_is_outside_every_configured_country(monkeypatch):
+    monkeypatch.setattr(placement, "country_at", lambda lat, lng: None)
+    source = DataminrGXSource()
+    signal_input = {"lat": 13.47, "lng": 22.2, "rawData": {"estimatedEventLocation": {"probabilityRadius": 3.0}}}
+    assert source.placement_locale(signal_input) == (None, None)
+
+
+def test_dataminr_drops_a_wide_missing_or_unparseable_radius():
     source = DataminrGXSource()
     base = {"lat": 12.0, "lng": 24.9}
     wide = {**base, "rawData": {"estimatedEventLocation": {"probabilityRadius": 25.0}}}
@@ -253,6 +262,18 @@ def test_dataminr_drops_a_wide_or_missing_radius():
     assert source.placement_source_point(missing) is None
     no_loc = {**base, "rawData": {}}
     assert source.placement_source_point(no_loc) is None
+    unparseable = {**base, "rawData": {"estimatedEventLocation": {"probabilityRadius": "abc"}}}
+    assert source.placement_source_point(unparseable) is None
+
+
+def test_dataminr_trusted_radius_rejects_negative_and_non_finite_values():
+    from pydantic import ValidationError
+
+    from clear_pipeline.signals.config import Settings
+
+    for bad in (-1.0, float("nan"), float("inf")):
+        with pytest.raises(ValidationError):
+            Settings(dataminr_trusted_radius_km=bad)
 
 
 def test_dataminr_without_coordinates_has_no_source_point():

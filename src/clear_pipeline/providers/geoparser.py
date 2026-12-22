@@ -651,6 +651,11 @@ _COUNTRY_BBOXES: dict[str, tuple[float, float, float, float]] = {
     "af": (29.0, 39.5, 60.0, 75.5),   # Afghanistan
 }
 _COUNTRY_NAMES: dict[str, str] = {"sd": "Sudan", "ve": "Venezuela", "af": "Afghanistan"}
+_COUNTRY_CODES_BY_NAME: dict[str, str] = {name.lower(): code for code, name in _COUNTRY_NAMES.items()}
+
+
+def country_code_for_name(name: str | None) -> str | None:
+    return _COUNTRY_CODES_BY_NAME.get(name.strip().lower()) if name else None
 
 
 def country_from_coords(lat: float | None, lng: float | None) -> str | None:
