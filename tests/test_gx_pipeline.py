@@ -53,7 +53,7 @@ def test_only_gx_only_jobs_are_polled():
         for s in GX_SOURCES
     }
     assert {src: len(v) for src, v in sensors.items()} == {
-        "dataminr": 0, "acled": 0, "darfur24": 1, "idmc": 1, "sudan_witness": 1,
+        "dataminr": 0, "acled": 1, "darfur24": 1, "idmc": 1, "sudan_witness": 1,
         "iom_dtm_flash_alerts": 1, "inso": 1, "iom_dtm_newsletter": 1,
         # reliefweb sets no poll_interval_minutes → no poll sensor → nothing
         # auto-runs on deploy; the dev-run validation materializes it by hand.
@@ -63,7 +63,7 @@ def test_only_gx_only_jobs_are_polled():
         (sensor,) = sensors[src]
         assert sensor.job_name == f"{src}_gx"
         assert sensor.default_status == dg.DefaultSensorStatus.RUNNING
-    for src in ("inso", "iom_dtm_newsletter", "darfur24"):
+    for src in ("inso", "iom_dtm_newsletter", "darfur24", "acled"):
         (sensor,) = sensors[src]
         assert sensor.job_name == f"{src}_gx"
         assert sensor.default_status == dg.DefaultSensorStatus.STOPPED
@@ -1151,6 +1151,137 @@ def test_geo_check_does_not_warn_for_a_source_that_never_resolves_districts():
     result = _geo_check(NonGeoparsingFakeSource())(_geo_df(None, None, None))
     assert result.passed
     assert result.metadata["skipped"].value == "source does not resolve districts"
+
+
+def _acled_geo_asset():
+    src = ACLEDGXSource()
+    return next(
+        d for d in build_gx_source_assets(src)
+        if isinstance(d, dg.AssetsDefinition) and d.key.path[-1] == "acled_geo"
+    )
+
+
+def _acled_classify_df(geo_precision: str) -> pd.DataFrame:
+    return pd.DataFrame([{
+        "title": "Battles in Nyala",
+        "description": "Clashes reported.",
+        "geoparsedData": {},
+        "signalInput": {
+            "lat": 12.0, "lng": 24.9, "description": "Clashes reported.",
+            "rawData": {"geo_precision": geo_precision, "country": "Sudan",
+                        "latitude": 12.0, "longitude": 24.9},
+        },
+    }])
+
+
+def test_acled_geo_trusts_a_precise_point_keeps_coords_and_sets_point_district():
+    from clear_pipeline.defs.gx_pipeline import text_placement
+    from clear_pipeline.providers.location import PlacedBy, Placement
+
+    calls: dict[str, object] = {}
+
+    def fake_source_point(title, text, country, point, **kw):
+        calls["source_point"] = (country, point, kw.get("country_code"))
+        return Placement(location_id=None, placed_by=PlacedBy.SOURCE_KEPT, area_id="nyala")
+
+    def fake_text(*a, **k):
+        calls["text"] = True
+        return None
+
+    with (
+        patch.object(text_placement, "plan_from_source_point", fake_source_point),
+        patch.object(text_placement, "plan_from_text", fake_text),
+        patch.object(text_placement, "refresh_locations", lambda **k: None),
+        patch.object(text_placement, "containing_district", {"nyala": "south_darfur"}.get),
+    ):
+        out = _acled_geo_asset()(context=dg.build_asset_context(), classify_df=_acled_classify_df("1"))
+
+    assert "source_point" in calls and "text" not in calls
+    assert calls["source_point"] == ("Sudan", (12.0, 24.9), None)
+    si = out["signalInput"].iloc[0]
+    assert si["lat"] == 12.0 and si["lng"] == 24.9
+    assert out["districtKey"].iloc[0] == "south_darfur"
+
+
+def test_acled_geo_drops_a_coarse_point_only_when_text_resolves():
+    from clear_pipeline.defs.gx_pipeline import text_placement
+    from clear_pipeline.providers.location import PlacedBy, Placement
+
+    calls: dict[str, object] = {}
+
+    def fake_source_point(*a, **k):
+        calls["source_point"] = True
+        return None
+
+    def fake_coarse(title, text, country, point, **kw):
+        calls["coarse"] = (country, point, kw.get("country_code"))
+        return Placement(location_id="town-1", placed_by=PlacedBy.ALIAS, area_id="state")
+
+    with (
+        patch.object(text_placement, "plan_from_source_point", fake_source_point),
+        patch.object(text_placement, "plan_from_coarse_point", fake_coarse),
+        patch.object(text_placement, "country_code_at", lambda *a, **k: "sd"),
+        patch.object(text_placement, "refresh_locations", lambda **k: None),
+        patch.object(text_placement, "containing_district", lambda _id: None),
+    ):
+        out = _acled_geo_asset()(context=dg.build_asset_context(), classify_df=_acled_classify_df("3"))
+
+    assert "source_point" not in calls
+    assert calls["coarse"] == ("Sudan", (12.0, 24.9), "sd")
+    si = out["signalInput"].iloc[0]
+    assert si["locationId"] == "town-1"
+    assert "lat" not in si and "lng" not in si
+
+
+def test_acled_geo_keeps_coarse_coords_when_text_cannot_resolve():
+    from clear_pipeline.defs.gx_pipeline import text_placement
+    from clear_pipeline.providers.location import PlacedBy, Placement
+
+    def fake_source_point(*a, **k):
+        return None
+
+    def fake_coarse(title, text, country, point, **kw):
+        return Placement(location_id=None, placed_by=PlacedBy.SOURCE_KEPT, area_id=None)
+
+    with (
+        patch.object(text_placement, "plan_from_source_point", fake_source_point),
+        patch.object(text_placement, "plan_from_coarse_point", fake_coarse),
+        patch.object(text_placement, "country_code_at", lambda *a, **k: "sd"),
+        patch.object(text_placement, "refresh_locations", lambda **k: None),
+        patch.object(text_placement, "containing_district", lambda _id: None),
+    ):
+        out = _acled_geo_asset()(context=dg.build_asset_context(), classify_df=_acled_classify_df("3"))
+
+    si = out["signalInput"].iloc[0]
+    assert si["lat"] == 12.0 and si["lng"] == 24.9
+    assert "locationId" not in si
+
+
+def test_acled_geo_keeps_a_trusted_point_outside_the_placement_flow(monkeypatch):
+    from clear_pipeline.defs.gx_pipeline import text_placement
+    from clear_pipeline.providers import geoparser
+    from clear_pipeline.signals.config import settings
+
+    monkeypatch.setattr(settings, "placement_flow_country_codes", "sd")
+    monkeypatch.setattr(geoparser, "country_from_coords", lambda lat, lng: "af")
+    monkeypatch.setattr(text_placement, "refresh_locations", lambda **k: None)
+    monkeypatch.setattr(text_placement, "containing_district", lambda _id: None)
+
+    df = pd.DataFrame([{
+        "title": "Clashes in Kabul",
+        "description": "Fighting reported.",
+        "geoparsedData": {},
+        "signalInput": {
+            "lat": 34.5, "lng": 69.2, "description": "Fighting reported.",
+            "rawData": {"geo_precision": "1", "country": "Afghanistan",
+                        "latitude": 34.5, "longitude": 69.2},
+        },
+    }])
+    out = _acled_geo_asset()(context=dg.build_asset_context(), classify_df=df)
+
+    si = out["signalInput"].iloc[0]
+    assert si["lat"] == 34.5 and si["lng"] == 69.2
+    assert "locationId" not in si
 
 
 # ── document source: envelope survival through the factory (C-1661) ───────────
