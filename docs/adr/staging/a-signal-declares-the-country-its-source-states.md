@@ -38,6 +38,13 @@ resolved from ACLED's own `country` field by `resolve_country_only_location`.
   process restarts. Without this, every ACLED create would fail against a
   clear-api older than #2236 — the same shape as the `relevance` fallback for
   #1612.
+- **A clear-api outage does not stop the ingest.** The country lookup calls
+  clear-api on a cold cache. The GX silver loop catches only `Quarantined`,
+  so an unhandled failure there aborts the whole ACLED asset and writes
+  nothing. A connection error or a GraphQL error is therefore
+  logged, and the Signal keeps its coordinates with no declared country. A
+  `ClearApiError` still propagates: it is a 4xx, which means the key or the
+  configuration is wrong, and that must stay loud.
 - **Only ACLED, for now.** It is the one drained Source confirmed to state a
   country. What Dataminr and Darfur24 give has not been checked. Each gets its
   own change once it has.

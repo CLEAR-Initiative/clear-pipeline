@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import redis
 
+from clear_pipeline.providers.clear_api import ClearApiError, GraphQLErrors
 from clear_pipeline.providers.event_extraction import extract_event, extracted_signal_fields
 from clear_pipeline.providers.location import resolve_country_only_location
 from clear_pipeline.providers.signal import enrich_with_geoparser
@@ -406,6 +407,20 @@ def set_last_synced(ts: datetime) -> None:
     _redis.set("acled:last_synced", ts.isoformat())
 
 
+def _declared_country(event: dict) -> str | None:
+    try:
+        return resolve_country_only_location(event.get("country"))
+    except ClearApiError:
+        raise
+    except (httpx.HTTPError, GraphQLErrors) as exc:
+        logger.warning(
+            "[acled] clear-api could not be reached for the country of %s, %s (%s): "
+            "sending the coordinates without a declared country",
+            event.get("lat"), event.get("lng"), exc,
+        )
+        return None
+
+
 def build_acled_signal_input(event: dict, source_id: str, *, promote: bool = True) -> dict:
     """Convert a parsed ACLED event into a CLEAR CreateSignalInput dict.
 
@@ -444,7 +459,7 @@ def build_acled_signal_input(event: dict, source_id: str, *, promote: bool = Tru
     if event.get("lat") is not None and event.get("lng") is not None:
         input_data["lat"] = event["lat"]
         input_data["lng"] = event["lng"]
-        declared_country = resolve_country_only_location(event.get("country"))
+        declared_country = _declared_country(event)
         if declared_country:
             input_data["countryLocationId"] = declared_country
         elif event.get("country"):

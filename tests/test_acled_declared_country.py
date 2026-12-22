@@ -161,3 +161,40 @@ def test_a_clear_api_that_knows_neither_field_still_creates_the_signal():
 
     assert created == {"id": "sig-1"}
     assert sent[-1] == {"title": "t"}
+
+
+def test_a_transient_country_lookup_failure_keeps_the_coordinates():
+    import httpx as _httpx
+
+    def boom(level):
+        raise _httpx.ConnectError("clear-api unreachable")
+
+    with patch.object(location, "get_locations_by_level", boom):
+        location.invalidate_locations_cache()
+        built = _build(ADIKONG)
+
+    assert built["lat"] == 13.4611
+    assert built["lng"] == 22.2303
+    assert "countryLocationId" not in built
+
+
+def test_a_graphql_country_lookup_failure_keeps_the_coordinates():
+    def boom(level):
+        raise clear_api.GraphQLErrors([{"message": "transient server state"}])
+
+    with patch.object(location, "get_locations_by_level", boom):
+        location.invalidate_locations_cache()
+        built = _build(ADIKONG)
+
+    assert "countryLocationId" not in built
+    assert built["lat"] == 13.4611
+
+
+def test_a_configuration_failure_is_not_swallowed():
+    def boom(level):
+        raise clear_api.ClearApiError("clear-api 401 (non-retryable): bad api key")
+
+    with patch.object(location, "get_locations_by_level", boom):
+        location.invalidate_locations_cache()
+        with pytest.raises(clear_api.ClearApiError):
+            _build(ADIKONG)
