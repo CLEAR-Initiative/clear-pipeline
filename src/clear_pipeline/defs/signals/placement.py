@@ -383,11 +383,56 @@ def _mark_district_record(candidate: Candidate, hit: dict | None) -> Candidate:
     return candidate
 
 
+def _country_p_codes() -> dict[str, str]:
+    return {
+        loc["id"]: (loc.get("pCode") or "").upper()
+        for loc in location._get_locations()
+        if loc.get("id") and loc.get("level") == 0
+    }
+
+
+def _area_country_code(area_id: str) -> str | None:
+    countries = _country_p_codes()
+    by_id = {loc["id"]: loc for loc in location._get_locations() if loc.get("id")}
+    node, seen = by_id.get(area_id), set()
+    while node is not None and node["id"] not in seen:
+        if node["id"] in countries:
+            return countries[node["id"]] or None
+        seen.add(node["id"])
+        node = by_id.get((node.get("parent") or {}).get("id") or "")
+    return None
+
+
+def _country_area_id(country_code: str) -> str | None:
+    wanted = country_code.upper()
+    for loc_id, p_code in _country_p_codes().items():
+        if p_code == wanted:
+            return loc_id
+    return None
+
+
+def _recordable_area_id(area: SourceArea, country_code: str) -> str | None:
+    area_id = area.state_id or area.country_id
+    if not area_id:
+        return _country_area_id(country_code)
+    area_country = _area_country_code(area_id)
+    if area_country is None or area_country == country_code.upper():
+        return area_id
+    return _country_area_id(country_code)
+
+
 def _miss(name: str, arabic: str | None, area: SourceArea, country_code: str, trace) -> GeocodeMiss | None:
     reason = location._coord_miss_reason(name, arabic, country_code, trace)
     if reason is None:
         return None
-    return GeocodeMiss(name, arabic, country_code.upper(), area.state_id or area.country_id or "", reason)
+    area_id = _recordable_area_id(area, country_code)
+    if area_id is None:
+        logger.warning(
+            "[place] %r stays unrecorded: no area in %s to file it under (point area=%s)",
+            name, country_code.upper(), area.state_id or area.country_id or "none",
+        )
+        return None
+    return GeocodeMiss(name, arabic, country_code.upper(), area_id, reason)
 
 
 def _exact_elsewhere(name: str, arabic: str | None, area: SourceArea, country_code: str) -> Candidate | None:
