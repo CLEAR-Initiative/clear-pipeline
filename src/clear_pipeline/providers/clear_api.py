@@ -1875,6 +1875,7 @@ query Locations {
     id
     name
     level
+    pCode
     parent { id name }
   }
 }
