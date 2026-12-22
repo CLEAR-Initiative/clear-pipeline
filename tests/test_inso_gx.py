@@ -1,6 +1,7 @@
 import email
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from email import policy
 from pathlib import Path
@@ -19,6 +20,8 @@ from tests.test_gx_pipeline import FakeS3, _FakeEmbedder, _gold_rows
 
 GOLDEN = Path(__file__).parent / "golden" / "inso"
 SENDER = "reports@security-reports.example"
+REPORT_IDS = {f"inso:SDN/Darfur/IR/20262010/R1:{n}" for n in (1, 2, 3)}
+CORRECTION_ID = "inso:SDN/Darfur/IR/20262010/R1-C:1"
 L0 = [
     {"id": "loc-sd", "name": "Sudan", "level": 0, "pCode": "SD"},
     {"id": "loc-af", "name": "Afghanistan", "level": 0, "pCode": "AF"},
@@ -89,6 +92,7 @@ class Harness:
         self.folder = FakeFolder()
         self.llm = FakeLLM()
         self.created: list[dict] = []
+        self.updated: list[dict] = []
         self.texts: dict[str, dict] = {}
         self.fail_texts = False
         self.embedder = _FakeEmbedder()
@@ -104,6 +108,10 @@ class Harness:
     def _create(self, data):
         self.created.append(data)
         return {"id": f"sig-{len(self.created)}", **data}
+
+    def _update(self, data):
+        self.updated.append(data)
+        return {"id": data["externalId"], **data}
 
     def _store_text(self, **report):
         if self.fail_texts:
@@ -127,6 +135,7 @@ class Harness:
 
     def run(self, *, require_dkim=True, replay=False, gate=True, context=True) -> dg.ExecuteInProcessResult:
         self.created.clear()
+        self.updated.clear()
         with (
             patch.object(self.s3, "put_object", side_effect=self._put),
             patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=self.s3),
@@ -134,6 +143,7 @@ class Harness:
             patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", self.warehouse),
             patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", self.catalog_uri),
             patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=self._create),
+            patch("clear_pipeline.defs.gx_pipeline.factory.update_signal_content", side_effect=self._update),
             patch.object(sources, "get_source_id_by_name", side_effect=self._source_id),
             patch.object(sources, "get_locations_by_level", return_value=L0),
             patch.object(sources.settings, "inso_allowed_senders", f"{SENDER}, other@security-reports.example"),
@@ -376,6 +386,75 @@ def test_each_report_and_alert_type_becomes_signals(h, name, signal_ids):
     h.folder.add(name)
     assert h.run().success
     assert {c["externalId"] for c in h.created} == signal_ids
+
+
+def _retracted(h) -> set[str]:
+    return {external_id for external_id, row in h.gold.items() if row["retracted"]}
+
+
+def test_a_correction_retracts_the_signals_of_its_report_in_clear_api(h):
+    h.folder.add("01_multi_incident")
+    assert h.run().success
+    pushed = {c["externalId"] for c in h.created}
+    h.folder.add("08_report_correction")
+    assert h.run().success
+    assert _retracted(h) == REPORT_IDS
+    assert {c["externalId"] for c in h.created} == {CORRECTION_ID}
+    assert {u["externalId"] for u in h.updated if u["retracted"]} == pushed
+    assert all(u["contentHash"] for u in h.updated)
+
+
+def test_a_report_that_arrives_after_its_correction_is_never_created(h):
+    h.folder.add("08_report_correction")
+    assert h.run().success
+    h.folder.add("01_multi_incident")
+    assert h.run().success
+    assert h.created == [] and h.updated == []
+    assert CORRECTION_ID not in _retracted(h)
+
+
+def test_a_report_and_its_correction_in_one_run_create_only_the_correction(h):
+    h.folder.add("01_multi_incident", "08_report_correction")
+    assert h.run().success
+    assert {c["externalId"] for c in h.created} == {CORRECTION_ID}
+
+
+def test_an_alert_update_does_not_retract_its_alert(h):
+    h.folder.add("09_alert")
+    assert h.run().success
+    h.folder.add("10_alert_update")
+    assert h.run().success
+    assert _retracted(h) == set() and h.updated == []
+
+
+def test_a_second_email_with_a_serial_already_stored_is_quarantined(h):
+    h.folder.add("02_single_incident")
+    assert h.run().success
+    resent = _eml("02_single_incident").replace(b"Message-ID: <synthetic-", b"Message-ID: <resent-", 1)
+    h.folder.messages.append((99, resent))
+    with patch.object(sources, "capture_message") as alert:
+        assert not h.run().success
+    assert h.created == []
+    (call,) = alert.call_args_list
+    assert call.args[0].startswith("INSO email quarantined: serial SDN/Khartoum/IR/20261410/R1 already came in another email")
+    assert call.kwargs["fingerprint"] == ["inso-serial-reused", "SDN/Khartoum/IR/20261410/R1"]
+    (sidecar,) = h.quarantine().values()
+    assert sidecar["stage"] == "silver"
+    assert "serial SDN/Khartoum/IR/20261410/R1 already came in another email" in sidecar["reason"]
+
+
+def test_an_email_without_message_id_is_quarantined_before_the_llm(h):
+    raw = re.sub(rb"^Message-ID:.*\r?\n", b"", _eml("02_single_incident"), count=1, flags=re.MULTILINE)
+    assert b"Message-ID" not in raw
+    h.folder.messages = [(1, raw)]
+    with patch.object(sources, "capture_message") as alert:
+        assert not h.run().success
+    assert h.created == [] and h.llm.calls == []
+    (call,) = alert.call_args_list
+    assert call.args[0].startswith("INSO email quarantined: email sent ")
+    assert call.kwargs["fingerprint"] == ["inso-no-message-id"] and call.kwargs["level"] == "warning"
+    (sidecar,) = h.quarantine().values()
+    assert sidecar["stage"] == "extract" and "has no Message-ID" in sidecar["reason"]
 
 
 def test_a_report_forwarded_a_year_late_keeps_the_year_of_its_date_and_time(h):

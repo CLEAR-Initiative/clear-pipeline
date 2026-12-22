@@ -46,6 +46,7 @@ def init_sentry() -> None:
             # The httpx integration records every request's query string in a
             # breadcrumb, which carries secrets such as IDMC's client_id.
             event_scrubber=EventScrubber(denylist=DEFAULT_DENYLIST + ["http.query"]),
+            include_local_variables=False,
             before_send=group_events,
             # Unhandled exceptions + ERROR-level logs become GlitchTip events via
             # the SDK's default logging/excepthook integrations.

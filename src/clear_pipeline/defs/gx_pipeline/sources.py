@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, ClassVar, Protocol, runtime_checkable
+from typing import Any, ClassVar, NoReturn, Protocol, runtime_checkable
 
 import dagster as dg
 from pydantic import ValidationError
@@ -34,6 +34,7 @@ from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
 from clear_pipeline.defs.gx_pipeline.silver_batch import SilverBatch
 from clear_pipeline.providers.classify import SignalClassification
 from clear_pipeline.providers.llm import EmptyResponseError, TruncatedResponseError, UnusableResponseError
+from clear_pipeline.providers.observability import capture_message
 from clear_pipeline.providers.prompts.inso_email import NARRATIVE_PROMPT_VERSION
 from clear_pipeline.providers.signal import build_signal_input
 from clear_pipeline.signals.config import settings
@@ -541,9 +542,12 @@ class InsoGXSource(MailboxGXSource):
 
     def parse(self, raw: bytes) -> Any:
         try:
-            return inso.parse(raw)
+            report = inso.parse(raw)
         except inso.InsoParseError as e:
             raise Quarantined(f"parse: {e}") from e
+        if report.message_id is None:
+            self._quarantine(f"email sent {report.sent_at.isoformat()} has no Message-ID", ["inso-no-message-id"])
+        return report
 
     def api_source_id(self) -> str:
         return get_source_id_by_name(settings.inso_source_name)
@@ -576,14 +580,36 @@ class InsoGXSource(MailboxGXSource):
                 seen=seen, stored={signal["externalId"]: signal for signal in stored},
             )
         answer = inso.EmailAnswer.model_validate(extraction)
+        self._refuse_serial_of_another_email(record, answer.serial)
         country = self._country(answer.country_in_english)
         try:
             return SilverBatch(inso.build_inso_signal_inputs(record, answer, source_id, country))
         except inso.InsoParseError as e:
             raise Quarantined(f"extraction: {e}") from e
 
+    def _refuse_serial_of_another_email(self, report: inso.InsoReport, serial: str) -> None:
+        stored = iceberg_signals.signal_inputs_by_prefix(
+            iceberg_signals.get_signals_table(self.source), inso.serial_prefix(serial),
+        )
+        others = inso.other_message_ids(stored, report.message_id)
+        if others:
+            self._quarantine(f"serial {serial} already came in another email: {others}", ["inso-serial-reused", serial])
+
+    def _quarantine(self, message: str, fingerprint: list[str]) -> NoReturn:
+        capture_message(f"INSO email quarantined: {message}", level="warning", fingerprint=fingerprint, source="inso")
+        raise Quarantined(message)
+
     def classify(self, row: dict) -> SignalClassification:
         return inso.classify_record(row["signalInput"])
+
+    def content_update_input(self, signal_input: dict, *, retracted: bool) -> dict:
+        return inso.build_signal_content_update(signal_input, retracted=retracted)
+
+    def group_member(self, external_id: str, raw_data: dict | None) -> dict | None:
+        return inso.group_member(external_id, raw_data)
+
+    def resolve_group(self, members: list[dict]) -> dict[str, str]:
+        return inso.resolve_group(members)
 
 
 @dataclass
