@@ -16,6 +16,7 @@ from clear_pipeline.defs.gx_pipeline.mailbox_files import content_id, message_le
 __all__ = ["RenderFailed", "message_pdf", "render_pdf", "web_image_urls"]
 
 RENDER_TIMEOUT_SECONDS = 60
+_VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"})
 _PDF_PAGE = "@page { size: A4; margin: 1cm }"
 _FORWARDED = "#mail-editor-reference-message-body"
 _ONLY_THE_FORWARDED_EMAIL = (
@@ -28,14 +29,33 @@ class RenderFailed(Exception):
 
 
 class _ImageSources(HTMLParser):
-    def __init__(self):
+    def __init__(self, left_out: frozenset[str]):
         super().__init__()
+        self.left_out = left_out
         self.urls: list[str] = []
+        self._open: list[str] = []
+        self._left_out_at: int | None = None
 
     def handle_starttag(self, tag, attrs):
-        src = dict(attrs).get("src") if tag == "img" else None
-        if src:
-            self.urls.append(src)
+        values = dict(attrs)
+        if tag == "img" and values.get("src") and self._left_out_at is None:
+            self.urls.append(values["src"])
+        if tag in _VOID_TAGS:
+            return
+        if self._left_out_at is None and values.get("id") in self.left_out:
+            self._left_out_at = len(self._open)
+        self._open.append(tag)
+
+    def handle_endtag(self, tag):
+        if tag in self._open:
+            while self._open.pop() != tag:
+                pass
+        if self._left_out_at is not None and len(self._open) <= self._left_out_at:
+            self._left_out_at = None
+
+
+def _left_out_css(left_out: frozenset[str]) -> str:
+    return f"{', '.join(f'#{id_}' for id_ in sorted(left_out))} {{ display: none }}" if left_out else ""
 
 
 def _html(message: EmailMessage) -> tuple[str, EmailMessage]:
@@ -48,13 +68,13 @@ def _html(message: EmailMessage) -> tuple[str, EmailMessage]:
     return html, body
 
 
-def web_image_urls(raw: bytes, hosts: frozenset[str]) -> list[str]:
+def web_image_urls(raw: bytes, hosts: frozenset[str], left_out: frozenset[str] = frozenset()) -> list[str]:
     if not hosts:
         return []
     html, body = _html(BytesParser(policy=policy.default).parsebytes(raw))
     if body.get_content_type() != "text/html":
         return []
-    sources = _ImageSources()
+    sources = _ImageSources(left_out)
     sources.feed(html)
     return [
         url for url in dict.fromkeys(sources.urls)
@@ -62,7 +82,9 @@ def web_image_urls(raw: bytes, hosts: frozenset[str]) -> list[str]:
     ]
 
 
-def message_pdf(raw: bytes, images: Mapping[str, tuple[str, bytes]] | None = None) -> bytes:
+def message_pdf(
+    raw: bytes, images: Mapping[str, tuple[str, bytes]] | None = None, left_out: frozenset[str] = frozenset(),
+) -> bytes:
     from weasyprint import CSS, HTML
     from weasyprint.urls import URLFetcher, URLFetcherResponse
 
@@ -83,14 +105,18 @@ def message_pdf(raw: bytes, images: Mapping[str, tuple[str, bytes]] | None = Non
 
     fetcher = EmbeddedOnlyFetcher(allowed_protocols=("data",))
     return HTML(string=html, url_fetcher=fetcher, media_type="screen").write_pdf(
-        stylesheets=[CSS(string=_PDF_PAGE), CSS(string=_ONLY_THE_FORWARDED_EMAIL)], presentational_hints=True,
+        stylesheets=[CSS(string=_PDF_PAGE), CSS(string=_ONLY_THE_FORWARDED_EMAIL), CSS(string=_left_out_css(left_out))],
+        presentational_hints=True,
     )
 
 
-def render_pdf(raw: bytes, images: Mapping[str, tuple[str, bytes]] | None = None) -> bytes:
+def render_pdf(
+    raw: bytes, images: Mapping[str, tuple[str, bytes]] | None = None, left_out: frozenset[str] = frozenset(),
+) -> bytes:
     request = json.dumps({
         "raw": base64.b64encode(raw).decode(),
         "images": {url: [image_type, base64.b64encode(content).decode()] for url, (image_type, content) in (images or {}).items()},
+        "left_out": sorted(left_out),
     }).encode()
     try:
         child = subprocess.run(
@@ -109,4 +135,5 @@ if __name__ == "__main__":
     sys.stdout.buffer.write(message_pdf(
         base64.b64decode(received["raw"]),
         {url: (image_type, base64.b64decode(content)) for url, (image_type, content) in received["images"].items()},
+        frozenset(received["left_out"]),
     ))

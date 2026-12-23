@@ -74,6 +74,17 @@ def test_the_web_images_are_the_https_ones_of_the_given_hosts_once_each():
     assert web_image_urls(_email(html), frozenset()) == []
 
 
+def test_the_left_out_parts_are_not_shown_and_their_images_are_not_downloaded(pango):
+    html = (
+        '<p>Body</p><img src="https://mcusercontent.com/a.png">'
+        '<table id="templateFooter"><tr><td>Follow us<img src="https://mcusercontent.com/logo.png"><br></td></tr></table>'
+        '<div id="canspamBarWrapper">Our address</div><p>After</p>'
+    )
+    left_out = frozenset({"templateFooter", "canspamBarWrapper"})
+    assert web_image_urls(_email(html), frozenset({"mcusercontent.com"}), left_out) == ["https://mcusercontent.com/a.png"]
+    assert _read(message_pdf(_email(html), left_out=left_out)) == ("Body\nAfter", 0)
+
+
 def test_a_render_that_hangs_is_stopped():
     with patch.object(mailbox_pdf, "RENDER_TIMEOUT_SECONDS", 0.01), pytest.raises(RenderFailed, match="stopped after"):
         render_pdf(_email("<p>Body</p>"))

@@ -36,11 +36,15 @@ evidence.
 - **As on a screen.** The render uses the `screen` styles and the HTML attributes
   such as `bgcolor`, because emails are written for a mail client, not for paper.
 - **Web images only from allowed hosts.** A source lists the hosts of its images
-  (`pdf_image_hosts`). The newsletter allows Mailchimp's two image hosts; INSO
-  allows none. The job downloads only `https` images of these exact hosts, follows
+  (`pdf_image_hosts`). The newsletter allows `mcusercontent.com`, where IOM's
+  own images are; INSO allows none. The job downloads only `https` images of these exact hosts, follows
   no redirect, stops at 5 MB and keeps only a PNG, JPEG or GIF image. Mailchimp's
   open-tracking host is not on the list, so the sender never learns that the email
   was opened. The URLs come from an email that passed the sender and DKIM check.
+- **No footer.** A source can list the ids of parts that the PDF leaves out
+  (`pdf_left_out_ids`). The newsletter leaves out Mailchimp's `templateFooter` and
+  `canspamBarWrapper`: social icons, logo, address and unsubscribe links. Their
+  images are not downloaded.
 - **Images are stored beside the email.** Each image goes under the email's
   `files/` folder, with its URL in the sidecar, so the PDF keeps it when Mailchimp
   deletes it, and a later run does not download it again. The render reads the

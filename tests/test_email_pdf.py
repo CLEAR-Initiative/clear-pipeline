@@ -15,7 +15,8 @@ from tests.test_inso_gx import Harness, _eml
 from tests.test_mailbox_gx import _email, _png
 
 MAP = "https://mcusercontent.com/abc/images/map.png"
-LOGO = "https://cdn-images.mailchimp.com/icons/logo.png"
+LOGO = "https://mcusercontent.com/abc/images/chart.png"
+ICON = "https://cdn-images.mailchimp.com/icons/social-block-v2/color-facebook-48.png"
 PIXEL = "https://us.list-manage.com/track/open.php?u=abc"
 NEWSLETTER_KEY = "raw/iom_dtm_newsletter/2026-12-09/abc.eml"
 
@@ -36,7 +37,7 @@ def _pdfs(s3, source: str = "inso") -> dict[str, bytes]:
 def _materialize(s3, source: str = "inso", *, unreadable: bytes | None = None, images=None) -> dict:
     rendered_with: list[dict] = []
 
-    def render(raw, found):
+    def render(raw, found, left_out):
         if raw == unreadable:
             raise RenderFailed("stopped after 60 seconds")
         rendered_with.append(found)
@@ -119,7 +120,10 @@ def _stored_images(s3) -> dict[str, bytes]:
 
 def test_a_newsletter_image_from_mailchimp_is_stored_beside_the_email_and_shown_in_the_pdf():
     s3 = FakeS3()
-    _newsletter(s3, f'<img src="{MAP}"><img src="{LOGO}"><img src="{PIXEL}"><img src="https://example.org/x.png">')
+    _newsletter(s3, (
+        f'<img src="{MAP}"><img src="{LOGO}"><img src="{PIXEL}"><img src="{ICON}"><img src="https://example.org/x.png">'
+        '<table id="templateFooter"><tr><td><img src="https://mcusercontent.com/abc/footer-logo.png"></td></tr></table>'
+    ))
     result = _materialize(s3, "iom_dtm_newsletter", images={MAP: b"map", LOGO: b"logo"})
     assert result == {"rendered": 1, "rendered_with": [{MAP: ("image/png", b"map"), LOGO: ("image/png", b"logo")}]}
     assert sorted(_stored_images(s3).values()) == [b"logo", b"map"]

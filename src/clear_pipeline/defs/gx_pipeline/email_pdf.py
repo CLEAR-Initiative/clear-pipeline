@@ -81,7 +81,7 @@ def build_email_pdf_defs(source: MailboxGXSource) -> list:
         stored = _stored_images(s3, bucket, raw_key)
         found: dict[str, tuple[str, bytes]] = {}
         missing, down = 0, False
-        for url in web_image_urls(raw, source.pdf_image_hosts):
+        for url in web_image_urls(raw, source.pdf_image_hosts, source.pdf_left_out_ids):
             if url in stored:
                 image_type, key = stored[url]
                 found[url] = (image_type, lake.read_raw(s3, bucket, key))
@@ -135,7 +135,7 @@ def build_email_pdf_defs(source: MailboxGXSource) -> list:
                 waiting += 1
                 continue
             try:
-                pdf = render_pdf(raw, found)
+                pdf = render_pdf(raw, found, source.pdf_left_out_ids)
             except RenderFailed as e:
                 context.log.error("[%s pdf] no PDF for %s: %s", src, raw_key, e)
                 failed += 1
