@@ -21,7 +21,6 @@ from clear_pipeline.defs.run_limits import MAX_RUNTIME_TAG
 from clear_pipeline.defs.gx_pipeline.sources import (
     GX_SOURCES,
     ACLEDGXSource,
-    Darfur24GXSource,
     DataminrGXSource,
     GXSource,
     IDMCGXSource,
@@ -117,14 +116,6 @@ def test_gx_classify_uses_classify_signal_for_every_source():
         jev, out = _run_classify(source)
         assert jev.call_count == 1
         assert out["glideCode"].tolist() == ["cv"]
-
-
-def test_only_idmc_source_defines_group_hooks():
-    for source in (DataminrGXSource(), ACLEDGXSource(), Darfur24GXSource()):
-        assert not hasattr(source, "group_member")
-        assert not hasattr(source, "resolve_group")
-    assert hasattr(IDMCGXSource(), "group_member")
-    assert hasattr(IDMCGXSource(), "resolve_group")
 
 
 class FakeS3:

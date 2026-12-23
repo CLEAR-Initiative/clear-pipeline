@@ -44,6 +44,12 @@ def _inheritors(protocol: type) -> set[type]:
     return {type(source) for source in GX_SOURCES if protocol in type(source).__mro__}
 
 
+@pytest.mark.parametrize("protocol", [Supersedes, UpdatesContent], ids=lambda p: p.__name__)
+def test_the_factory_finds_a_hook_only_on_the_sources_that_inherit_it(protocol):
+    for source in GX_SOURCES:
+        assert isinstance(source, protocol) == (protocol in type(source).__mro__), type(source).__name__
+
+
 def test_every_superseding_source_has_a_case():
     assert {type(source) for source, _, _ in SUPERSEDING} == _inheritors(Supersedes)
 

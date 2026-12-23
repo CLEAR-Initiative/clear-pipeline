@@ -14,9 +14,6 @@ from clear_pipeline.defs.gx_pipeline.factory import (
     build_gx_source_assets,
 )
 from clear_pipeline.defs.gx_pipeline.sources import (
-    ACLEDGXSource,
-    Darfur24GXSource,
-    DataminrGXSource,
     IDMCGXSource,
 )
 from clear_pipeline.providers import idmc
@@ -629,14 +626,6 @@ def test_push_state_survives_a_rerun_through_gold(h):
 
 def test_idmc_content_hash_reads_the_record():
     assert IDMCGXSource().content_hash({"content_hash": "abc"}) == "abc"
-
-
-def test_only_idmc_defines_sync_hooks():
-    for src in (DataminrGXSource(), ACLEDGXSource(), Darfur24GXSource()):
-        assert not hasattr(src, "content_hash")
-        assert not hasattr(src, "content_update")
-    assert hasattr(IDMCGXSource(), "content_hash")
-    assert hasattr(IDMCGXSource(), "content_update")
 
 
 # ── transient faults ─────────────────────────────────────────────────────────
