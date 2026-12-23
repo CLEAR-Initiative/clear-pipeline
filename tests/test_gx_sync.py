@@ -88,8 +88,6 @@ def _rec(rec_id, *, h="h1", event_id=None, role="Recommended figure", created_at
 
 
 class HookedSource(GroupingFakeSource):
-    """IDMC-shaped: group hooks plus the sync hooks. Each record carries its
-    content `hash`; `content_update_input` delegates to the real IDMC builder."""
 
     def to_silver_input(self, record, source_id):
         data = super().to_silver_input(record, source_id)
@@ -99,8 +97,7 @@ class HookedSource(GroupingFakeSource):
     def content_hash(self, record):
         return record["hash"]
 
-    def content_update_input(self, signal_input, *, retracted):
-        return IDMCGXSource().content_update_input(signal_input, retracted=retracted)
+    content_update = idmc.CONTENT_UPDATE
 
 
 class Harness:
@@ -630,25 +627,16 @@ def test_push_state_survives_a_rerun_through_gold(h):
 # ── IDMC hooks ───────────────────────────────────────────────────────────────
 
 
-def test_idmc_sync_hooks_delegate_to_provider():
-    src = IDMCGXSource()
-    assert src.content_hash({"content_hash": "abc"}) == "abc"
-    with patch("clear_pipeline.defs.gx_pipeline.sources.build_signal_content_update") as build:
-        src.content_update_input({"x": 1}, retracted=True)
-    build.assert_called_once_with(
-        {"x": 1},
-        idmc.CONTENT_UPDATE_FIELDS,
-        clearing=idmc.CONTENT_UPDATE_CLEARING,
-        retracted=True,
-    )
+def test_idmc_content_hash_reads_the_record():
+    assert IDMCGXSource().content_hash({"content_hash": "abc"}) == "abc"
 
 
 def test_only_idmc_defines_sync_hooks():
     for src in (DataminrGXSource(), ACLEDGXSource(), Darfur24GXSource()):
         assert not hasattr(src, "content_hash")
-        assert not hasattr(src, "content_update_input")
+        assert not hasattr(src, "content_update")
     assert hasattr(IDMCGXSource(), "content_hash")
-    assert hasattr(IDMCGXSource(), "content_update_input")
+    assert hasattr(IDMCGXSource(), "content_update")
 
 
 # ── transient faults ─────────────────────────────────────────────────────────

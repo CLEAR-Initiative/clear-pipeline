@@ -1,7 +1,6 @@
 """IOM DTM Flash Alerts: external-id parsing, bronze (S3 blob) vs silver (rawData), drain location."""
 
 import json
-from functools import partial
 from unittest.mock import patch
 
 import httpx
@@ -13,7 +12,7 @@ from clear_pipeline.defs.signals.connectors import (
     LocatingSource,
     SignalView,
 )
-from clear_pipeline.providers import signal, iom_dtm_flash_alerts
+from clear_pipeline.providers import iom_dtm_flash_alerts
 from clear_pipeline.providers.llm import LLMUnavailableError
 from clear_pipeline.providers.location import LocationsUnavailableError, PlacedBy, Placement
 from clear_pipeline.providers.iom_dtm_flash_alerts import (
@@ -23,9 +22,7 @@ from clear_pipeline.providers.iom_dtm_flash_alerts import (
     parse_record,
 )
 
-build_signal_content_update = partial(
-    signal.build_signal_content_update, fields=iom_dtm_flash_alerts.CONTENT_UPDATE_FIELDS,
-)
+build_content_update = iom_dtm_flash_alerts.CONTENT_UPDATE.build
 
 
 def _raw(**overrides) -> dict:
@@ -247,7 +244,7 @@ def test_content_hash_tracks_the_pristine_record():
 def test_content_update_mirrors_the_create_input():
     signal_input = build_iom_dtm_flash_alert_signal_input(parse_record(_raw()), "source-1", "loc-sdn")
     signal_input["rawS3Key"] = "raw/iom_dtm_flash_alerts/k.json"
-    update = build_signal_content_update(signal_input, retracted=False)
+    update = build_content_update(signal_input, retracted=False)
     for key in (
         "sourceId", "externalId", "contentHash", "rawData", "startDate", "endDate",
         "countryIds", "rawS3Key",
@@ -262,7 +259,7 @@ def test_content_update_leaves_absent_fields_out():
     signal_input = build_iom_dtm_flash_alert_signal_input(
         parse_record(_raw(field_from="")), "source-1", None
     )
-    update = build_signal_content_update(signal_input)
+    update = build_content_update(signal_input)
     assert "startDate" not in update
     assert "countryIds" not in update
     assert "retracted" not in update

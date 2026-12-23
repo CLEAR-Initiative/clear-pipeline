@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import redis
 
-from clear_pipeline.providers.signal import iso_day, signal_dates
+from clear_pipeline.providers.signal import SignalContentUpdate, iso_day, signal_dates
 from clear_pipeline.signals.config import settings
 
 logger = logging.getLogger(__name__)
@@ -22,10 +22,10 @@ logger = logging.getLogger(__name__)
 # and clear-api's (sourceId, externalId) dedupe breaks.
 ID_PREFIX = "iom_dtm_flash_alert:"
 
-CONTENT_UPDATE_FIELDS = (
+CONTENT_UPDATE = SignalContentUpdate(fields=(
     "url", "title", "description", "startDate", "startDateAccuracy", "endDate", "endDateAccuracy",
     "locationId", "countryIds", "rawS3Key",
-)
+))
 
 _redis = redis.from_url(settings.redis_url, decode_responses=True)
 

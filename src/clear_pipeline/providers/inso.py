@@ -19,21 +19,22 @@ from clear_pipeline.providers.classify import (
 from clear_pipeline.providers import mailbox_source
 from clear_pipeline.providers.location import Country
 from clear_pipeline.providers.mailbox_source import Email, squash
-from clear_pipeline.providers.signal import signal_dates
+from clear_pipeline.providers.signal import GroupMember, SignalContentUpdate, signal_dates
 from clear_pipeline.providers.prompts.inso_email import EMAIL_PROMPT_VERSION, EMAIL_SYSTEM_PROMPT
 
 logger = logging.getLogger(__name__)
 
 ID_PREFIX = "inso:"
 
-CONTENT_UPDATE_FIELDS = (
+CONTENT_UPDATE = SignalContentUpdate(fields=(
     "title", "description", "startDate", "startDateAccuracy", "endDate", "endDateAccuracy", "countryIds", "rawS3Key",
-)
+))
 
 __all__ = [
     "EMAIL_PROMPT_VERSION",
     "EmailAnswer",
     "Incident",
+    "InsoGroupMember",
     "InsoParseError",
     "InsoReport",
     "build_inso_signal_inputs",
@@ -394,7 +395,11 @@ def content_hash(raw_data: object) -> str:
     return hashlib.sha256(json.dumps(raw_data, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def group_member(external_id: str, raw_data: dict | None) -> dict | None:
+class InsoGroupMember(GroupMember):
+    correction: bool
+
+
+def group_member(external_id: str, raw_data: dict | None) -> InsoGroupMember | None:
     report = (raw_data or {}).get("report") or {}
     serial = report.get("serial")
     if not serial or report.get("email_type") not in _SUPERSEDED_TYPES:
@@ -410,7 +415,7 @@ def other_message_ids(stored: list[dict], message_id: str | None) -> list[str]:
     return sorted({signal["rawData"]["report"]["message_id"] for signal in stored} - {message_id})
 
 
-def resolve_group(members: list[dict]) -> set[str]:
+def resolve_group(members: list[InsoGroupMember]) -> set[str]:
     if not any(m["correction"] for m in members):
         return set()
     return {m["externalId"] for m in members if not m["correction"]}

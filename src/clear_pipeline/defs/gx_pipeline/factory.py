@@ -11,7 +11,7 @@ from clear_pipeline.defs.gx_pipeline import iceberg_events, iceberg_signals
 from clear_pipeline.defs.gx_pipeline.gx_utils import validate_dataframe
 from clear_pipeline.defs.gx_pipeline.signal_ids import InvalidExternalId, mint
 from clear_pipeline.defs.gx_pipeline.silver_batch import SilverBatch
-from clear_pipeline.defs.gx_pipeline.sources import GXSource, Quarantined
+from clear_pipeline.defs.gx_pipeline.sources import GXSource, Quarantined, Supersedes, UpdatesContent
 from clear_pipeline.defs.run_limits import max_runtime_tags
 from clear_pipeline.defs.signals import lake
 from clear_pipeline.defs.signals.poll_sensor import build_poll_sensor
@@ -26,6 +26,7 @@ from clear_pipeline.providers.clear_api import (
 from clear_pipeline.providers.intake_record import IntakeRecord
 from clear_pipeline.providers.llm import make_llm_provider
 from clear_pipeline.providers.router import RouterMetrics, route
+from clear_pipeline.providers.signal import GroupMember
 from clear_pipeline.providers.signal_classifier import classify_signal
 from clear_pipeline.providers.event import ACTIVE_EVENTS_WINDOW_DAYS
 from clear_pipeline.signals.config import settings
@@ -429,11 +430,6 @@ def build_gx_source_assets(source: GXSource) -> list:
         df["severity"] = pd.Series([r["severity"] for r in rows], dtype=object)
         return df
 
-    def _group_hooks():
-        hooks = tuple(getattr(source, name, None)
-                      for name in ("group_member", "resolve_group"))
-        return hooks if all(hooks) else None
-
     @dg.asset(
         name=f"{src}_route",
         group_name=group,
@@ -663,12 +659,10 @@ def build_gx_source_assets(source: GXSource) -> list:
         return kept
 
     def _supersede(df: pd.DataFrame, gated: set[str]) -> tuple[pd.DataFrame, dict | None]:
-        hooks = _group_hooks()
-        if df.empty or hooks is None:
+        if df.empty or not isinstance(source, Supersedes):
             df["groupKey"] = [None] * len(df)
             df["retracted"] = [False] * len(df)
             return df, None
-        group_member, resolve_group = hooks
 
         signals_table = iceberg_signals.get_signals_table(src)
         stored_keys = iceberg_signals.stored_group_keys(signals_table, list(df["externalId"]))
@@ -676,10 +670,10 @@ def build_gx_source_assets(source: GXSource) -> list:
         if new_gated:
             df = df[~df["externalId"].isin(new_gated)].reset_index(drop=True)
 
-        batch_members: dict[str, dict] = {}
+        batch_members: dict[str, GroupMember] = {}
         batch_signal_inputs: dict[str, Any] = {row.externalId: row.signalInput for row in df.itertuples()}
         for row in df.itertuples():
-            member = group_member(row.externalId, (row.signalInput or {}).get("rawData"))
+            member = source.group_member(row.externalId, (row.signalInput or {}).get("rawData"))
             if member is not None:
                 batch_members[row.externalId] = member
 
@@ -698,19 +692,19 @@ def build_gx_source_assets(source: GXSource) -> list:
             gold_by_id[r["externalId"]] = r
         gold_rows = list(gold_by_id.values())
 
-        members_by_group: dict[str, list[dict]] = {}
+        members_by_group: dict[str, list[GroupMember]] = {}
         for member in batch_members.values():
             members_by_group.setdefault(member["groupKey"], []).append(member)
         for gold_row in gold_rows:
             if gold_row["externalId"] in batch_signal_inputs:
                 continue
-            member = group_member(gold_row["externalId"], (gold_row["signalInput"] or {}).get("rawData"))
+            member = source.group_member(gold_row["externalId"], (gold_row["signalInput"] or {}).get("rawData"))
             if member is not None:
                 members_by_group.setdefault(member["groupKey"], []).append(member)
 
         to_retract: set[str] = set()
         for members in members_by_group.values():
-            to_retract |= resolve_group(members)
+            to_retract |= source.resolve_group(members)
 
         changed: list[dict] = []
         for gold_row in gold_rows:
@@ -1123,11 +1117,13 @@ def build_gx_source_assets(source: GXSource) -> list:
                 metadata={"drifted": len(drift), "rows": dict(list(drift.items())[:50])},
             )
 
-    content_update_input = getattr(source, "content_update_input", None)
+    content_update = source.content_update if isinstance(source, UpdatesContent) else None
     commit_watermark = getattr(source, "commit_watermark", None)
 
     def _send_update(row: dict, *, retracted: bool) -> dict:
-        return update_signal_content(content_update_input(row["signalInput"], retracted=retracted))
+        if content_update is None:
+            raise TypeError(f"{src} sends no content updates")
+        return update_signal_content(content_update.build(row["signalInput"], retracted=retracted))
 
     def _alias(row: dict, postgres_id: str) -> dict | None:
         if postgres_id == row["signalId"]:
@@ -1194,7 +1190,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         bronze_config = BronzeConfig(**run_config.get("ops", {}).get(f"{src}_bronze", {}).get("config", {}))
         if commit_watermark is not None and not bronze_config.replay:
             commit_watermark()
-        todo = iceberg_signals.signals_to_sync(signals_table, can_update=content_update_input is not None)
+        todo = iceberg_signals.signals_to_sync(signals_table, can_update=content_update is not None)
 
         if settings.router_gate_active and todo.get("create"):
             kept = [
@@ -1233,7 +1229,7 @@ def build_gx_source_assets(source: GXSource) -> list:
                                 raise _IdConflict(exc.messages()) from exc
                             raise
                         sent_hash = (row["signalInput"] or {}).get("contentHash")
-                        if content_update_input is not None and (
+                        if content_update is not None and (
                             response.get("contentHash") != sent_hash or response.get("retracted")
                         ):
                             _send_update(row, retracted=False)

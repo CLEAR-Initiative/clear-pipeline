@@ -37,7 +37,7 @@ from clear_pipeline.providers.classify import SignalClassification
 from clear_pipeline.providers.llm import EmptyResponseError, TruncatedResponseError, UnusableResponseError
 from clear_pipeline.providers.observability import capture_message
 from clear_pipeline.providers.prompts.inso_email import NARRATIVE_PROMPT_VERSION
-from clear_pipeline.providers.signal import build_signal_content_update, build_signal_input
+from clear_pipeline.providers.signal import GroupMember, SignalContentUpdate, build_signal_input
 from clear_pipeline.signals.config import settings
 
 _UNREADABLE_ANSWER = (EmptyResponseError, TruncatedResponseError, UnusableResponseError, ValidationError)
@@ -98,6 +98,20 @@ class GXSource(Protocol):
 
     def mark_seen(self, external_id: str) -> None:
         ...
+
+
+@runtime_checkable
+class Supersedes[M: GroupMember](Protocol):
+    def group_member(self, external_id: str, raw_data: dict | None) -> M | None:
+        ...
+
+    def resolve_group(self, members: list[M]) -> set[str]:
+        ...
+
+
+@runtime_checkable
+class UpdatesContent(Protocol):
+    content_update: ClassVar[SignalContentUpdate]
 
 
 @dataclass(frozen=True)
@@ -294,10 +308,11 @@ class Darfur24GXSource:
 
 
 @dataclass(frozen=True)
-class IDMCGXSource:
+class IDMCGXSource(Supersedes[idmc.IdmcGroupMember], UpdatesContent):
     poll_interval_minutes: int = settings.idmc_poll_interval_minutes
 
     id_prefix = idmc.ID_PREFIX
+    content_update: ClassVar[SignalContentUpdate] = idmc.CONTENT_UPDATE
 
     @property
     def source(self) -> str:
@@ -342,27 +357,19 @@ class IDMCGXSource:
     def content_hash(self, record: Any) -> str:
         return record["content_hash"]
 
-    def content_update_input(self, signal_input: dict, *, retracted: bool) -> dict:
-        return build_signal_content_update(
-            signal_input,
-            idmc.CONTENT_UPDATE_FIELDS,
-            clearing=idmc.CONTENT_UPDATE_CLEARING,
-            retracted=retracted,
-        )
-
-    def group_member(self, external_id: str, raw_data: dict | None) -> dict | None:
+    def group_member(self, external_id: str, raw_data: dict | None) -> idmc.IdmcGroupMember | None:
         return idmc.group_member(external_id, raw_data)
 
-    def resolve_group(self, members: list[dict]) -> set[str]:
+    def resolve_group(self, members: list[idmc.IdmcGroupMember]) -> set[str]:
         return idmc.resolve_group(members)
 
 
-
 @dataclass(frozen=True)
-class SudanWitnessGXSource:
+class SudanWitnessGXSource(UpdatesContent):
     poll_interval_minutes: int = settings.sudan_witness_poll_interval_minutes
 
     id_prefix = sudan_witness.ID_PREFIX
+    content_update: ClassVar[SignalContentUpdate] = idmc.CONTENT_UPDATE
 
     resolves_district = False
 
@@ -403,21 +410,14 @@ class SudanWitnessGXSource:
     def content_hash(self, record: Any) -> str:
         return record["content_hash"]
 
-    def content_update_input(self, signal_input: dict, *, retracted: bool) -> dict:
-        return build_signal_content_update(
-            signal_input,
-            idmc.CONTENT_UPDATE_FIELDS,
-            clearing=idmc.CONTENT_UPDATE_CLEARING,
-            retracted=retracted,
-        )
-
 
 @dataclass
-class IOMDTMFlashAlertsGXSource:
+class IOMDTMFlashAlertsGXSource(UpdatesContent):
     poll_interval_minutes: int = settings.iom_dtm_flash_alerts_poll_interval_minutes
     _location_ids: dict[str, str | None] = field(default_factory=dict, repr=False)
 
     id_prefix = iom_dtm_flash_alerts.ID_PREFIX
+    content_update: ClassVar[SignalContentUpdate] = iom_dtm_flash_alerts.CONTENT_UPDATE
 
     @property
     def source(self) -> str:
@@ -468,9 +468,6 @@ class IOMDTMFlashAlertsGXSource:
 
     def content_hash(self, record: Any) -> str:
         return record["content_hash"]
-
-    def content_update_input(self, signal_input: dict, *, retracted: bool) -> dict:
-        return build_signal_content_update(signal_input, iom_dtm_flash_alerts.CONTENT_UPDATE_FIELDS, retracted=retracted)
 
 
 @dataclass
@@ -579,11 +576,12 @@ class MailboxGXSource(ABC):
 
 
 @dataclass
-class InsoGXSource(MailboxGXSource):
+class InsoGXSource(MailboxGXSource, Supersedes[inso.InsoGroupMember], UpdatesContent):
     poll_interval_minutes: int = settings.inso_poll_interval_minutes
     extraction_version: str = f"{inso.EMAIL_PROMPT_VERSION}-{NARRATIVE_PROMPT_VERSION}"
 
     id_prefix = inso.ID_PREFIX
+    content_update: ClassVar[SignalContentUpdate] = inso.CONTENT_UPDATE
     resolves_district = False
 
     @property
@@ -670,13 +668,10 @@ class InsoGXSource(MailboxGXSource):
     def classify(self, row: dict) -> SignalClassification:
         return inso.classify_record(row["signalInput"])
 
-    def content_update_input(self, signal_input: dict, *, retracted: bool) -> dict:
-        return build_signal_content_update(signal_input, inso.CONTENT_UPDATE_FIELDS, retracted=retracted)
-
-    def group_member(self, external_id: str, raw_data: dict | None) -> dict | None:
+    def group_member(self, external_id: str, raw_data: dict | None) -> inso.InsoGroupMember | None:
         return inso.group_member(external_id, raw_data)
 
-    def resolve_group(self, members: list[dict]) -> set[str]:
+    def resolve_group(self, members: list[inso.InsoGroupMember]) -> set[str]:
         return inso.resolve_group(members)
 
 

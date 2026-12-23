@@ -1,32 +1,23 @@
-"""Unit tests for IDMC IDU's signal building (`build_idmc_signal_input`) and
-the update-payload adapter (`build_signal_content_update`). Plain dict
-fixtures, no network/DB — mirrors test_signals_ingest_drain.py's style.
-"""
-
 import logging
-from functools import partial
 from unittest.mock import patch
 
 import httpx
 import pytest
 
-from clear_pipeline.providers import signal, idmc
+from clear_pipeline.providers import idmc
 from clear_pipeline.providers.idmc import (
     _content_hash,
     _parse_coordinate,
     _parse_event,
     build_idmc_signal_input,
     fetch_idu_records,
+    IdmcGroupMember,
     group_member,
     resolve_group,
 )
 
 
-build_signal_content_update = partial(
-    signal.build_signal_content_update,
-    fields=idmc.CONTENT_UPDATE_FIELDS,
-    clearing=idmc.CONTENT_UPDATE_CLEARING,
-)
+build_content_update = idmc.CONTENT_UPDATE.build
 
 
 _LLM_DATES = {
@@ -138,7 +129,7 @@ def test_malformed_latitude_discards_valid_longitude_too():
 # ── group_member / resolve_group: event_id/role supersession ───────────────
 
 
-def _member(external_id: str, **overrides) -> dict:
+def _member(external_id: str, **overrides) -> IdmcGroupMember:
     member = group_member(external_id, _raw(**overrides))
     assert member is not None
     return member
@@ -358,9 +349,6 @@ def test_promote_defaults_true_and_threads_through_to_geoparser():
     assert mock_geoparse.call_args.kwargs["promote"] is False
 
 
-# ── build_signal_content_update ──────────────────────────────────────────
-
-
 def _create_input(**over) -> dict:
     data = {
         "sourceId": "src-1",
@@ -376,8 +364,8 @@ def _create_input(**over) -> dict:
     return data
 
 
-def test_build_signal_content_update_is_keyed_by_natural_key():
-    update_input = build_signal_content_update(_create_input())
+def test_build_content_update_is_keyed_by_natural_key():
+    update_input = build_content_update(_create_input())
     assert update_input["sourceId"] == "src-1"
     assert update_input["externalId"] == "idmc:174447"
     assert "id" not in update_input
@@ -388,25 +376,25 @@ def test_build_signal_content_update_is_keyed_by_natural_key():
     assert update_input["severity"] == 3
 
 
-def test_build_signal_content_update_takes_no_signal_id():
+def test_build_content_update_takes_no_signal_id():
     import inspect
 
-    params = inspect.signature(signal.build_signal_content_update).parameters
+    params = inspect.signature(build_content_update).parameters
     assert not {"id", "signalId"} & set(params)
     assert params["retracted"].kind is inspect.Parameter.KEYWORD_ONLY
 
 
-def test_build_signal_content_update_retracted_absent_true_false():
-    assert "retracted" not in build_signal_content_update(_create_input())
-    assert build_signal_content_update(_create_input(), retracted=True)["retracted"] is True
-    assert build_signal_content_update(_create_input(), retracted=False)["retracted"] is False
+def test_build_content_update_retracted_absent_true_false():
+    assert "retracted" not in build_content_update(_create_input())
+    assert build_content_update(_create_input(), retracted=True)["retracted"] is True
+    assert build_content_update(_create_input(), retracted=False)["retracted"] is False
 
 
-def test_build_signal_content_update_passes_raw_s3_key_through_never_as_none():
+def test_build_content_update_passes_raw_s3_key_through_never_as_none():
     key = "raw/idmc/2026-01-06/174447.json"
-    assert build_signal_content_update(_create_input(rawS3Key=key))["rawS3Key"] == key
-    assert "rawS3Key" not in build_signal_content_update(_create_input())
-    assert "rawS3Key" not in build_signal_content_update(_create_input(rawS3Key=None))
+    assert build_content_update(_create_input(rawS3Key=key))["rawS3Key"] == key
+    assert "rawS3Key" not in build_content_update(_create_input())
+    assert "rawS3Key" not in build_content_update(_create_input(rawS3Key=None))
 
 
 def test_content_hash_ignores_raw_s3_key():
@@ -419,18 +407,18 @@ def test_content_hash_ignores_raw_s3_key():
     assert signal_input["contentHash"] == _content_hash(parsed["raw"])
 
 
-def test_build_signal_content_update_omits_absent_optional_fields():
-    update_input = build_signal_content_update(_create_input(description=None))
+def test_build_content_update_omits_absent_optional_fields():
+    update_input = build_content_update(_create_input(description=None))
     for absent_field in ("lat", "lng", "geoparsedData"):
         assert absent_field not in update_input
 
 
 def test_content_update_clears_the_url_when_idmc_drops_the_source_url():
-    assert build_signal_content_update(_build(source_url=None))["url"] is None
+    assert build_content_update(_build(source_url=None))["url"] is None
 
 
-def test_build_signal_content_update_carries_present_optional_fields():
-    update_input = build_signal_content_update(_create_input(
+def test_build_content_update_carries_present_optional_fields():
+    update_input = build_content_update(_create_input(
         url="https://example.com", lat=13.6, lng=24.7, geoparsedData={"candidate": "Nyala"},
     ))
     assert update_input["url"] == "https://example.com"
@@ -439,10 +427,10 @@ def test_build_signal_content_update_carries_present_optional_fields():
     assert update_input["geoparsedData"] == {"candidate": "Nyala"}
 
 
-def test_build_signal_content_update_never_includes_location_id():
+def test_build_content_update_never_includes_location_id():
     """locationId isn't produced by build_idmc_signal_input at all — it's
     resolved server-side from lat/lng — so it should never appear here."""
-    assert "locationId" not in build_signal_content_update(_create_input())
+    assert "locationId" not in build_content_update(_create_input())
 
 
 # ── fetch_idu_records: no cross-poll dedup ───────────────────────────────
@@ -578,7 +566,7 @@ def test_displacement_start_date_more_than_180_days_before_publication_is_kept()
 
 
 def test_content_update_carries_the_displacement_dates():
-    update = build_signal_content_update(_build())
+    update = build_content_update(_build())
     assert update["startDate"] == "2026-01-01"
     assert update["startDateAccuracy"] == "DAY"
     assert update["endDate"] == "2026-01-05"
@@ -586,7 +574,7 @@ def test_content_update_carries_the_displacement_dates():
 
 
 def test_content_update_clears_a_stored_end_date_when_the_displacement_end_date_is_unusable():
-    update = build_signal_content_update(_build_with_llm_dates(_LLM_DATES, displacement_end_date="later"))
+    update = build_content_update(_build_with_llm_dates(_LLM_DATES, displacement_end_date="later"))
     assert update["startDate"] == "2026-01-01"
     assert update["endDate"] is None
     assert update["endDateAccuracy"] is None
