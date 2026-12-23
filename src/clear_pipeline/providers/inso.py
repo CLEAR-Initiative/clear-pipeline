@@ -26,6 +26,10 @@ logger = logging.getLogger(__name__)
 
 ID_PREFIX = "inso:"
 
+CONTENT_UPDATE_FIELDS = (
+    "title", "description", "startDate", "startDateAccuracy", "endDate", "endDateAccuracy", "countryIds", "rawS3Key",
+)
+
 __all__ = [
     "EMAIL_PROMPT_VERSION",
     "EmailAnswer",
@@ -33,7 +37,6 @@ __all__ = [
     "InsoParseError",
     "InsoReport",
     "build_inso_signal_inputs",
-    "build_signal_content_update",
     "casualties",
     "check_count",
     "classify_record",
@@ -72,8 +75,6 @@ _NONE_STATED = re.compile(
 _INITIAL_REPORT = re.compile(r"^(?:initial report|rapport initial)\s*:?\s*$", re.IGNORECASE | re.MULTILINE)
 _CORRECTION_SUFFIX = "-C"
 _SUPERSEDED_TYPES = ("REPORT", "REPORT_CORRECTION")
-KEEP = "keep"
-RETRACT = "retract"
 
 
 class InsoParseError(ValueError):
@@ -393,18 +394,6 @@ def content_hash(raw_data: object) -> str:
     return hashlib.sha256(json.dumps(raw_data, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def build_signal_content_update(signal_input: dict, *, retracted: bool) -> dict:
-    update = {
-        key: signal_input[key]
-        for key in (
-            "sourceId", "externalId", "rawData", "title", "description",
-            "startDate", "startDateAccuracy", "endDate", "endDateAccuracy", "countryIds", "rawS3Key",
-        )
-        if signal_input.get(key) is not None
-    }
-    return {**update, "contentHash": signal_input["contentHash"], "retracted": retracted}
-
-
 def group_member(external_id: str, raw_data: dict | None) -> dict | None:
     report = (raw_data or {}).get("report") or {}
     serial = report.get("serial")
@@ -421,9 +410,10 @@ def other_message_ids(stored: list[dict], message_id: str | None) -> list[str]:
     return sorted({signal["rawData"]["report"]["message_id"] for signal in stored} - {message_id})
 
 
-def resolve_group(members: list[dict]) -> dict[str, str]:
-    corrected = any(m["correction"] for m in members)
-    return {m["externalId"]: (RETRACT if corrected and not m["correction"] else KEEP) for m in members}
+def resolve_group(members: list[dict]) -> set[str]:
+    if not any(m["correction"] for m in members):
+        return set()
+    return {m["externalId"] for m in members if not m["correction"]}
 
 
 def _level3_codes() -> dict[str, list[str]]:

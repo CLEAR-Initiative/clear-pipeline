@@ -14,7 +14,6 @@ from clear_pipeline.defs.gx_pipeline.sources import SudanWitnessGXSource
 from clear_pipeline.defs.signals.connectors import SudanWitnessConnector
 from clear_pipeline.providers import sudan_witness
 from clear_pipeline.providers.sudan_witness import (
-    build_signal_content_update,
     build_sudan_witness_signal_input,
     fetch_sudan_witness_records,
     parse_feature,
@@ -158,7 +157,7 @@ def test_coordinates_are_omitted_when_missing():
 
 def test_content_update_reuses_the_create_payload():
     signal_input = build_sudan_witness_signal_input(_record(), "s")
-    update = build_signal_content_update(signal_input, retracted=False)
+    update = SudanWitnessGXSource().content_update_input(signal_input, retracted=False)
     assert update["externalId"] == "suw:11503"
     assert update["contentHash"] == signal_input["contentHash"]
     assert update["retracted"] is False

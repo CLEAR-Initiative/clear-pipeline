@@ -4,23 +4,28 @@ fixtures, no network/DB — mirrors test_signals_ingest_drain.py's style.
 """
 
 import logging
+from functools import partial
 from unittest.mock import patch
 
 import httpx
 import pytest
 
-from clear_pipeline.providers import idmc
+from clear_pipeline.providers import signal, idmc
 from clear_pipeline.providers.idmc import (
-    KEEP,
-    RETRACT,
     _content_hash,
     _parse_coordinate,
     _parse_event,
     build_idmc_signal_input,
-    build_signal_content_update,
     fetch_idu_records,
     group_member,
     resolve_group,
+)
+
+
+build_signal_content_update = partial(
+    signal.build_signal_content_update,
+    fields=idmc.CONTENT_UPDATE_FIELDS,
+    clearing=idmc.CONTENT_UPDATE_CLEARING,
 )
 
 
@@ -131,9 +136,6 @@ def test_malformed_latitude_discards_valid_longitude_too():
 
 
 # ── group_member / resolve_group: event_id/role supersession ───────────────
-# Group primitives for `<source>_reconcile`, which assembles each group from
-# batch and gold, so competing rows get the same verdict in one poll or a week
-# apart. `resolve_group` takes one group and is total, so a reversal is detectable.
 
 
 def _member(external_id: str, **overrides) -> dict:
@@ -146,14 +148,14 @@ def test_recommended_figure_retracts_triangulation_in_same_group():
     recommended = _member("1", event_id="ev-1", role="Recommended figure")
     triangulation = _member("2", event_id="ev-1", role="Triangulation")
 
-    assert resolve_group([recommended, triangulation]) == {"1": KEEP, "2": RETRACT}
+    assert resolve_group([recommended, triangulation]) == {"2"}
 
 
 def test_one_place_triangulation_group_keeps_only_most_recent():
     older = _member("1", event_id="ev-1", role="Triangulation", created_at="2026-01-01T00:00:00Z")
     newer = _member("2", event_id="ev-1", role="Triangulation", created_at="2026-01-05T00:00:00Z")
 
-    assert resolve_group([older, newer]) == {"1": RETRACT, "2": KEEP}
+    assert resolve_group([older, newer]) == {"1"}
 
 
 def test_triangulation_figures_of_two_places_are_both_kept():
@@ -167,21 +169,21 @@ def test_triangulation_figures_of_two_places_are_both_kept():
     )
     place_a_new = _member("3", event_id="ev-1", role="Triangulation", created_at="2026-11-05T00:00:00Z")
 
-    assert resolve_group([place_a_old, place_b, place_a_new]) == {"1": RETRACT, "2": KEEP, "3": KEEP}
+    assert resolve_group([place_a_old, place_b, place_a_new]) == {"1"}
 
 
 def test_an_empty_role_counts_as_triangulation():
     triangulation = _member("1", event_id="ev-1", role="Triangulation", created_at="2026-01-01T00:00:00Z")
     empty = _member("2", event_id="ev-1", role=None, created_at="2026-01-05T00:00:00Z")
 
-    assert resolve_group([triangulation, empty]) == {"1": RETRACT, "2": KEEP}
+    assert resolve_group([triangulation, empty]) == {"1"}
 
 
 def test_a_role_other_than_recommended_counts_as_triangulation():
     triangulation = _member("1", event_id="ev-1", role="Triangulation", created_at="2026-01-01T00:00:00Z")
     other = _member("2", event_id="ev-1", role="Some other role", created_at="2026-01-05T00:00:00Z")
 
-    assert resolve_group([triangulation, other]) == {"1": RETRACT, "2": KEEP}
+    assert resolve_group([triangulation, other]) == {"1"}
 
 
 def test_row_with_no_event_id_is_not_a_group_member():
@@ -210,15 +212,13 @@ def test_group_member_normalizes_a_null_role():
     assert _member("1", event_id="ev-1", role=None)["role"] == ""
 
 
-def test_resolve_group_is_total_so_a_reversal_is_detectable():
-    """Every member gets a verdict, keepers included, so a caller can spot a
-    retracted row coming back to life."""
+def test_resolve_group_retracts_only_members_of_the_group():
     members = [
         _member("1", event_id="ev-1", role="Recommended figure"),
         _member("2", event_id="ev-1", role="Triangulation"),
         _member("3", event_id="ev-1", role="Some other role"),
     ]
-    assert set(resolve_group(members)) == {"1", "2", "3"}
+    assert resolve_group(members) == {"2", "3"}
 
 
 # ── _content_hash / _round_centroid: coordinate-noise rounding ────────────
@@ -391,8 +391,8 @@ def test_build_signal_content_update_is_keyed_by_natural_key():
 def test_build_signal_content_update_takes_no_signal_id():
     import inspect
 
-    params = inspect.signature(build_signal_content_update).parameters
-    assert list(params) == ["input_data", "retracted"]
+    params = inspect.signature(signal.build_signal_content_update).parameters
+    assert not {"id", "signalId"} & set(params)
     assert params["retracted"].kind is inspect.Parameter.KEYWORD_ONLY
 
 
@@ -420,14 +420,13 @@ def test_content_hash_ignores_raw_s3_key():
 
 
 def test_build_signal_content_update_omits_absent_optional_fields():
-    """lat/lng/geoparsedData stay absent when not in input_data — an absent
-    key leaves that column alone, sending None would null it out. url (like
-    title/description/severity) always syncs to the latest value instead, so
-    it appears even when absent from input_data."""
     update_input = build_signal_content_update(_create_input(description=None))
-    assert update_input["url"] is None
     for absent_field in ("lat", "lng", "geoparsedData"):
         assert absent_field not in update_input
+
+
+def test_content_update_clears_the_url_when_idmc_drops_the_source_url():
+    assert build_signal_content_update(_build(source_url=None))["url"] is None
 
 
 def test_build_signal_content_update_carries_present_optional_fields():

@@ -38,9 +38,6 @@ def gold_pool(source: str) -> str:
 
 GX_RETRY_POLICY = dg.RetryPolicy(max_retries=2, delay=30, backoff=dg.Backoff.EXPONENTIAL)
 
-_RETRACT = "retract"
-
-
 class BronzeConfig(dg.Config):
     replay: bool = Field(
         default=False,
@@ -711,14 +708,14 @@ def build_gx_source_assets(source: GXSource) -> list:
             if member is not None:
                 members_by_group.setdefault(member["groupKey"], []).append(member)
 
-        verdicts: dict[str, str] = {}
+        to_retract: set[str] = set()
         for members in members_by_group.values():
-            verdicts.update(resolve_group(members))
+            to_retract |= resolve_group(members)
 
         changed: list[dict] = []
         for gold_row in gold_rows:
             ext_id = gold_row["externalId"]
-            should_retract = verdicts.get(ext_id) == _RETRACT
+            should_retract = ext_id in to_retract
             fresh_signal_input = batch_signal_inputs.get(ext_id)
             retracted_changed = bool(gold_row.get("retracted")) != should_retract
             if not retracted_changed and fresh_signal_input is None:
@@ -732,7 +729,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         if changed:
             iceberg_signals.upsert_signals(signals_table, changed)
 
-        keep_mask = [verdicts.get(ext_id) != _RETRACT for ext_id in df["externalId"]]
+        keep_mask = [ext_id not in to_retract for ext_id in df["externalId"]]
         df["groupKey"] = [
             (batch_members[ext_id]["groupKey"] if ext_id in batch_members else None)
             for ext_id in df["externalId"]

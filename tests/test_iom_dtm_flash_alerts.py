@@ -1,6 +1,7 @@
 """IOM DTM Flash Alerts: external-id parsing, bronze (S3 blob) vs silver (rawData), drain location."""
 
 import json
+from functools import partial
 from unittest.mock import patch
 
 import httpx
@@ -12,14 +13,18 @@ from clear_pipeline.defs.signals.connectors import (
     LocatingSource,
     SignalView,
 )
+from clear_pipeline.providers import signal, iom_dtm_flash_alerts
 from clear_pipeline.providers.llm import LLMUnavailableError
 from clear_pipeline.providers.location import LocationsUnavailableError, PlacedBy, Placement
 from clear_pipeline.providers.iom_dtm_flash_alerts import (
     _extract_external_id_from_report_file,
     build_iom_dtm_flash_alert_signal_input,
-    build_signal_content_update,
     fetch_iom_dtm_flash_alerts,
     parse_record,
+)
+
+build_signal_content_update = partial(
+    signal.build_signal_content_update, fields=iom_dtm_flash_alerts.CONTENT_UPDATE_FIELDS,
 )
 
 

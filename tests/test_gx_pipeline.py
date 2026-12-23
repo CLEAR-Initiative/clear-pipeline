@@ -99,10 +99,10 @@ def test_idmc_source_group_hooks_delegate_to_provider():
         patch("clear_pipeline.defs.gx_pipeline.sources.idmc.resolve_group") as mock_resolve,
     ):
         mock_member.return_value = {"externalId": "1"}
-        mock_resolve.return_value = {"1": "keep"}
+        mock_resolve.return_value = {"1"}
         source = IDMCGXSource()
         assert source.group_member("1", {"event_id": "ev-1"}) == {"externalId": "1"}
-        assert source.resolve_group([{"externalId": "1"}]) == {"1": "keep"}
+        assert source.resolve_group([{"externalId": "1"}]) == {"1"}
     mock_member.assert_called_once_with("1", {"event_id": "ev-1"})
     mock_resolve.assert_called_once_with([{"externalId": "1"}])
 

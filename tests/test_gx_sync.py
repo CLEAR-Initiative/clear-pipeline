@@ -100,7 +100,7 @@ class HookedSource(GroupingFakeSource):
         return record["hash"]
 
     def content_update_input(self, signal_input, *, retracted):
-        return idmc.build_signal_content_update(signal_input, retracted=retracted)
+        return IDMCGXSource().content_update_input(signal_input, retracted=retracted)
 
 
 class Harness:
@@ -633,9 +633,14 @@ def test_push_state_survives_a_rerun_through_gold(h):
 def test_idmc_sync_hooks_delegate_to_provider():
     src = IDMCGXSource()
     assert src.content_hash({"content_hash": "abc"}) == "abc"
-    with patch("clear_pipeline.defs.gx_pipeline.sources.idmc.build_signal_content_update") as build:
+    with patch("clear_pipeline.defs.gx_pipeline.sources.build_signal_content_update") as build:
         src.content_update_input({"x": 1}, retracted=True)
-    build.assert_called_once_with({"x": 1}, retracted=True)
+    build.assert_called_once_with(
+        {"x": 1},
+        idmc.CONTENT_UPDATE_FIELDS,
+        clearing=idmc.CONTENT_UPDATE_CLEARING,
+        retracted=True,
+    )
 
 
 def test_only_idmc_defines_sync_hooks():

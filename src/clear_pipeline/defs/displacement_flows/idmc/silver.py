@@ -8,7 +8,7 @@ from clear_pipeline.defs.displacement_flows.schemas import SCHEMA, LocationList
 from clear_pipeline.defs.gx_pipeline.signal_ids import mint
 from clear_pipeline.defs.iceberg_catalog import ensure_table, overwrite
 from clear_pipeline.defs.signals import lake
-from clear_pipeline.providers.idmc import ID_PREFIX, KEEP, _parse_coordinate, group_member, resolve_group
+from clear_pipeline.providers.idmc import ID_PREFIX, _parse_coordinate, group_member, resolve_group
 from clear_pipeline.signals.config import settings
 
 RAW_PREFIX = f"raw/{settings.idmc_source_name}/"
@@ -77,7 +77,7 @@ def latest_revisions(stored: list[tuple[datetime, dict]]) -> set[tuple[str, str]
         else:
             events[member["groupKey"]].append(member)
     for members in events.values():
-        kept |= {idu_id for idu_id, verdict in resolve_group(members).items() if verdict == KEEP}
+        kept |= {m["externalId"] for m in members} - resolve_group(members)
     return {(r["idu_id"], r["content_hash"]) for r in newest.values() if r["idu_id"] in kept}
 
 
