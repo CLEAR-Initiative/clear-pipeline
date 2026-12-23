@@ -147,7 +147,7 @@ Branching, CI, review and ticket tracking are in [CONTRIBUTING.md](CONTRIBUTING.
   |---|---|
   | `translate_job`, `*_ingest`, `location_metadata_usgs` | 30 min |
   | `drain_analysis_requests_job`, `drain_analysis_automations_job`, `ground_hotline_enrich_job`, `ground_transcribe_job` | 15 min |
-  | `inso_pdf_job` | 50 min |
+  | `<source>_pdf_job` (mailbox sources) | 50 min |
   | `drain_tasks_job`, `<source>_gx` (signal sources) | 60 min |
   | `location_metadata_daily`, `location_metadata_monthly` | 2 h |
   | `classify_group_job` | 3 h |

@@ -1,54 +1,100 @@
+import base64
+import json
 import subprocess
 import sys
+from collections.abc import Mapping
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
 from html import escape
+from html.parser import HTMLParser
 from typing import cast
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from clear_pipeline.defs.gx_pipeline.mailbox_files import content_id, message_leaves, part_content, part_html
 
-__all__ = ["RenderFailed", "message_pdf", "render_pdf"]
+__all__ = ["RenderFailed", "message_pdf", "render_pdf", "web_image_urls"]
 
 RENDER_TIMEOUT_SECONDS = 60
 _PDF_PAGE = "@page { size: A4; margin: 1cm }"
+_FORWARDED = "#mail-editor-reference-message-body"
+_ONLY_THE_FORWARDED_EMAIL = (
+    f"body:has({_FORWARDED}) *:not(:has({_FORWARDED})):not({_FORWARDED}):not({_FORWARDED} *) {{ display: none }}"
+)
 
 
 class RenderFailed(Exception):
     ...
 
 
-def message_pdf(raw: bytes) -> bytes:
-    from weasyprint import CSS, HTML
-    from weasyprint.urls import URLFetcher, URLFetcherResponse
+class _ImageSources(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.urls: list[str] = []
 
-    message = BytesParser(policy=policy.default).parsebytes(raw)
+    def handle_starttag(self, tag, attrs):
+        src = dict(attrs).get("src") if tag == "img" else None
+        if src:
+            self.urls.append(src)
+
+
+def _html(message: EmailMessage) -> tuple[str, EmailMessage]:
     body = cast("EmailMessage | None", message.get_body(preferencelist=("html", "plain")))
     if body is None:
         raise ValueError("no text/html or text/plain part")
     html = part_html(body)
     if body.get_content_type() == "text/plain":
         html = f'<pre style="white-space: pre-wrap">{escape(html)}</pre>'
+    return html, body
+
+
+def web_image_urls(raw: bytes, hosts: frozenset[str]) -> list[str]:
+    if not hosts:
+        return []
+    html, body = _html(BytesParser(policy=policy.default).parsebytes(raw))
+    if body.get_content_type() != "text/html":
+        return []
+    sources = _ImageSources()
+    sources.feed(html)
+    return [
+        url for url in dict.fromkeys(sources.urls)
+        if urlsplit(url).scheme == "https" and urlsplit(url).hostname in hosts
+    ]
+
+
+def message_pdf(raw: bytes, images: Mapping[str, tuple[str, bytes]] | None = None) -> bytes:
+    from weasyprint import CSS, HTML
+    from weasyprint.urls import URLFetcher, URLFetcherResponse
+
+    message = BytesParser(policy=policy.default).parsebytes(raw)
+    html, _ = _html(message)
     parts = {content_id(part): part for part in message_leaves(message)}
+    downloaded = dict(images or {})
 
     class EmbeddedOnlyFetcher(URLFetcher):
         def fetch(self, url, headers=None):
             if url.lower().startswith("cid:"):
                 part = parts[unquote(url[4:])]
                 return URLFetcherResponse(url, part_content(part), {"Content-Type": part.get_content_type()})
+            if url in downloaded:
+                image_type, content = downloaded[url]
+                return URLFetcherResponse(url, content, {"Content-Type": image_type})
             return super().fetch(url, headers)
 
     fetcher = EmbeddedOnlyFetcher(allowed_protocols=("data",))
     return HTML(string=html, url_fetcher=fetcher, media_type="screen").write_pdf(
-        stylesheets=[CSS(string=_PDF_PAGE)], presentational_hints=True,
+        stylesheets=[CSS(string=_PDF_PAGE), CSS(string=_ONLY_THE_FORWARDED_EMAIL)], presentational_hints=True,
     )
 
 
-def render_pdf(raw: bytes) -> bytes:
+def render_pdf(raw: bytes, images: Mapping[str, tuple[str, bytes]] | None = None) -> bytes:
+    request = json.dumps({
+        "raw": base64.b64encode(raw).decode(),
+        "images": {url: [image_type, base64.b64encode(content).decode()] for url, (image_type, content) in (images or {}).items()},
+    }).encode()
     try:
         child = subprocess.run(
-            [sys.executable, "-m", __name__], input=raw, capture_output=True, timeout=RENDER_TIMEOUT_SECONDS, env={},
+            [sys.executable, "-m", __name__], input=request, capture_output=True, timeout=RENDER_TIMEOUT_SECONDS, env={},
         )
     except subprocess.TimeoutExpired as e:
         raise RenderFailed(f"stopped after {e.timeout} seconds") from e
@@ -59,4 +105,8 @@ def render_pdf(raw: bytes) -> bytes:
 
 
 if __name__ == "__main__":
-    sys.stdout.buffer.write(message_pdf(sys.stdin.buffer.read()))
+    received = json.loads(sys.stdin.buffer.read())
+    sys.stdout.buffer.write(message_pdf(
+        base64.b64decode(received["raw"]),
+        {url: (image_type, base64.b64decode(content)) for url, (image_type, content) in received["images"].items()},
+    ))

@@ -8,7 +8,7 @@ import pdfplumber
 import pytest
 
 from clear_pipeline.defs.gx_pipeline import mailbox_pdf
-from clear_pipeline.defs.gx_pipeline.mailbox_pdf import RenderFailed, message_pdf, render_pdf
+from clear_pipeline.defs.gx_pipeline.mailbox_pdf import RenderFailed, message_pdf, render_pdf, web_image_urls
 from tests.test_inso_gx import _eml
 from tests.test_mailbox_gx import _email, _png
 
@@ -39,6 +39,39 @@ def test_an_email_that_crashes_pango_stops_only_its_render_process(pango, spacin
 def test_a_failed_render_gives_its_reason(pango):
     with pytest.raises(RenderFailed, match="exit status 1: ValueError: no text/html or text/plain part"):
         render_pdf(b"From: a@b.example\nContent-Type: image/png\n\nx")
+
+
+def test_the_render_process_shows_the_downloaded_images(pango):
+    url = "https://mcusercontent.com/abc/map.png"
+    raw = _email(f'<p>Body</p><img src="{url}">')
+    assert _read(render_pdf(raw, {url: ("image/png", _png(64, 42))})) == ("Body", 1)
+
+
+def test_a_web_image_that_was_not_downloaded_is_left_out(pango):
+    raw = _email('<p>Body</p><img src="https://mcusercontent.com/abc/map.png">')
+    with patch.object(socket, "create_connection") as connect:
+        assert _read(message_pdf(raw, {})) == ("Body", 0)
+    connect.assert_not_called()
+
+
+def test_only_the_original_email_of_an_outlook_forward_is_shown(pango):
+    html = (
+        "<div>Forwarder note</div><div id='mail-editor-reference-message-container'>"
+        "<div><b>From:</b> sender<br><b>To:</b> forwarder</div>"
+        "<div id='mail-editor-reference-message-body'><p>Original <b>report</b></p><table><tr><td>cell</td></tr></table></div>"
+        "</div>"
+    )
+    assert _read(message_pdf(_email(html))) == ("Original report\ncell", 0)
+
+
+def test_the_web_images_are_the_https_ones_of_the_given_hosts_once_each():
+    html = (
+        '<img src="https://mcusercontent.com/a.png"><img src="https://mcusercontent.com/a.png">'
+        '<img src="http://mcusercontent.com/b.png"><img src="https://us.list-manage.com/open">'
+        '<img src="https://mcusercontent.com.evil.example/c.png"><img src="cid:x">'
+    )
+    assert web_image_urls(_email(html), frozenset({"mcusercontent.com"})) == ["https://mcusercontent.com/a.png"]
+    assert web_image_urls(_email(html), frozenset()) == []
 
 
 def test_a_render_that_hangs_is_stopped():
