@@ -122,7 +122,7 @@ def test_a_newsletter_image_from_mailchimp_is_stored_beside_the_email_and_shown_
     s3 = FakeS3()
     _newsletter(s3, (
         f'<img src="{MAP}"><img src="{LOGO}"><img src="{PIXEL}"><img src="{ICON}"><img src="https://example.org/x.png">'
-        '<table id="templateFooter"><tr><td><img src="https://mcusercontent.com/abc/footer-logo.png"></td></tr></table>'
+        '<table class="mcnFollowBlock"><tr><td><img src="https://mcusercontent.com/abc/facebook.png"></td></tr></table>'
     ))
     result = _materialize(s3, "iom_dtm_newsletter", images={MAP: b"map", LOGO: b"logo"})
     assert result == {"rendered": 1, "rendered_with": [{MAP: ("image/png", b"map"), LOGO: ("image/png", b"logo")}]}

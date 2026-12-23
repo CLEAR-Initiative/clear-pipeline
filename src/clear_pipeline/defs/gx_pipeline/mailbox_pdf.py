@@ -45,7 +45,9 @@ class _ImageSources(HTMLParser):
             self.urls.append(values["src"])
         if tag in _VOID_TAGS:
             return
-        if self._left_out_at is None and values.get("id") in self.left_out:
+        marks = {f"#{values['id']}"} if values.get("id") else set()
+        marks |= {f".{name}" for name in (values.get("class") or "").split()}
+        if self._left_out_at is None and marks & self.left_out:
             self._left_out_at = len(self._open)
         self._open.append(tag)
 
@@ -58,7 +60,7 @@ class _ImageSources(HTMLParser):
 
 
 def _left_out_css(left_out: frozenset[str]) -> str:
-    return f"{', '.join(f'#{id_}' for id_ in sorted(left_out))} {{ display: none }}" if left_out else ""
+    return f"{', '.join(sorted(left_out))} {{ display: none }}" if left_out else ""
 
 
 def _html(message: EmailMessage) -> tuple[str, EmailMessage]:

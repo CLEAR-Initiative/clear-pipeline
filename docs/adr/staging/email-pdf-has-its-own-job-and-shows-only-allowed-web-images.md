@@ -41,10 +41,11 @@ evidence.
   no redirect, stops at 5 MB and keeps only a PNG, JPEG or GIF image. Mailchimp's
   open-tracking host is not on the list, so the sender never learns that the email
   was opened. The URLs come from an email that passed the sender and DKIM check.
-- **No footer.** A source can list the ids of parts that the PDF leaves out
-  (`pdf_left_out_ids`). The newsletter leaves out Mailchimp's `templateFooter` and
-  `canspamBarWrapper`: social icons, logo, address and unsubscribe links. Their
-  images are not downloaded.
+- **No social icons.** A source can list the parts, by `#id` or `.class`, that
+  the PDF leaves out (`pdf_left_out`). The newsletter leaves out Mailchimp's
+  social block (`.mcnFollowBlock`) and its own bar (`#canspamBarWrapper`), and
+  their images are not downloaded. The rest of the footer stays, with IOM's
+  copyright notice, so the stored copy says whose content it is.
 - **Mailchimp image blocks are plain blocks.** WeasyPrint draws the text that
   follows over an image when a page break falls in the nested tables of a
   Mailchimp image block. The rule matches only Mailchimp's class names.

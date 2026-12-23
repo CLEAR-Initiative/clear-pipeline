@@ -467,7 +467,7 @@ class IOMDTMFlashAlertsGXSource:
 class MailboxGXSource(ABC):
     raw_format: ClassVar[tuple[str, str]] = ("eml", "message/rfc822")
     pdf_image_hosts: ClassVar[frozenset[str]] = frozenset()
-    pdf_left_out_ids: ClassVar[frozenset[str]] = frozenset()
+    pdf_left_out: ClassVar[frozenset[str]] = frozenset()
     poll_default_status: ClassVar[dg.DefaultSensorStatus] = dg.DefaultSensorStatus.STOPPED
     _pending_cursor: tuple[int, int] | None = field(default=None, init=False, repr=False)
     _countries: list[dict] | None = field(default=None, init=False, repr=False)
@@ -676,7 +676,7 @@ class InsoGXSource(MailboxGXSource):
 class IomDtmNewsletterGXSource(MailboxGXSource):
     poll_interval_minutes: int = settings.iom_dtm_newsletter_poll_interval_minutes
     pdf_image_hosts: ClassVar[frozenset[str]] = frozenset({"mcusercontent.com"})
-    pdf_left_out_ids: ClassVar[frozenset[str]] = frozenset({"templateFooter", "canspamBarWrapper"})
+    pdf_left_out: ClassVar[frozenset[str]] = frozenset({".mcnFollowBlock", "#canspamBarWrapper"})
     extraction_version: str = iom_dtm_newsletter.NEWSLETTER_PROMPT_VERSION
 
     id_prefix = iom_dtm_newsletter.ID_PREFIX
