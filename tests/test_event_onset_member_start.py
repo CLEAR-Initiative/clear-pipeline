@@ -24,8 +24,12 @@ def test_the_earliest_signal_start_date_wins():
     assert ev._event_onset([_member(3), _member(9)], reference_ts=_REF) == _member(9)["startDate"]
 
 
-def test_a_signal_start_date_beats_an_earlier_text_or_llm_date():
-    assert ev._event_onset([_member(6)], _day(11), _day(12), reference_ts=_REF) == _member(6)["startDate"]
+def test_an_earlier_text_or_llm_date_beats_a_signal_start_date():
+    assert ev._event_onset([_member(6)], _day(11), _day(12), reference_ts=_REF) == _day(12)
+
+
+def test_a_signal_start_date_beats_a_later_text_or_llm_date():
+    assert ev._event_onset([_member(6)], _day(3), _day(4), reference_ts=_REF) == _member(6)["startDate"]
 
 
 def test_the_text_and_llm_dates_are_used_when_no_signal_has_a_start_date():
@@ -98,20 +102,28 @@ def grouping(monkeypatch):
     return SimpleNamespace(run=run, now=now)
 
 
-def test_a_new_event_starts_on_its_signal_start_date(grouping):
+def test_a_new_event_starts_on_its_signal_start_date_when_it_is_the_earliest(grouping):
     start = grouping.now - timedelta(days=6)
 
-    payload = grouping.run(start=start, llm=grouping.now - timedelta(days=11))
+    payload = grouping.run(start=start, llm=grouping.now - timedelta(days=4))
 
     assert payload["startedAt"] == start.isoformat()
 
 
-def test_a_joining_signal_moves_the_start_to_its_start_date(grouping):
+def test_a_new_event_starts_on_an_earlier_llm_date(grouping):
+    llm = grouping.now - timedelta(days=11)
+
+    payload = grouping.run(start=grouping.now - timedelta(days=6), llm=llm)
+
+    assert payload["startedAt"] == llm.date().isoformat()
+
+
+def test_a_joining_signal_moves_the_start_to_its_earlier_start_date(grouping):
     start = grouping.now - timedelta(days=6)
 
     payload = grouping.run(
         start=start,
-        llm=grouping.now - timedelta(days=11),
+        llm=grouping.now - timedelta(days=4),
         stored=grouping.now - timedelta(days=3),
     )
 

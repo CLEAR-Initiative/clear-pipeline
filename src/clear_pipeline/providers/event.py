@@ -355,9 +355,7 @@ def _event_onset(
         for m in members
         if m.get("startDate") and m.get("startDateAccuracy") == "DAY"
     ]
-    return earliest_onset_iso(*dated, reference_ts=reference_ts) or earliest_onset_iso(
-        *estimates, reference_ts=reference_ts
-    )
+    return earliest_onset_iso(*dated, *estimates, reference_ts=reference_ts)
 
 
 def _open_by_event_date(events: list[dict], now: datetime | None = None) -> list[dict]:
