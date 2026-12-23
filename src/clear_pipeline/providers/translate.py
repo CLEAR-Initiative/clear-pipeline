@@ -762,6 +762,7 @@ def _translate_bulk_and_upsert(
     outcomes: dict[str, str] = {}  # locale → TRANSLATED | RETRY | UNPARSEABLE
     attempt: int | None = None  # counted once per entity, on its first unusable reply
     attempt_lock = threading.Lock()
+    timeouts: list[BaseException] = []
 
     def failed_attempt() -> int:
         nonlocal attempt
@@ -819,16 +820,22 @@ def _translate_bulk_and_upsert(
                     "[TRANSLATE] %s %s: %s timed out — %s",
                     entity_type, entity_id, ", ".join(locales), exc,
                 )
-                skipped = [*calls]
+                timeouts.append(exc)
+                timed_out = set(locales)
+                skipped = [call for call in calls if timed_out.intersection(call[0])]
+                kept = [call for call in calls if not timed_out.intersection(call[0])]
                 calls.clear()
+                calls.extend(kept)
                 for locale in locales:
                     failed[locale].update(dict.fromkeys(fields, _TIMED_OUT))
                 for later_locales, later_fields, _ in skipped:
                     for locale in later_locales:
                         for field in later_fields:
                             failed[locale].setdefault(field, _NOT_TRIED)
-                finish(sorted({*locales, *(loc for later, _, _ in skipped for loc in later)}))
-                break
+                touched = timed_out.union(loc for later, _, _ in skipped for loc in later)
+                still_running = {loc for later_locales, _, _ in calls for loc in later_locales}
+                finish(sorted(touched - still_running))
+                continue
             if translated is None and truncated:
                 smaller = _split_call(locales, fields)
                 if smaller:
@@ -932,9 +939,12 @@ def _translate_bulk_and_upsert(
             "[TRANSLATE] %s %s: not translated — %s (attempt %d of %d, left queued)",
             entity_type, entity_id, summary(RETRY), attempt, _MAX_ATTEMPTS,
         )
+    else:
+        _reset_attempts(entity_type, entity_id)
+    if timeouts:
+        raise timeouts[0]
+    if retrying:
         return RETRY
-
-    _reset_attempts(entity_type, entity_id)
     if dropped:
         return UNPARSEABLE
     logger.info(
