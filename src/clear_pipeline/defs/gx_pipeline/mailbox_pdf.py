@@ -18,6 +18,9 @@ __all__ = ["RenderFailed", "message_pdf", "render_pdf", "web_image_urls"]
 RENDER_TIMEOUT_SECONDS = 60
 _VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"})
 _PDF_PAGE = "@page { size: A4; margin: 1cm }"
+_MAILCHIMP_IMAGE_BLOCKS = (
+    ".mcnImageBlock, .mcnImageBlock > tbody, .mcnImageBlock > tbody > tr, .mcnImageBlockInner { display: block }"
+)
 _FORWARDED = "#mail-editor-reference-message-body"
 _ONLY_THE_FORWARDED_EMAIL = (
     f"body:has({_FORWARDED}) *:not(:has({_FORWARDED})):not({_FORWARDED}):not({_FORWARDED} *) {{ display: none }}"
@@ -105,7 +108,10 @@ def message_pdf(
 
     fetcher = EmbeddedOnlyFetcher(allowed_protocols=("data",))
     return HTML(string=html, url_fetcher=fetcher, media_type="screen").write_pdf(
-        stylesheets=[CSS(string=_PDF_PAGE), CSS(string=_ONLY_THE_FORWARDED_EMAIL), CSS(string=_left_out_css(left_out))],
+        stylesheets=[
+            CSS(string=_PDF_PAGE), CSS(string=_MAILCHIMP_IMAGE_BLOCKS), CSS(string=_ONLY_THE_FORWARDED_EMAIL),
+            CSS(string=_left_out_css(left_out)),
+        ],
         presentational_hints=True,
     )
 

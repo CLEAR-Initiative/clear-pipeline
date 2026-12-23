@@ -45,6 +45,9 @@ evidence.
   (`pdf_left_out_ids`). The newsletter leaves out Mailchimp's `templateFooter` and
   `canspamBarWrapper`: social icons, logo, address and unsubscribe links. Their
   images are not downloaded.
+- **Mailchimp image blocks are plain blocks.** WeasyPrint draws the text that
+  follows over an image when a page break falls in the nested tables of a
+  Mailchimp image block. The rule matches only Mailchimp's class names.
 - **Images are stored beside the email.** Each image goes under the email's
   `files/` folder, with its URL in the sidecar, so the PDF keeps it when Mailchimp
   deletes it, and a later run does not download it again. The render reads the
