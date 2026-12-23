@@ -66,17 +66,27 @@ def _materialize(s3, source: str = "inso", *, unreadable: bytes | None = None, a
 @pytest.mark.parametrize("name", [
     pytest.param("02_single_incident", id="report"),
     pytest.param("12_weekly_list", id="weekly-list"),
+])
+def test_each_email_in_bronze_gets_one_pdf_under_its_country_and_the_email_type(h, name):
+    h.folder.add(name)
+    h.run()
+    assert _materialize(h.s3) == {"rendered": 1, "rendered_with": [{}]}
+    assert _pdfs(h.s3) == {f"inso/pdfs/sdn/email/{_sha(name)}/{_sha(name)}.pdf": b"%PDF-" + _eml(name)}
+    assert _materialize(h.s3) == {"rendered_with": []}
+
+
+@pytest.mark.parametrize("name", [
     pytest.param("05_missing_serial", id="quarantined-at-extract"),
     pytest.param("06_unknown_country", id="quarantined-at-silver"),
 ])
-def test_each_email_in_bronze_gets_one_pdf_named_by_its_day_and_sha(h, name):
+def test_a_quarantined_email_gets_its_pdf_once_it_leaves_quarantine(h, name):
     h.folder.add(name)
     h.run()
-    (raw_key,) = [k for k in h.s3.objects if k.startswith("raw/") and k.endswith(f"/{_sha(name)}.eml")]
-    day = raw_key.split("/")[2]
-    assert _materialize(h.s3) == {"rendered": 1, "rendered_with": [{}]}
-    assert _pdfs(h.s3) == {f"inso/pdfs/{day}/{_sha(name)}.pdf": b"%PDF-" + _eml(name)}
+    (held,) = [k for k in h.s3.objects if k.startswith("quarantine/inso/") and k.endswith(f"/{_sha(name)}.eml")]
     assert _materialize(h.s3) == {"rendered_with": []}
+    del h.s3.objects[held]
+    assert _materialize(h.s3) == {"rendered": 1, "rendered_with": [{}]}
+    assert list(_pdfs(h.s3)) == [f"inso/pdfs/sdn/email/{_sha(name)}/{_sha(name)}.pdf"]
 
 
 def test_an_email_attached_to_an_email_gets_no_pdf(h):
@@ -122,7 +132,7 @@ def test_the_images_a_render_asks_for_are_stored_beside_the_email_and_shown_in_a
     result = _materialize(s3, "iom_dtm_newsletter", asks=[MAP, LOGO], images={MAP: b"map", LOGO: b"logo"})
     assert result == {"rendered": 1, "rendered_with": [{}, {MAP: WebImage("image/png", b"map"), LOGO: WebImage("image/png", b"logo")}]}
     assert sorted(_stored_images(s3).values()) == [b"logo", b"map"]
-    assert list(_pdfs(s3, "iom_dtm_newsletter")) == ["iom_dtm_newsletter/pdfs/2026-12-09/abc.pdf"]
+    assert list(_pdfs(s3, "iom_dtm_newsletter")) == ["iom_dtm_newsletter/pdfs/sdn/email/abc/abc.pdf"]
 
 
 def test_an_image_host_that_is_down_holds_the_pdf_and_the_next_run_reuses_the_stored_images():

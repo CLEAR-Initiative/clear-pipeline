@@ -11,8 +11,10 @@ from clear_pipeline.defs.gx_pipeline.mailbox_pdf import RenderFailed, WebImage, 
 from clear_pipeline.defs.gx_pipeline.sources import GX_SOURCES, MailboxGXSource
 from clear_pipeline.defs.run_limits import max_runtime_tags
 from clear_pipeline.defs.signals import lake
+from clear_pipeline.providers.kb_sources import paths
 from clear_pipeline.signals.config import settings
 
+PDF_FORMAT_SLUG = "email"
 MAX_IMAGE_BYTES = 5_000_000
 IMAGE_TIMEOUT_SECONDS = 20
 IMAGE_TYPES = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif"}
@@ -59,6 +61,10 @@ class Images:
     host_down: bool = False
 
 
+def _email_sha(raw_key: str) -> str:
+    return raw_key.rsplit("/", 1)[-1].removesuffix(".eml")
+
+
 def _stored_images(s3, bucket: str, raw_key: str) -> dict[str, WebImage]:
     keys = set(lake.list_keys(s3, bucket, lake.files_prefix(raw_key)))
     stored = {}
@@ -73,16 +79,19 @@ def _stored_images(s3, bucket: str, raw_key: str) -> dict[str, WebImage]:
 
 def build_email_pdf_defs(source: MailboxGXSource) -> list:
     src = source.source
-    raw_prefix, pdf_prefix = f"raw/{src}/", f"{src}/pdfs/"
+    raw_prefix, pdf_prefix = f"raw/{src}/", paths.pdf_prefix(src, source.pdf_iso3, PDF_FORMAT_SLUG)
 
     def pdf_key(raw_key: str) -> str:
-        return f"{pdf_prefix}{raw_key.removeprefix(raw_prefix).removesuffix('.eml')}.pdf"
+        sha = _email_sha(raw_key)
+        return paths.pdf_key(src, source.pdf_iso3, PDF_FORMAT_SLUG, sha, f"{sha}.pdf")
 
     def emails_without_pdf(s3, bucket: str) -> list[str]:
         with_pdf = set(lake.list_keys(s3, bucket, pdf_prefix))
+        quarantined = set(lake.list_keys(s3, bucket, f"quarantine/{src}/"))
         return [
             key for key in lake.list_keys(s3, bucket, raw_prefix)
             if key.endswith(".eml") and not lake.is_file_key(key) and pdf_key(key) not in with_pdf
+            and key.replace("raw/", "quarantine/", 1) not in quarantined
         ]
 
     def download(context, s3, bucket: str, raw_key: str, urls: list[str], images: Images) -> None:
@@ -99,7 +108,7 @@ def build_email_pdf_defs(source: MailboxGXSource) -> list:
                 continue
             lake.write_file(
                 s3, bucket, raw_key, image.content, sha256=hashlib.sha256(image.content).hexdigest(), filename=None,
-                content_type=image.content_type, meta={"emailSha256": raw_key.rsplit("/", 1)[-1].removesuffix(".eml"), "sourceUrl": url},
+                content_type=image.content_type, meta={"emailSha256": _email_sha(raw_key), "sourceUrl": url},
             )
             images.found[url] = image
 
@@ -111,7 +120,7 @@ def build_email_pdf_defs(source: MailboxGXSource) -> list:
         group_name=f"{src}_gx",
         deps=[f"{src}_bronze"],
         description=(
-            f"Render as a PDF, under S3 {pdf_prefix}, each {src} email in bronze that has no PDF yet. "
+            f"Render as a PDF, under S3 {pdf_prefix}, each {src} email in bronze that has no PDF yet and is not in quarantine. "
             "It has its own job, so it never holds the Signals. "
             "An email that cannot be rendered, or whose image host is down, is logged, counted and tried again by the next run."
         ),

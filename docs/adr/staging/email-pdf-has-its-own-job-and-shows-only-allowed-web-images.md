@@ -9,19 +9,23 @@ Each mailbox source (INSO, the IOM DTM newsletter) has a `<source>_pdf` asset. I
 renders each `.eml` in bronze as a PDF, so that a person can open the email as
 evidence.
 
-- **The path comes from the email alone.** `raw/<source>/<day>/<sha>.eml` becomes
-  `<source>/pdfs/<day>/<sha>.pdf`. This is not ReliefWeb's layout, which holds the
-  country and the document type. For INSO, both come from the LLM answer: a
-  quarantined email has no answer, and the weekly list has no country. So a path
-  with them leaves emails without a PDF. The PDF path can also be built from the
-  `rawS3Key` of a Signal.
+- **ReliefWeb's layout, with a fixed country and type.** `raw/<source>/<day>/<sha>.eml`
+  becomes `<source>/pdfs/sdn/email/<sha>/<sha>.pdf`, built with
+  `kb_sources.paths.pdf_key`, like ReliefWeb's `reliefweb/pdfs/<iso3>/situation-report/`.
+  Each mailbox source gives its country (`pdf_iso3`): INSO's sender and the
+  newsletter cover Sudan only. The type is `email` for both. So the path needs no
+  LLM answer, and the weekly list, which has no answer and no country column, gets
+  a PDF too. When a source covers a second country, its country must come from the
+  email, and this choice changes.
+- **No PDF in quarantine.** An email with a copy under `quarantine/<source>/` gets no
+  PDF. When a replay succeeds, the copy is deleted, and the next run renders the email.
 - **Its own job.** `<source>_pdf` is not a step of `<source>_gx`. All the steps of a run
   share one process, and a Dagster priority ranks only the steps that are ready.
   So when a step waits for a retry, a PDF step in the same run starts before the
   push and can hold the Signals.
 - **S3 is the work list.** Each run renders every email in bronze that has no PDF,
-  so it also renders the emails ingested before this job and the emails that
-  extraction quarantines.
+  so it also renders the emails ingested before this job and the emails that leave
+  quarantine.
 - **One child process for each email.** Pango before 1.58.3 can write past a
   buffer when a text has many font features and spacing (CVE-2026-147323), and
   Debian trixie has no fix. A test email stops the process. Letter spacing, word
