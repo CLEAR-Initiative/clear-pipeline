@@ -1,4 +1,5 @@
 import hashlib
+import io
 from contextlib import contextmanager
 from typing import cast
 from unittest.mock import patch
@@ -6,6 +7,7 @@ from unittest.mock import patch
 import dagster as dg
 import httpx
 import pytest
+from PIL import Image
 
 from clear_pipeline.defs.gx_pipeline import email_pdf
 from clear_pipeline.defs.gx_pipeline.email_pdf import EMAIL_PDF_DEFS, HostDown, ImageMissing, download_image
@@ -165,10 +167,34 @@ def _serve(status: int, body: bytes = b"", headers=None):
     return patch.object(httpx, "stream", side_effect=stream)
 
 
-def test_a_downloaded_image_must_be_a_png_jpeg_or_gif():
-    with _serve(200, _png(4, 4)):
-        assert download_image(MAP) == WebImage("image/png", _png(4, 4))
-    with _serve(200, b"<html>not an image</html>"), pytest.raises(ImageMissing, match="not an image"):
+def _image(fmt: str, width: int = 4, height: int = 4) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), "white").save(out, fmt)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("fmt, content_type", [("PNG", "image/png"), ("JPEG", "image/jpeg")])
+def test_a_downloaded_image_is_stored_as_a_fresh_copy(fmt, content_type):
+    sent = _image(fmt) + b"bytes after the image"
+    with _serve(200, sent):
+        image = download_image(MAP)
+    assert image.content_type == content_type
+    assert image.content != sent
+    with Image.open(io.BytesIO(image.content)) as copy:
+        assert (copy.format, copy.size) == (fmt, (4, 4))
+
+
+@pytest.mark.parametrize("body, reason", [
+    pytest.param(b"<html>not an image</html>", "not an image", id="html"),
+    pytest.param(_image("GIF"), "not a PNG or JPEG image", id="gif"),
+])
+def test_a_downloaded_image_must_be_a_png_or_jpeg(body, reason):
+    with _serve(200, body), pytest.raises(ImageMissing, match=reason):
+        download_image(MAP)
+
+
+def test_a_downloaded_image_stops_past_the_pixel_limit():
+    with patch.object(email_pdf, "MAX_IMAGE_PIXELS", 15), _serve(200, _png(4, 4)), pytest.raises(ImageMissing, match="pixels"):
         download_image(MAP)
 
 

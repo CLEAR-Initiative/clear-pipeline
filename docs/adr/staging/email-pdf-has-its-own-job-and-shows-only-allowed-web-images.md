@@ -59,8 +59,13 @@ evidence.
   shown. INSO allows no host, so it renders once. Mailchimp's open-tracking host
   is not allowed, so the sender never learns that the email was opened.
 - **Download limits.** Only `https`, exact host, no redirect, at most 5 MB, and
-  only a file that Pillow reads as a PNG, JPEG or GIF. The URLs come from an email
-  that passed the sender and DKIM check.
+  only a file that Pillow reads as a PNG or JPEG: the rules of #1965 that Cyril
+  approved for this source. Pillow's `verify()` checks the file, and an image of
+  more than 25 million pixels is refused before it is decoded, as Cyril asked in
+  the review: Pillow's own limit is about 179 million. Pillow's decompression bomb
+  warning is an error. The job stores a fresh copy that Pillow decodes and encodes
+  again, not the bytes it received. The URLs come from an email that passed the
+  sender and DKIM check.
 - **Images are stored beside the email.** Each image goes under the email's
   `files/` folder, with its URL in the sidecar. So the PDF keeps it when Mailchimp
   deletes it, and a later run does not download it again.

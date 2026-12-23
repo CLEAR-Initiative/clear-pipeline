@@ -1,5 +1,6 @@
 import hashlib
 import io
+import warnings
 from dataclasses import dataclass, field
 
 import dagster as dg
@@ -16,8 +17,9 @@ from clear_pipeline.signals.config import settings
 
 PDF_FORMAT_SLUG = "email"
 MAX_IMAGE_BYTES = 5_000_000
+MAX_IMAGE_PIXELS = 25_000_000
 IMAGE_TIMEOUT_SECONDS = 20
-IMAGE_TYPES = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif"}
+IMAGE_TYPES = {"PNG": "image/png", "JPEG": "image/jpeg"}
 GONE_STATUSES = {404, 410}
 
 
@@ -43,15 +45,31 @@ def download_image(url: str) -> WebImage:
                     raise ImageMissing(f"larger than {MAX_IMAGE_BYTES} bytes")
     except httpx.HTTPError as e:
         raise HostDown(f"{type(e).__name__}: {e}") from e
-    try:
-        with Image.open(io.BytesIO(body)) as opened:
-            image_type = IMAGE_TYPES.get(opened.format or "")
-            opened.verify()
-    except Exception as e:
-        raise ImageMissing("not an image") from e
-    if image_type is None:
-        raise ImageMissing("not a PNG, JPEG or GIF image")
-    return WebImage(image_type, bytes(body))
+    return _fresh_copy(bytes(body))
+
+
+def _fresh_copy(body: bytes) -> WebImage:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        try:
+            with Image.open(io.BytesIO(body)) as opened:
+                opened.verify()
+            with Image.open(io.BytesIO(body)) as opened:
+                image_type = IMAGE_TYPES.get(opened.format or "")
+                if image_type is None:
+                    raise ImageMissing("not a PNG or JPEG image")
+                if opened.width * opened.height > MAX_IMAGE_PIXELS:
+                    raise ImageMissing(f"more than {MAX_IMAGE_PIXELS} pixels")
+                opened.load()
+                fresh = io.BytesIO()
+                opened.save(fresh, format=opened.format, **({"quality": "keep"} if opened.format == "JPEG" else {}))
+        except ImageMissing:
+            raise
+        except (Image.DecompressionBombWarning, Image.DecompressionBombError) as e:
+            raise ImageMissing(f"more than {MAX_IMAGE_PIXELS} pixels") from e
+        except Exception as e:
+            raise ImageMissing("not an image") from e
+    return WebImage(image_type, fresh.getvalue())
 
 
 @dataclass
