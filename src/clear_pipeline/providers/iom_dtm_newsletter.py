@@ -27,6 +27,11 @@ __all__ = [
 
 
 ID_PREFIX = "iom_dtm_newsletter:"
+PDF_IMAGE_HOSTS = frozenset({"mcusercontent.com"})
+PDF_STYLE = (
+    ".mcnImageBlock, .mcnImageBlock > tbody, .mcnImageBlock > tbody > tr, .mcnImageBlockInner { display: block } "
+    ".mcnFollowBlock, #canspamBarWrapper { display: none }"
+)
 COUNTRY = "Sudan"
 ARCHIVE_URL = "https://us4.campaign-archive.com/?u={account}&id={campaign}"
 

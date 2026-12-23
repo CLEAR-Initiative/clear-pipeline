@@ -35,32 +35,32 @@ evidence.
   error fails the step, which Dagster retries twice.
 - **As on a screen.** The render uses the `screen` styles and the HTML attributes
   such as `bgcolor`, because emails are written for a mail client, not for paper.
-- **Web images only from allowed hosts.** A source lists the hosts of its images
-  (`pdf_image_hosts`). The newsletter allows `mcusercontent.com`, where IOM's
-  own images are; INSO allows none. The job downloads only `https` images of these exact hosts, follows
-  no redirect, stops at 5 MB and keeps only a PNG, JPEG or GIF image. Mailchimp's
-  open-tracking host is not on the list, so the sender never learns that the email
-  was opened. The URLs come from an email that passed the sender and DKIM check.
-- **No social icons.** A source can list the parts, by `#id` or `.class`, that
-  the PDF leaves out (`pdf_left_out`). The newsletter leaves out Mailchimp's
-  social block (`.mcnFollowBlock`) and its own bar (`#canspamBarWrapper`), and
-  their images are not downloaded. The rest of the footer stays, with IOM's
-  copyright notice, so the stored copy says whose content it is.
-- **Mailchimp image blocks are plain blocks.** WeasyPrint draws the text that
-  follows over an image when a page break falls in the nested tables of a
-  Mailchimp image block. The rule matches only Mailchimp's class names.
+- **One style for each source.** A source gives its PDF a style rule and the
+  hosts of its images (`pdf_style`, `pdf_image_hosts`), from its provider module.
+  The renderer itself keeps only the page size.
+  - INSO: when the HTML has Outlook's `mail-editor-reference-message-body`,
+    only that part is shown, so the forward header with the names and addresses of
+    NRC staff is not. Other mail clients mark a forward differently, so their
+    header stays. The way INSO emails reach the mailbox will change.
+  - The newsletter: Mailchimp's image blocks are laid out as plain blocks, because
+    WeasyPrint draws the next text over an image when a page break falls in their
+    nested tables. The social block and Mailchimp's bar are hidden. The rest of
+    the footer stays, with IOM's copyright line. IOM has a partnership with NRC.
+- **The render says which images it needs.** WeasyPrint asks only for the images
+  it shows, so the first render lists the `https` images of the allowed hosts
+  that it could not get. The job downloads those and renders again. So a hidden
+  part never costs a download, and no second HTML parser has to guess what is
+  shown. INSO allows no host, so it renders once. Mailchimp's open-tracking host
+  is not allowed, so the sender never learns that the email was opened.
+- **Download limits.** Only `https`, exact host, no redirect, at most 5 MB, and
+  only a file that Pillow reads as a PNG, JPEG or GIF. The URLs come from an email
+  that passed the sender and DKIM check.
 - **Images are stored beside the email.** Each image goes under the email's
-  `files/` folder, with its URL in the sidecar, so the PDF keeps it when Mailchimp
-  deletes it, and a later run does not download it again. The render reads the
-  stored images and makes no web call.
-- **Missing and unreachable images.** An image that is not found (HTTP 404 or 410),
-  too large or not an image is left out of the PDF. When the host is down, the PDF
-  waits for the next run. Both warn through the `images_complete` check.
-- **Only the forwarded email.** When the HTML has Outlook's
-  `mail-editor-reference-message-body`, a style rule hides everything else: the
-  forward header, with the names and addresses of NRC staff, and the forwarder's
-  own text. Other mail clients mark a forward differently, so their header stays.
-  The way INSO emails reach the mailbox will change.
+  `files/` folder, with its URL in the sidecar. So the PDF keeps it when Mailchimp
+  deletes it, and a later run does not download it again.
+- **Missing and unreachable images.** An image that is not found (HTTP 404 or
+  410), too large or not an image is left out of the PDF. When the host is down,
+  the PDF waits for the next run. Both warn through the `images_complete` check.
 
 Source: `src/clear_pipeline/defs/gx_pipeline/email_pdf.py`;
 `src/clear_pipeline/defs/gx_pipeline/mailbox_pdf.py` (`render_pdf`)

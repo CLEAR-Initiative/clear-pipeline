@@ -1,12 +1,13 @@
 import hashlib
 import io
+from dataclasses import dataclass, field
 
 import dagster as dg
 import httpx
 from PIL import Image
 
 from clear_pipeline.defs.gx_pipeline.factory import GX_RETRY_POLICY
-from clear_pipeline.defs.gx_pipeline.mailbox_pdf import RenderFailed, render_pdf, web_image_urls
+from clear_pipeline.defs.gx_pipeline.mailbox_pdf import RenderFailed, render_pdf
 from clear_pipeline.defs.gx_pipeline.sources import GX_SOURCES, MailboxGXSource
 from clear_pipeline.defs.run_limits import max_runtime_tags
 from clear_pipeline.defs.signals import lake
@@ -51,15 +52,22 @@ def download_image(url: str) -> tuple[bytes, str]:
     return bytes(body), image_type
 
 
-def _stored_images(s3, bucket: str, raw_key: str) -> dict[str, tuple[str, str]]:
-    keys = lake.list_keys(s3, bucket, lake.files_prefix(raw_key))
-    files = {key.rsplit(".", 1)[0]: key for key in keys if not key.endswith(".meta.json")}
+@dataclass
+class Images:
+    found: dict[str, tuple[str, bytes]] = field(default_factory=dict)
+    missing: int = 0
+    host_down: bool = False
+
+
+def _stored_images(s3, bucket: str, raw_key: str) -> dict[str, tuple[str, bytes]]:
+    keys = set(lake.list_keys(s3, bucket, lake.files_prefix(raw_key)))
     stored = {}
     for key in keys:
-        if key.endswith(".meta.json") and key.removesuffix(".meta.json") in files:
-            meta = lake.read_json(s3, bucket, key) or {}
-            if meta.get("sourceUrl"):
-                stored[meta["sourceUrl"]] = (meta["contentType"], files[key.removesuffix(".meta.json")])
+        if key.endswith(".meta.json") or lake.sidecar_key(key) not in keys:
+            continue
+        meta = lake.read_json(s3, bucket, lake.sidecar_key(key)) or {}
+        if meta.get("sourceUrl"):
+            stored[meta["sourceUrl"]] = (meta["contentType"], lake.read_raw(s3, bucket, key))
     return stored
 
 
@@ -77,31 +85,26 @@ def build_email_pdf_defs(source: MailboxGXSource) -> list:
             if key.endswith(".eml") and not lake.is_file_key(key) and pdf_key(key) not in with_pdf
         ]
 
-    def images(context, s3, bucket: str, raw_key: str, raw: bytes) -> tuple[dict[str, tuple[str, bytes]], int, bool]:
-        stored = _stored_images(s3, bucket, raw_key)
-        found: dict[str, tuple[str, bytes]] = {}
-        missing, down = 0, False
-        for url in web_image_urls(raw, source.pdf_image_hosts, source.pdf_left_out):
-            if url in stored:
-                image_type, key = stored[url]
-                found[url] = (image_type, lake.read_raw(s3, bucket, key))
-                continue
+    def download(context, s3, bucket: str, raw_key: str, urls: list[str], images: Images) -> None:
+        for url in urls:
             try:
                 content, image_type = download_image(url)
             except ImageMissing as e:
                 context.log.warning("[%s pdf] image of %s left out of the PDF (%s): %s", src, raw_key, e, url)
-                missing += 1
+                images.missing += 1
                 continue
             except HostDown as e:
                 context.log.warning("[%s pdf] image of %s not downloaded, PDF tried again later (%s): %s", src, raw_key, e, url)
-                down = True
+                images.host_down = True
                 continue
             lake.write_file(
                 s3, bucket, raw_key, content, sha256=hashlib.sha256(content).hexdigest(), filename=None,
                 content_type=image_type, meta={"emailSha256": raw_key.rsplit("/", 1)[-1].removesuffix(".eml"), "sourceUrl": url},
             )
-            found[url] = (image_type, content)
-        return found, missing, down
+            images.found[url] = (image_type, content)
+
+    def render(raw: bytes, images: Images):
+        return render_pdf(raw, images.found, source.pdf_style, source.pdf_image_hosts)
 
     @dg.asset(
         name=f"{src}_pdf",
@@ -129,18 +132,21 @@ def build_email_pdf_defs(source: MailboxGXSource) -> list:
         rendered = failed = waiting = images_missing = 0
         for raw_key in emails_without_pdf(s3, bucket):
             raw = lake.read_raw(s3, bucket, raw_key)
-            found, missing, down = images(context, s3, bucket, raw_key, raw)
-            images_missing += missing
-            if down:
-                waiting += 1
-                continue
+            images = Images(found=_stored_images(s3, bucket, raw_key))
             try:
-                pdf = render_pdf(raw, found, source.pdf_left_out)
+                result = render(raw, images)
+                if result.missing_images:
+                    download(context, s3, bucket, raw_key, result.missing_images, images)
+                    images_missing += images.missing
+                    if images.host_down:
+                        waiting += 1
+                        continue
+                    result = render(raw, images)
             except RenderFailed as e:
                 context.log.error("[%s pdf] no PDF for %s: %s", src, raw_key, e)
                 failed += 1
                 continue
-            lake.write_raw(s3, bucket, pdf_key(raw_key), pdf, "application/pdf")
+            lake.write_raw(s3, bucket, pdf_key(raw_key), result.pdf, "application/pdf")
             rendered += 1
         return dg.MaterializeResult(
             metadata={"rendered": rendered, "failed": failed, "waiting_for_images": waiting, "images_missing": images_missing},

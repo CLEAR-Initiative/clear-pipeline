@@ -8,7 +8,8 @@ import pdfplumber
 import pytest
 
 from clear_pipeline.defs.gx_pipeline import mailbox_pdf
-from clear_pipeline.defs.gx_pipeline.mailbox_pdf import RenderFailed, message_pdf, render_pdf, web_image_urls
+from clear_pipeline.defs.gx_pipeline.mailbox_pdf import Rendered, RenderFailed, message_pdf, render_pdf
+from clear_pipeline.providers import inso, iom_dtm_newsletter
 from tests.test_inso_gx import _eml
 from tests.test_mailbox_gx import _email, _png
 
@@ -41,16 +42,27 @@ def test_a_failed_render_gives_its_reason(pango):
         render_pdf(b"From: a@b.example\nContent-Type: image/png\n\nx")
 
 
-def test_the_render_process_shows_the_downloaded_images(pango):
-    url = "https://mcusercontent.com/abc/map.png"
-    raw = _email(f'<p>Body</p><img src="{url}">')
-    assert _read(render_pdf(raw, {url: ("image/png", _png(64, 42))})) == ("Body", 1)
+MAILCHIMP = frozenset({"mcusercontent.com"})
 
 
-def test_a_web_image_that_was_not_downloaded_is_left_out(pango):
-    raw = _email('<p>Body</p><img src="https://mcusercontent.com/abc/map.png">')
+def test_the_render_process_shows_the_downloaded_images_and_names_the_missing_ones(pango):
+    shown, missing = "https://mcusercontent.com/abc/map.png", "https://mcusercontent.com/abc/chart.png"
+    raw = _email(f'<p>Body</p><img src="{shown}"><img src="{missing}">')
+    rendered = render_pdf(raw, {shown: ("image/png", _png(64, 42))}, "", MAILCHIMP)
+    assert (_read(rendered), rendered.missing_images) == (("Body", 1), [missing])
+
+
+def test_a_render_names_only_the_shown_https_images_of_the_allowed_hosts_once_each(pango):
+    html = (
+        '<img src="https://mcusercontent.com/a.png"><img src="https://mcusercontent.com/a.png">'
+        '<img src="http://mcusercontent.com/b.png"><img src="https://us.list-manage.com/open">'
+        '<img src="https://mcusercontent.com.evil.example/c.png"><img src="cid:x">'
+        '<div class="hidden"><img src="https://mcusercontent.com/hidden.png"></div>'
+    )
     with patch.object(socket, "create_connection") as connect:
-        assert _read(message_pdf(raw, {})) == ("Body", 0)
+        rendered = message_pdf(_email(html), {}, ".hidden { display: none }", MAILCHIMP)
+    assert rendered.missing_images == ["https://mcusercontent.com/a.png"]
+    assert message_pdf(_email(html)).missing_images == []
     connect.assert_not_called()
 
 
@@ -61,28 +73,18 @@ def test_only_the_original_email_of_an_outlook_forward_is_shown(pango):
         "<div id='mail-editor-reference-message-body'><p>Original <b>report</b></p><table><tr><td>cell</td></tr></table></div>"
         "</div>"
     )
-    assert _read(message_pdf(_email(html))) == ("Original report\ncell", 0)
+    assert _read(message_pdf(_email(html), style=inso.PDF_STYLE)) == ("Original report\ncell", 0)
+    assert _read(message_pdf(_email("<p>Plain</p>"), style=inso.PDF_STYLE)) == ("Plain", 0)
 
 
-def test_the_web_images_are_the_https_ones_of_the_given_hosts_once_each():
-    html = (
-        '<img src="https://mcusercontent.com/a.png"><img src="https://mcusercontent.com/a.png">'
-        '<img src="http://mcusercontent.com/b.png"><img src="https://us.list-manage.com/open">'
-        '<img src="https://mcusercontent.com.evil.example/c.png"><img src="cid:x">'
-    )
-    assert web_image_urls(_email(html), frozenset({"mcusercontent.com"})) == ["https://mcusercontent.com/a.png"]
-    assert web_image_urls(_email(html), frozenset()) == []
-
-
-def test_the_left_out_parts_are_not_shown_and_their_images_are_not_downloaded(pango):
+def test_the_newsletter_style_hides_the_social_block_and_the_mailchimp_bar(pango):
     html = (
         '<p>Body</p><img src="https://mcusercontent.com/a.png">'
-        '<table class="mcnFollowBlock x"><tr><td>Follow us<img src="https://mcusercontent.com/facebook.png"><br></td></tr></table>'
+        '<table class="mcnFollowBlock x"><tr><td>Follow us<img src="https://mcusercontent.com/facebook.png"></td></tr></table>'
         '<div id="canspamBarWrapper">Our address</div><p>After</p>'
     )
-    left_out = frozenset({".mcnFollowBlock", "#canspamBarWrapper"})
-    assert web_image_urls(_email(html), frozenset({"mcusercontent.com"}), left_out) == ["https://mcusercontent.com/a.png"]
-    assert _read(message_pdf(_email(html), left_out=left_out)) == ("Body\nAfter", 0)
+    rendered = message_pdf(_email(html), {}, iom_dtm_newsletter.PDF_STYLE, iom_dtm_newsletter.PDF_IMAGE_HOSTS)
+    assert (_read(rendered), rendered.missing_images) == (("Body\nAfter", 0), ["https://mcusercontent.com/a.png"])
 
 
 def test_a_render_that_hangs_is_stopped():
@@ -90,8 +92,8 @@ def test_a_render_that_hangs_is_stopped():
         render_pdf(_email("<p>Body</p>"))
 
 
-def _read(pdf: bytes) -> tuple[str, int]:
-    with pdfplumber.open(io.BytesIO(pdf)) as opened:
+def _read(rendered: Rendered) -> tuple[str, int]:
+    with pdfplumber.open(io.BytesIO(rendered.pdf)) as opened:
         return "\n".join(page.extract_text() for page in opened.pages), sum(len(page.images) for page in opened.pages)
 
 
@@ -105,7 +107,7 @@ def test_the_pdf_follows_the_html_attributes_and_the_screen_styles(pango):
         "<style>@media screen { .print { display: none } }</style>"
         '<table bgcolor="#ff0000"><tr><td>Body</td></tr></table><p class="print">Print only</p>'
     )
-    with pdfplumber.open(io.BytesIO(message_pdf(_email(html)))) as opened:
+    with pdfplumber.open(io.BytesIO(message_pdf(_email(html)).pdf)) as opened:
         (page,) = opened.pages
         assert page.extract_text() == "Body"
         assert (1, 0, 0) in {rect["non_stroking_color"] for rect in page.rects}
@@ -117,7 +119,7 @@ def test_an_image_of_an_attached_email_does_not_replace_the_image_of_the_email(p
     )
     attached = _email('<img src="cid:map@x">', inline=[("map.png", "map@x", _png(200, 100))])
     message.add_attachment(email.message_from_bytes(attached, policy=policy.default))
-    with pdfplumber.open(io.BytesIO(message_pdf(message.as_bytes()))) as opened:
+    with pdfplumber.open(io.BytesIO(message_pdf(message.as_bytes()).pdf)) as opened:
         assert [image["srcsize"] for page in opened.pages for image in page.images] == [(64, 42)]
 
 

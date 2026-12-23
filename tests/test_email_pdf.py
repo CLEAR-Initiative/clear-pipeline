@@ -9,15 +9,13 @@ import pytest
 
 from clear_pipeline.defs.gx_pipeline import email_pdf
 from clear_pipeline.defs.gx_pipeline.email_pdf import EMAIL_PDF_DEFS, HostDown, ImageMissing, download_image
-from clear_pipeline.defs.gx_pipeline.mailbox_pdf import RenderFailed
+from clear_pipeline.defs.gx_pipeline.mailbox_pdf import Rendered, RenderFailed
 from tests.test_gx_pipeline import FakeS3
 from tests.test_inso_gx import Harness, _eml
 from tests.test_mailbox_gx import _email, _png
 
 MAP = "https://mcusercontent.com/abc/images/map.png"
 LOGO = "https://mcusercontent.com/abc/images/chart.png"
-ICON = "https://cdn-images.mailchimp.com/icons/social-block-v2/color-facebook-48.png"
-PIXEL = "https://us.list-manage.com/track/open.php?u=abc"
 NEWSLETTER_KEY = "raw/iom_dtm_newsletter/2026-12-09/abc.eml"
 
 
@@ -34,14 +32,14 @@ def _pdfs(s3, source: str = "inso") -> dict[str, bytes]:
     return {k: v for k, v in s3.objects.items() if k.startswith(f"{source}/pdfs/")}
 
 
-def _materialize(s3, source: str = "inso", *, unreadable: bytes | None = None, images=None) -> dict:
+def _materialize(s3, source: str = "inso", *, unreadable: bytes | None = None, asks=(), images=None) -> dict:
     rendered_with: list[dict] = []
 
-    def render(raw, found, left_out):
+    def render(raw, found, style, hosts):
         if raw == unreadable:
             raise RenderFailed("stopped after 60 seconds")
-        rendered_with.append(found)
-        return b"%PDF-" + raw
+        rendered_with.append(dict(found))
+        return Rendered(b"%PDF-" + raw, [url for url in asks if url not in found])
 
     def download(url):
         outcome = (images or {})[url]
@@ -108,8 +106,8 @@ def test_each_mailbox_source_has_a_pdf_schedule_that_is_off_until_a_person_turns
     }
 
 
-def _newsletter(s3, html: str) -> bytes:
-    raw = _email(html)
+def _newsletter(s3) -> bytes:
+    raw = _email("<p>newsletter</p>")
     s3.put_object("test-bucket", NEWSLETTER_KEY, raw)
     return raw
 
@@ -118,38 +116,32 @@ def _stored_images(s3) -> dict[str, bytes]:
     return {k: v for k, v in s3.objects.items() if "/files/" in k and not k.endswith(".meta.json")}
 
 
-def test_a_newsletter_image_from_mailchimp_is_stored_beside_the_email_and_shown_in_the_pdf():
+def test_the_images_a_render_asks_for_are_stored_beside_the_email_and_shown_in_a_second_render():
     s3 = FakeS3()
-    _newsletter(s3, (
-        f'<img src="{MAP}"><img src="{LOGO}"><img src="{PIXEL}"><img src="{ICON}"><img src="https://example.org/x.png">'
-        '<table class="mcnFollowBlock"><tr><td><img src="https://mcusercontent.com/abc/facebook.png"></td></tr></table>'
-    ))
-    result = _materialize(s3, "iom_dtm_newsletter", images={MAP: b"map", LOGO: b"logo"})
-    assert result == {"rendered": 1, "rendered_with": [{MAP: ("image/png", b"map"), LOGO: ("image/png", b"logo")}]}
+    _newsletter(s3)
+    result = _materialize(s3, "iom_dtm_newsletter", asks=[MAP, LOGO], images={MAP: b"map", LOGO: b"logo"})
+    assert result == {"rendered": 1, "rendered_with": [{}, {MAP: ("image/png", b"map"), LOGO: ("image/png", b"logo")}]}
     assert sorted(_stored_images(s3).values()) == [b"logo", b"map"]
     assert list(_pdfs(s3, "iom_dtm_newsletter")) == ["iom_dtm_newsletter/pdfs/2026-12-09/abc.pdf"]
 
 
-def test_an_image_host_that_is_down_holds_the_pdf_and_warns_until_the_next_run():
+def test_an_image_host_that_is_down_holds_the_pdf_and_the_next_run_reuses_the_stored_images():
     s3 = FakeS3()
-    _newsletter(s3, f'<img src="{MAP}"><img src="{LOGO}">')
-    down = _materialize(s3, "iom_dtm_newsletter", images={MAP: b"map", LOGO: HostDown("ConnectTimeout")})
-    assert down == {"waiting_for_images": 1, "rendered_with": []}
+    _newsletter(s3)
+    down = _materialize(s3, "iom_dtm_newsletter", asks=[MAP, LOGO], images={MAP: b"map", LOGO: HostDown("ConnectTimeout")})
+    assert down == {"waiting_for_images": 1, "rendered_with": [{}]}
     assert _pdfs(s3, "iom_dtm_newsletter") == {}
-    up = _materialize(s3, "iom_dtm_newsletter", images={LOGO: b"logo"})
-    assert up == {"rendered": 1, "rendered_with": [{MAP: ("image/png", b"map"), LOGO: ("image/png", b"logo")}]}
+    up = _materialize(s3, "iom_dtm_newsletter", asks=[MAP, LOGO], images={LOGO: b"logo"})
+    assert up == {"rendered": 1, "rendered_with": [
+        {MAP: ("image/png", b"map")}, {MAP: ("image/png", b"map"), LOGO: ("image/png", b"logo")},
+    ]}
 
 
 def test_an_image_that_is_not_found_is_left_out_of_the_pdf_with_a_warning():
     s3 = FakeS3()
-    _newsletter(s3, f'<img src="{MAP}"><img src="{LOGO}">')
-    result = _materialize(s3, "iom_dtm_newsletter", images={MAP: ImageMissing("HTTP 404"), LOGO: b"logo"})
-    assert result == {"rendered": 1, "images_missing": 1, "rendered_with": [{LOGO: ("image/png", b"logo")}]}
-
-
-def test_an_inso_email_loads_no_web_image(h):
-    h.s3.put_object("test-bucket", "raw/inso/2026-10-14/abc.eml", _email(f'<img src="{MAP}">'))
-    assert _materialize(h.s3) == {"rendered": 1, "rendered_with": [{}]}
+    _newsletter(s3)
+    result = _materialize(s3, "iom_dtm_newsletter", asks=[MAP, LOGO], images={MAP: ImageMissing("HTTP 404"), LOGO: b"logo"})
+    assert result == {"rendered": 1, "images_missing": 1, "rendered_with": [{}, {LOGO: ("image/png", b"logo")}]}
 
 
 def _serve(status: int, body: bytes = b"", headers=None):
