@@ -775,10 +775,11 @@ def _translate_bulk_and_upsert(
     def finish(locales: list[str]) -> None:
         """Write (or leave queued) each locale that has no calls left."""
         to_write: list[dict] = []
+        decided: dict[str, str] = {}
         for locale in locales:
             reasons = failed[locale]
             if not reasons:
-                outcomes[locale] = TRANSLATED
+                decided[locale] = TRANSLATED
                 to_write.append(rows[locale])
                 continue
             if _RETRYABLE.intersection(reasons.values()) and failed_attempt() < _MAX_ATTEMPTS:
@@ -789,11 +790,12 @@ def _translate_bulk_and_upsert(
                 _ensure_queued(entity_type, entity_id, locale)
                 outcomes[locale] = RETRY
                 continue
-            outcomes[locale] = UNPARSEABLE
+            decided[locale] = UNPARSEABLE
             if rows[locale]["sourceHashes"]:
                 to_write.append(rows[locale])
         if to_write:
             clear_api.upsert_translations(entity_type, entity_id, to_write)
+        outcomes.update(decided)
 
     def run(calls: deque[_Call], stop: threading.Event | None = None) -> int:
         """Make `calls` in order and finish each locale after its last one.
