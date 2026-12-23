@@ -7,7 +7,7 @@ import httpx
 from PIL import Image
 
 from clear_pipeline.defs.gx_pipeline.factory import GX_RETRY_POLICY
-from clear_pipeline.defs.gx_pipeline.mailbox_pdf import RenderFailed, render_pdf
+from clear_pipeline.defs.gx_pipeline.mailbox_pdf import RenderFailed, WebImage, render_pdf
 from clear_pipeline.defs.gx_pipeline.sources import GX_SOURCES, MailboxGXSource
 from clear_pipeline.defs.run_limits import max_runtime_tags
 from clear_pipeline.defs.signals import lake
@@ -27,7 +27,7 @@ class HostDown(Exception):
     ...
 
 
-def download_image(url: str) -> tuple[bytes, str]:
+def download_image(url: str) -> WebImage:
     try:
         with httpx.stream("GET", url, timeout=IMAGE_TIMEOUT_SECONDS, follow_redirects=False) as response:
             if response.status_code in GONE_STATUSES:
@@ -49,17 +49,17 @@ def download_image(url: str) -> tuple[bytes, str]:
         raise ImageMissing("not an image") from e
     if image_type is None:
         raise ImageMissing("not a PNG, JPEG or GIF image")
-    return bytes(body), image_type
+    return WebImage(image_type, bytes(body))
 
 
 @dataclass
 class Images:
-    found: dict[str, tuple[str, bytes]] = field(default_factory=dict)
+    found: dict[str, WebImage] = field(default_factory=dict)
     missing: int = 0
     host_down: bool = False
 
 
-def _stored_images(s3, bucket: str, raw_key: str) -> dict[str, tuple[str, bytes]]:
+def _stored_images(s3, bucket: str, raw_key: str) -> dict[str, WebImage]:
     keys = set(lake.list_keys(s3, bucket, lake.files_prefix(raw_key)))
     stored = {}
     for key in keys:
@@ -67,7 +67,7 @@ def _stored_images(s3, bucket: str, raw_key: str) -> dict[str, tuple[str, bytes]
             continue
         meta = lake.read_json(s3, bucket, lake.sidecar_key(key)) or {}
         if meta.get("sourceUrl"):
-            stored[meta["sourceUrl"]] = (meta["contentType"], lake.read_raw(s3, bucket, key))
+            stored[meta["sourceUrl"]] = WebImage(meta["contentType"], lake.read_raw(s3, bucket, key))
     return stored
 
 
@@ -88,7 +88,7 @@ def build_email_pdf_defs(source: MailboxGXSource) -> list:
     def download(context, s3, bucket: str, raw_key: str, urls: list[str], images: Images) -> None:
         for url in urls:
             try:
-                content, image_type = download_image(url)
+                image = download_image(url)
             except ImageMissing as e:
                 context.log.warning("[%s pdf] image of %s left out of the PDF (%s): %s", src, raw_key, e, url)
                 images.missing += 1
@@ -98,10 +98,10 @@ def build_email_pdf_defs(source: MailboxGXSource) -> list:
                 images.host_down = True
                 continue
             lake.write_file(
-                s3, bucket, raw_key, content, sha256=hashlib.sha256(content).hexdigest(), filename=None,
-                content_type=image_type, meta={"emailSha256": raw_key.rsplit("/", 1)[-1].removesuffix(".eml"), "sourceUrl": url},
+                s3, bucket, raw_key, image.content, sha256=hashlib.sha256(image.content).hexdigest(), filename=None,
+                content_type=image.content_type, meta={"emailSha256": raw_key.rsplit("/", 1)[-1].removesuffix(".eml"), "sourceUrl": url},
             )
-            images.found[url] = (image_type, content)
+            images.found[url] = image
 
     def render(raw: bytes, images: Images):
         return render_pdf(raw, images.found, source.pdf_style, source.pdf_image_hosts)

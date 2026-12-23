@@ -13,7 +13,7 @@ from urllib.parse import unquote, urlsplit
 
 from clear_pipeline.defs.gx_pipeline.mailbox_files import content_id, message_leaves, part_content, part_html
 
-__all__ = ["RenderFailed", "Rendered", "message_pdf", "render_pdf"]
+__all__ = ["RenderFailed", "Rendered", "WebImage", "message_pdf", "render_pdf"]
 
 RENDER_TIMEOUT_SECONDS = 60
 _PDF_PAGE = "@page { size: A4; margin: 1cm }"
@@ -21,6 +21,12 @@ _PDF_PAGE = "@page { size: A4; margin: 1cm }"
 
 class RenderFailed(Exception):
     ...
+
+
+@dataclass(frozen=True)
+class WebImage:
+    content_type: str
+    content: bytes
 
 
 @dataclass(frozen=True)
@@ -40,7 +46,7 @@ def _html(message: EmailMessage) -> str:
 
 
 def message_pdf(
-    raw: bytes, images: Mapping[str, tuple[str, bytes]] | None = None, style: str = "",
+    raw: bytes, images: Mapping[str, WebImage] | None = None, style: str = "",
     image_hosts: frozenset[str] = frozenset(),
 ) -> Rendered:
     from weasyprint import CSS, HTML
@@ -57,8 +63,8 @@ def message_pdf(
                 part = parts[unquote(url[4:])]
                 return URLFetcherResponse(url, part_content(part), {"Content-Type": part.get_content_type()})
             if url in downloaded:
-                image_type, content = downloaded[url]
-                return URLFetcherResponse(url, content, {"Content-Type": image_type})
+                image = downloaded[url]
+                return URLFetcherResponse(url, image.content, {"Content-Type": image.content_type})
             if urlsplit(url).scheme == "https" and urlsplit(url).hostname in image_hosts and url not in missing:
                 missing.append(url)
             return super().fetch(url, headers)
@@ -71,12 +77,12 @@ def message_pdf(
 
 
 def render_pdf(
-    raw: bytes, images: Mapping[str, tuple[str, bytes]] | None = None, style: str = "",
+    raw: bytes, images: Mapping[str, WebImage] | None = None, style: str = "",
     image_hosts: frozenset[str] = frozenset(),
 ) -> Rendered:
     request = json.dumps({
         "raw": base64.b64encode(raw).decode(),
-        "images": {url: [image_type, base64.b64encode(content).decode()] for url, (image_type, content) in (images or {}).items()},
+        "images": {url: [image.content_type, base64.b64encode(image.content).decode()] for url, image in (images or {}).items()},
         "style": style,
         "image_hosts": sorted(image_hosts),
     }).encode()
@@ -97,7 +103,7 @@ if __name__ == "__main__":
     received = json.loads(sys.stdin.buffer.read())
     rendered = message_pdf(
         base64.b64decode(received["raw"]),
-        {url: (image_type, base64.b64decode(content)) for url, (image_type, content) in received["images"].items()},
+        {url: WebImage(content_type, base64.b64decode(content)) for url, (content_type, content) in received["images"].items()},
         received["style"],
         frozenset(received["image_hosts"]),
     )

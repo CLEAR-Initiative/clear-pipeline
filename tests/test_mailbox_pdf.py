@@ -8,7 +8,7 @@ import pdfplumber
 import pytest
 
 from clear_pipeline.defs.gx_pipeline import mailbox_pdf, pdf_styles
-from clear_pipeline.defs.gx_pipeline.mailbox_pdf import Rendered, RenderFailed, message_pdf, render_pdf
+from clear_pipeline.defs.gx_pipeline.mailbox_pdf import Rendered, RenderFailed, WebImage, message_pdf, render_pdf
 from clear_pipeline.providers import iom_dtm_newsletter
 from tests.test_inso_gx import _eml
 from tests.test_mailbox_gx import _email, _png
@@ -48,7 +48,7 @@ MAILCHIMP = frozenset({"mcusercontent.com"})
 def test_the_render_process_shows_the_downloaded_images_and_names_the_missing_ones(pango):
     shown, missing = "https://mcusercontent.com/abc/map.png", "https://mcusercontent.com/abc/chart.png"
     raw = _email(f'<p>Body</p><img src="{shown}"><img src="{missing}">')
-    rendered = render_pdf(raw, {shown: ("image/png", _png(64, 42))}, "", MAILCHIMP)
+    rendered = render_pdf(raw, {shown: WebImage("image/png", _png(64, 42))}, "", MAILCHIMP)
     assert (_read(rendered), rendered.missing_images) == (("Body", 1), [missing])
 
 

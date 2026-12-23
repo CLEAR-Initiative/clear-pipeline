@@ -9,7 +9,7 @@ import pytest
 
 from clear_pipeline.defs.gx_pipeline import email_pdf
 from clear_pipeline.defs.gx_pipeline.email_pdf import EMAIL_PDF_DEFS, HostDown, ImageMissing, download_image
-from clear_pipeline.defs.gx_pipeline.mailbox_pdf import Rendered, RenderFailed
+from clear_pipeline.defs.gx_pipeline.mailbox_pdf import Rendered, RenderFailed, WebImage
 from tests.test_gx_pipeline import FakeS3
 from tests.test_inso_gx import Harness, _eml
 from tests.test_mailbox_gx import _email, _png
@@ -45,7 +45,7 @@ def _materialize(s3, source: str = "inso", *, unreadable: bytes | None = None, a
         outcome = (images or {})[url]
         if isinstance(outcome, Exception):
             raise outcome
-        return outcome, "image/png"
+        return WebImage("image/png", outcome)
 
     with (
         patch.object(email_pdf.lake, "s3_client", return_value=s3),
@@ -120,7 +120,7 @@ def test_the_images_a_render_asks_for_are_stored_beside_the_email_and_shown_in_a
     s3 = FakeS3()
     _newsletter(s3)
     result = _materialize(s3, "iom_dtm_newsletter", asks=[MAP, LOGO], images={MAP: b"map", LOGO: b"logo"})
-    assert result == {"rendered": 1, "rendered_with": [{}, {MAP: ("image/png", b"map"), LOGO: ("image/png", b"logo")}]}
+    assert result == {"rendered": 1, "rendered_with": [{}, {MAP: WebImage("image/png", b"map"), LOGO: WebImage("image/png", b"logo")}]}
     assert sorted(_stored_images(s3).values()) == [b"logo", b"map"]
     assert list(_pdfs(s3, "iom_dtm_newsletter")) == ["iom_dtm_newsletter/pdfs/2026-12-09/abc.pdf"]
 
@@ -133,7 +133,7 @@ def test_an_image_host_that_is_down_holds_the_pdf_and_the_next_run_reuses_the_st
     assert _pdfs(s3, "iom_dtm_newsletter") == {}
     up = _materialize(s3, "iom_dtm_newsletter", asks=[MAP, LOGO], images={LOGO: b"logo"})
     assert up == {"rendered": 1, "rendered_with": [
-        {MAP: ("image/png", b"map")}, {MAP: ("image/png", b"map"), LOGO: ("image/png", b"logo")},
+        {MAP: WebImage("image/png", b"map")}, {MAP: WebImage("image/png", b"map"), LOGO: WebImage("image/png", b"logo")},
     ]}
 
 
@@ -141,7 +141,7 @@ def test_an_image_that_is_not_found_is_left_out_of_the_pdf_with_a_warning():
     s3 = FakeS3()
     _newsletter(s3)
     result = _materialize(s3, "iom_dtm_newsletter", asks=[MAP, LOGO], images={MAP: ImageMissing("HTTP 404"), LOGO: b"logo"})
-    assert result == {"rendered": 1, "images_missing": 1, "rendered_with": [{}, {LOGO: ("image/png", b"logo")}]}
+    assert result == {"rendered": 1, "images_missing": 1, "rendered_with": [{}, {LOGO: WebImage("image/png", b"logo")}]}
 
 
 def _serve(status: int, body: bytes = b"", headers=None):
@@ -155,7 +155,7 @@ def _serve(status: int, body: bytes = b"", headers=None):
 
 def test_a_downloaded_image_must_be_a_png_jpeg_or_gif():
     with _serve(200, _png(4, 4)):
-        assert download_image(MAP) == (_png(4, 4), "image/png")
+        assert download_image(MAP) == WebImage("image/png", _png(4, 4))
     with _serve(200, b"<html>not an image</html>"), pytest.raises(ImageMissing, match="not an image"):
         download_image(MAP)
 
