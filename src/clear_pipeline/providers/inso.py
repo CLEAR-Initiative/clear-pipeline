@@ -1,13 +1,11 @@
 import hashlib
-import html
+import json
 import logging
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from email import policy
 from email.parser import BytesParser
-from email.utils import getaddresses, parsedate_to_datetime
-from html.parser import HTMLParser
 from typing import Annotated, Literal, cast
 
 from pydantic import BaseModel, Field, StringConstraints
@@ -18,7 +16,10 @@ from clear_pipeline.providers.classify import (
     code_to_level2_map,
     code_to_level3_map,
 )
-from clear_pipeline.providers.llm import make_llm_provider
+from clear_pipeline.providers import mailbox_source
+from clear_pipeline.providers.location import Country
+from clear_pipeline.providers.mailbox_source import Email, squash
+from clear_pipeline.providers.signal import signal_dates
 from clear_pipeline.providers.prompts.inso_email import EMAIL_PROMPT_VERSION, EMAIL_SYSTEM_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -27,21 +28,23 @@ ID_PREFIX = "inso:"
 
 __all__ = [
     "EMAIL_PROMPT_VERSION",
-    "Country",
     "EmailAnswer",
     "Incident",
     "InsoParseError",
     "InsoReport",
     "build_inso_signal_inputs",
+    "build_signal_content_update",
     "casualties",
     "check_count",
     "classify_record",
+    "content_hash",
     "event_code",
-    "match_country",
+    "group_member",
+    "other_message_ids",
     "parse",
-    "published_at",
     "read_email",
-    "squash",
+    "resolve_group",
+    "serial_prefix",
 ]
 
 _REPORTS_AND_ALERTS = ("REPORT", "REPORT_CORRECTION", "ALERT", "ALERT_UPDATE")
@@ -67,6 +70,10 @@ _NONE_STATED = re.compile(
     r"\b(?:no|none|nobody|neither|nor|without|zero|unharmed|zéro|aucune?|personne|sans|ni|indemnes?)\b",
 )
 _INITIAL_REPORT = re.compile(r"^(?:initial report|rapport initial)\s*:?\s*$", re.IGNORECASE | re.MULTILINE)
+_CORRECTION_SUFFIX = "-C"
+_SUPERSEDED_TYPES = ("REPORT", "REPORT_CORRECTION")
+KEEP = "keep"
+RETRACT = "retract"
 
 
 class InsoParseError(ValueError):
@@ -74,101 +81,12 @@ class InsoParseError(ValueError):
 
 
 @dataclass(frozen=True)
-class InsoReport:
-    message_id: str | None
-    subject: str
-    published_at: str
-    text: str
+class InsoReport(Email):
     excel_files: tuple[bytes, ...] = ()
 
-
-class _HtmlText(HTMLParser):
-    _BLOCKS = {"div", "td", "tr", "table", "tbody", "ul", "ol", "br", "h1", "h2", "h3", "h4"}
-    _HIDDEN = {"style", "script"}
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.out: list[str] = []
-        self._hidden = 0
-
-    def handle_starttag(self, tag, attrs):
-        if tag in self._HIDDEN:
-            self._hidden += 1
-        elif tag == "li":
-            self.out.append("\n* ")
-        elif tag == "p" or tag in self._BLOCKS:
-            self.out.append("\n")
-
-    def handle_endtag(self, tag):
-        if tag in self._HIDDEN:
-            self._hidden = max(0, self._hidden - 1)
-        elif tag == "p":
-            self.out.append("\n\n")
-        elif tag in self._BLOCKS or tag == "li":
-            self.out.append("\n")
-
-    def handle_data(self, data):
-        if not self._hidden:
-            self.out.append(data)
-
-
-def _body_text(msg) -> str:
-    part = msg.get_body(preferencelist=("html", "plain"))
-    if part is None:
-        raise InsoParseError("no text/html or text/plain part")
-    try:
-        text = part.get_content()
-    except LookupError as e:
-        raise InsoParseError(f"undecodable body: {e}") from e
-    if part.get_content_type() == "text/html":
-        parser = _HtmlText()
-        parser.feed(text)
-        text = "".join(parser.out)
-    else:
-        text = html.unescape(text)
-    text = text.replace("\r\n", "\n").replace("\xa0", " ")
-    lines = "\n".join(" ".join(line.split()) for line in text.split("\n"))
-    body = re.sub(r"\n{3,}", "\n\n", lines).strip()
-    if not body:
-        raise InsoParseError("empty body")
-    return body
-
-
-def published_at(raw: bytes) -> str:
-    return _published_at(BytesParser(policy=policy.default).parsebytes(raw, headersonly=True))
-
-
-def _published_at(msg) -> str:
-    raw = msg.get("Date")
-    if raw is None:
-        raise InsoParseError("no Date header")
-    try:
-        sent = parsedate_to_datetime(str(raw))
-    except (TypeError, ValueError) as e:
-        raise InsoParseError(f"malformed Date header {str(raw)!r}") from e
-    if sent.tzinfo is None:
-        raise InsoParseError(f"Date header {str(raw)!r} has no timezone")
-    return sent.astimezone(UTC).isoformat()
-
-
-def parse(raw: bytes) -> InsoReport:
-    msg = BytesParser(policy=policy.default).parsebytes(raw)
-    addresses = [addr.lower() for _name, addr in getaddresses([str(h) for h in msg.get_all("From", [])])]
-    if len(addresses) != 1:
-        raise InsoParseError(f"expected exactly one From address, got {addresses!r}")
-    sent_at = _published_at(msg)
-
-    message_id = msg.get("Message-ID")
-    return InsoReport(
-        message_id=str(message_id).strip() if message_id else None,
-        subject=str(msg.get("Subject", "")).strip(),
-        published_at=sent_at,
-        text=_body_text(msg),
-        excel_files=tuple(
-            cast("bytes", part.get_payload(decode=True)) for part in msg.walk()
-            if (part.get_filename() or "").lower().endswith(".xlsx")
-        ),
-    )
+    @property
+    def sent_on(self) -> date:
+        return self.sent_at.date()
 
 
 class Incident(BaseModel):
@@ -207,20 +125,33 @@ class EmailAnswer(BaseModel):
     analysis_text: str | None = Field(None, description="The Analysis and Advice sections, or the text of a monthly report, copied exactly; null if absent.")
 
 
+def parse(raw: bytes) -> InsoReport:
+    try:
+        email = mailbox_source.parse(raw)
+    except mailbox_source.EmailError as e:
+        raise InsoParseError(str(e)) from e
+    msg = BytesParser(policy=policy.default).parsebytes(raw)
+    return InsoReport(
+        message_id=email.message_id,
+        subject=email.subject,
+        sent_at=email.sent_at,
+        text=email.text,
+        excel_files=tuple(
+            cast("bytes", part.get_payload(decode=True)) for part in msg.walk()
+            if (part.get_filename() or "").lower().endswith(".xlsx")
+        ),
+    )
+
+
 def read_email(report: InsoReport) -> EmailAnswer:
-    answer = make_llm_provider("extraction").complete_structured(
+    return mailbox_source.read_answer(
+        report,
         system=EMAIL_SYSTEM_PROMPT,
-        user=f"<email>\nSubject: {report.subject}\n\n{report.text}\n</email>",
         schema=EmailAnswer,
         max_tokens=8192,
         cache_key=EMAIL_PROMPT_VERSION,
+        check=_check_answer,
     )
-    _check_answer(report, answer)
-    return answer
-
-
-def squash(text: str) -> str:
-    return " ".join(text.split())
 
 
 def _states(text: str, quote: str) -> bool:
@@ -250,11 +181,11 @@ def _check_answer(report: InsoReport, answer: EmailAnswer) -> None:
         raise InsoParseError(f"serial {answer.serial!r} is not the full reference in the email")
     if not _states(text, squash(answer.country)):
         raise InsoParseError(f"country {answer.country!r} is not in the email")
-    sent = datetime.fromisoformat(report.published_at).date()
+    reported = _reported_on(report, answer)
     for ordinal, incident in enumerate(answer.incidents, start=1):
         try:
             _check_incident(incident, text)
-            incident_dates(incident, answer.report_date or sent, sent)
+            incident_dates(incident, reported, report.sent_on)
         except InsoParseError as e:
             raise InsoParseError(f"incident {ordinal}: {e}") from e
 
@@ -363,31 +294,12 @@ def incident_dates(incident: Incident, reported: date, sent: date) -> IncidentDa
     )
 
 
+def serial_prefix(serial: str) -> str:
+    return f"{ID_PREFIX}{serial}:"
+
+
 def external_id(serial: str, ordinal: int) -> str:
-    return f"{ID_PREFIX}{serial}:{ordinal}"
-
-
-@dataclass(frozen=True)
-class Country:
-    location_id: str
-
-
-def _normalise_country(name: str) -> str:
-    name = re.sub(r"\([^)]*\)", "", name).strip().casefold()
-    name = re.sub(r"^.*\brepublic of\s+(the\s+)?", "", name)
-    return re.sub(r"^the\s+", "", name).strip()
-
-
-def match_country(country_raw: str, l0s: list[dict]) -> Country | None:
-    named = [loc for loc in l0s if loc.get("name")]
-    exact = country_raw.strip().casefold()
-    matches = [loc for loc in named if loc["name"].strip().casefold() == exact]
-    if not matches:
-        wanted = _normalise_country(country_raw)
-        matches = [loc for loc in named if _normalise_country(loc["name"]) == wanted]
-    if len(matches) != 1:
-        return None
-    return Country(location_id=matches[0]["id"])
+    return f"{serial_prefix(serial)}{ordinal}"
 
 
 def casualties(incident: Incident) -> dict[str, int]:
@@ -395,48 +307,62 @@ def casualties(incident: Incident) -> dict[str, int]:
     return {"casualties": sum(harmed)} if harmed else {}
 
 
+def _reported_on(report: InsoReport, answer: EmailAnswer) -> date:
+    return min(answer.report_date or report.sent_on, report.sent_on)
+
+
+def _published_at(report: InsoReport, answer: EmailAnswer) -> datetime:
+    reported = _reported_on(report, answer)
+    if answer.email_type == "MONTHLY_REPORT" or reported == report.sent_on:
+        return report.sent_at
+    return datetime.combine(reported, time.min, UTC)
+
+
 def build_inso_signal_inputs(
     report: InsoReport, answer: EmailAnswer, source_id: str, country: Country,
 ) -> list[dict]:
     inputs = []
-    sent = datetime.fromisoformat(report.published_at).date()
+    sent = report.sent_on
+    reported = _reported_on(report, answer)
+    published = _published_at(report, answer).isoformat()
     incidents = [] if answer.email_type == "MONTHLY_REPORT" else answer.incidents
     raw_report = {
         "message_id": report.message_id,
         "subject": report.subject,
-        "published_at": report.published_at,
+        "sent_at": report.sent_at.isoformat(),
         **answer.model_dump(mode="json", exclude={"incidents", "analysis_text"}),
     }
     for ordinal, incident in enumerate(incidents, start=1):
         if _only_in_initial_report(report, incident):
             logger.info("[inso] %s dropped: it comes from the initial report", external_id(answer.serial, ordinal))
             continue
-        when = incident_dates(incident, answer.report_date or sent, sent)
+        when = incident_dates(incident, reported, sent)
+        raw_data = {
+            "ordinal": ordinal,
+            "incident": {
+                **incident.model_dump(),
+                "start_date": when.start.isoformat() if when.start else None,
+                "start_date_accuracy": when.start_accuracy,
+                "end_date": when.end.isoformat() if when.end else None,
+                "end_date_accuracy": when.end_accuracy,
+            },
+            "report": raw_report,
+        }
         input_data: dict = {
             "sourceId": source_id,
             "externalId": external_id(answer.serial, ordinal),
-            "publishedAt": report.published_at,
+            "publishedAt": published,
             "title": incident.title,
             "description": incident.description,
             "severity": None,
-            "rawData": {
-                "ordinal": ordinal,
-                "incident": {
-                    **incident.model_dump(),
-                    "start_date": when.start.isoformat() if when.start else None,
-                    "start_date_accuracy": when.start_accuracy,
-                    "end_date": when.end.isoformat() if when.end else None,
-                    "end_date_accuracy": when.end_accuracy,
-                },
-                "report": raw_report,
-            },
+            "rawData": raw_data,
+            "contentHash": content_hash(raw_data),
             "countryIds": [country.location_id],
             "_envelope": {"occurrence": True, "analysis": False},
+            **signal_dates(
+                when.start, when.end, start_accuracy=when.start_accuracy, end_accuracy=when.end_accuracy,
+            ),
         }
-        if when.start:
-            input_data["startDate"], input_data["startDateAccuracy"] = when.start.isoformat(), when.start_accuracy
-        if when.end:
-            input_data["endDate"], input_data["endDateAccuracy"] = when.end.isoformat(), when.end_accuracy
         actors = [a for a in incident.event_actors if a != "UNKNOWN"]
         if actors:
             input_data["actors"] = actors
@@ -447,18 +373,57 @@ def build_inso_signal_inputs(
     if analysis_text:
         subject_hash = hashlib.sha256(report.subject.encode()).hexdigest()[:8]
         reference = f"{answer.serial}:analysis" if incidents else f"monthly:{country.location_id}:{sent.isoformat()}:{subject_hash}"
+        raw_data = {"report": raw_report}
         inputs.append({
             "sourceId": source_id,
             "externalId": f"{ID_PREFIX}{reference}",
-            "publishedAt": report.published_at,
+            "publishedAt": published,
             "title": report.subject,
             "description": analysis_text,
             "severity": None,
-            "rawData": {"report": raw_report},
+            "rawData": raw_data,
+            "contentHash": content_hash(raw_data),
             "countryIds": [country.location_id],
             "_envelope": {"occurrence": False, "analysis": True},
         })
     return inputs
+
+
+def content_hash(raw_data: object) -> str:
+    return hashlib.sha256(json.dumps(raw_data, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def build_signal_content_update(signal_input: dict, *, retracted: bool) -> dict:
+    update = {
+        key: signal_input[key]
+        for key in (
+            "sourceId", "externalId", "rawData", "title", "description",
+            "startDate", "startDateAccuracy", "endDate", "endDateAccuracy", "countryIds", "rawS3Key",
+        )
+        if signal_input.get(key) is not None
+    }
+    return {**update, "contentHash": signal_input["contentHash"], "retracted": retracted}
+
+
+def group_member(external_id: str, raw_data: dict | None) -> dict | None:
+    report = (raw_data or {}).get("report") or {}
+    serial = report.get("serial")
+    if not serial or report.get("email_type") not in _SUPERSEDED_TYPES:
+        return None
+    return {
+        "externalId": external_id,
+        "groupKey": f"{ID_PREFIX}report:{serial.removesuffix(_CORRECTION_SUFFIX)}",
+        "correction": serial.endswith(_CORRECTION_SUFFIX),
+    }
+
+
+def other_message_ids(stored: list[dict], message_id: str | None) -> list[str]:
+    return sorted({signal["rawData"]["report"]["message_id"] for signal in stored} - {message_id})
+
+
+def resolve_group(members: list[dict]) -> dict[str, str]:
+    corrected = any(m["correction"] for m in members)
+    return {m["externalId"]: (RETRACT if corrected and not m["correction"] else KEEP) for m in members}
 
 
 def _level3_codes() -> dict[str, list[str]]:

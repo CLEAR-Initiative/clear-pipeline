@@ -1,7 +1,7 @@
 import io
 import zipfile
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from unittest.mock import Mock, patch
 
 import pytest
@@ -29,7 +29,7 @@ def _weekly_report(*changes: tuple[str, object]) -> inso.InsoReport:
     for column, value in changes:
         row[WEEKLY_HEADER.index(column)] = value
     return inso.InsoReport(
-        message_id=None, subject="s", published_at="2026-10-26T06:00:00+00:00", text="t",
+        message_id=None, subject="s", sent_at=datetime(2026, 10, 26, 6, tzinfo=UTC), text="t",
         excel_files=(weekly_excel(WEEKLY_HEADER, [row]),),
     )
 
@@ -98,6 +98,7 @@ def test_each_row_of_the_weekly_list_becomes_one_signal_with_its_own_date_and_po
     }
     assert sorted(c["externalId"] for c in h.created) == sorted(h.gold)
     assert {_signal(h, x)["publishedAt"] for x in h.gold} == {"2026-10-26T06:00:00+00:00"}
+    assert all(c["contentHash"] == inso.content_hash(c["rawData"]) for c in h.created)
 
 
 def test_a_weekly_signal_carries_the_narrative_its_type_and_its_casualties(h):
@@ -121,6 +122,7 @@ def test_the_same_weekly_list_sent_twice_creates_nothing_new_and_no_alert(h):
     with patch.object(inso_weekly, "capture_message") as alert:
         assert h.run().success
     assert (h.created, len(h.gold), alert.call_count) == ([], 4, 0)
+    assert sorted(u["externalId"] for u in h.updated) == sorted(h.gold)
 
 
 def test_a_known_id_with_another_date_is_a_new_signal_and_raises_one_alert(h):

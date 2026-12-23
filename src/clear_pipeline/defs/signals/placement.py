@@ -139,6 +139,14 @@ def _state_at(lat: float, lng: float) -> str | None:
     return _state_of(placed.get("id")) if placed.get("id") else None
 
 
+def state_at(lat: float, lng: float) -> str | None:
+    return _state_at(lat, lng)
+
+
+def state_of(location_id: str | None) -> str | None:
+    return _state_of(location_id)
+
+
 def source_point(created: dict) -> tuple[float, float, str] | None:
     loc = created.get("generalLocation") or {}
     geometry = loc.get("geometry") or {}
@@ -222,6 +230,24 @@ def _country_name(loc: dict) -> str | None:
         if loc_id in names:
             return names[loc_id]
     return None
+
+
+def country_at(lat: float | None, lng: float | None) -> tuple[str, str] | None:
+    if lat is None or lng is None:
+        return None
+    try:
+        coords = (float(lat), float(lng))
+    except (TypeError, ValueError):
+        return None
+    try:
+        name = _country_name(clear_api.location_placement(*coords) or {})
+    except _OUTAGES as exc:
+        logger.warning("[place] country at %s,%s unavailable, leaving the signal as it is: %s", *coords, exc)
+        return None
+    if not name:
+        return None
+    code = geoparser.country_code_for_name(name)
+    return (name, code) if code else None
 
 
 def _place_at_source(
@@ -375,11 +401,56 @@ def _mark_district_record(candidate: Candidate, hit: dict | None) -> Candidate:
     return candidate
 
 
+def _country_p_codes() -> dict[str, str]:
+    return {
+        loc["id"]: (loc.get("pCode") or "").upper()
+        for loc in location._get_locations()
+        if loc.get("id") and loc.get("level") == 0
+    }
+
+
+def _area_country_code(area_id: str) -> str | None:
+    countries = _country_p_codes()
+    by_id = {loc["id"]: loc for loc in location._get_locations() if loc.get("id")}
+    node, seen = by_id.get(area_id), set()
+    while node is not None and node["id"] not in seen:
+        if node["id"] in countries:
+            return countries[node["id"]] or None
+        seen.add(node["id"])
+        node = by_id.get((node.get("parent") or {}).get("id") or "")
+    return None
+
+
+def _country_area_id(country_code: str) -> str | None:
+    wanted = country_code.upper()
+    for loc_id, p_code in _country_p_codes().items():
+        if p_code == wanted:
+            return loc_id
+    return None
+
+
+def _recordable_area_id(area: SourceArea, country_code: str) -> str | None:
+    area_id = area.state_id or area.country_id
+    if not area_id:
+        return _country_area_id(country_code)
+    area_country = _area_country_code(area_id)
+    if area_country is None or area_country == country_code.upper():
+        return area_id
+    return _country_area_id(country_code)
+
+
 def _miss(name: str, arabic: str | None, area: SourceArea, country_code: str, trace) -> GeocodeMiss | None:
     reason = location._coord_miss_reason(name, arabic, country_code, trace)
     if reason is None:
         return None
-    return GeocodeMiss(name, arabic, country_code.upper(), area.state_id or area.country_id or "", reason)
+    area_id = _recordable_area_id(area, country_code)
+    if area_id is None:
+        logger.warning(
+            "[place] %r stays unrecorded: no area in %s to file it under (point area=%s)",
+            name, country_code.upper(), area.state_id or area.country_id or "none",
+        )
+        return None
+    return GeocodeMiss(name, arabic, country_code.upper(), area_id, reason)
 
 
 def _exact_elsewhere(name: str, arabic: str | None, area: SourceArea, country_code: str) -> Candidate | None:

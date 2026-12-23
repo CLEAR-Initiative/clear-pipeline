@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 import httpx
 import redis
 
-from clear_pipeline.providers.signal import enrich_with_geoparser
+from clear_pipeline.providers.signal import enrich_with_geoparser, iso_day, signal_dates
 from clear_pipeline.providers.event_extraction import extract_event, extracted_signal_fields
 from clear_pipeline.providers.translation_hash import _stable_stringify
 from clear_pipeline.signals.config import settings
@@ -376,8 +376,16 @@ def build_idmc_signal_input(event: dict, source_id: str, *, promote: bool = True
         input_data.update(
             extracted_signal_fields(extracted, reference_ts=input_data.get("publishedAt"))
         )
+    input_data.update(_displacement_dates(event))
 
     return input_data
+
+
+def _displacement_dates(idu: dict) -> dict:
+    start = iso_day(idu.get("displacement_start_date"))
+    if start is None:
+        return {}
+    return signal_dates(start, iso_day(idu.get("displacement_end_date")))
 
 
 def build_signal_content_update(input_data: dict, *, retracted: bool | None = None) -> dict:

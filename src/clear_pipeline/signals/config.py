@@ -1,6 +1,6 @@
 from datetime import date
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings
 
 
@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     dataminr_alerts_url: str = "https://api.dataminr.com/firstalert/v1/alerts"
     dataminr_token_ttl: int = 12600  # 3.5 hours in seconds
     dataminr_poll_interval_minutes: int = 60
+    dataminr_trusted_radius_km: float = Field(default=5.0, ge=0, allow_inf_nan=False)
 
     # Legacy API fallback (firstalert-api.dataminr.com)
     dataminr_use_legacy: bool = False  # Set to true to force legacy API
@@ -41,6 +42,7 @@ class Settings(BaseSettings):
     acled_publication_lag_days: int = 14
     acled_source_name: str = "acled"
     acled_token_ttl: int = 23 * 3600  # 23 hours (valid 24h)
+    acled_trusted_geo_precision: int = 1
 
     # darfur24.com (Sudanese news outlet — public WordPress RSS, no auth).
     # Comma-separated feed URLs. English edition by default; the Arabic

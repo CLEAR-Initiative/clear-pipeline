@@ -30,7 +30,11 @@ If this repo ever splits into genuinely separate domains, switch to multi-contex
 
 ## Use the glossary's vocabulary
 
-When your output names a domain concept (in a ticket title, a refactor proposal, a hypothesis, a test name), use the term as defined in `CONTEXT.md`. Don't drift to synonyms the glossary explicitly avoids.
+When your output names a domain concept (in a refactor proposal, a hypothesis, a test name), use the term as defined in `CONTEXT.md`. Don't drift to synonyms the glossary explicitly avoids.
+
+- **Terms file**: `CLEAR-Initiative/clear-home:terms/clear.md`. It holds the terms that all CLEAR repos share, their names in the code, and the words to avoid. `/ste` reads this line when it checks a ticket, a PR body or a page. The clear-home repo is private, so you need access to the CLEAR-Initiative organisation.
+
+When `CONTEXT.md` and the terms file use different words for a shared term, use the terms file in text for people, such as a ticket title. Do not rename code for this reason. Tell the team about the difference.
 
 If the concept you need isn't in the glossary yet, that's a signal — either you're inventing language the project doesn't use (reconsider) or there's a real gap (note it for `/domain-modeling`).
 

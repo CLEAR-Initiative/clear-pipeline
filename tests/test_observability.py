@@ -3,6 +3,7 @@ run-health sensors must be registered so a stuck/failed run pages next time."""
 
 import http.server
 import threading
+import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -204,20 +205,88 @@ def test_dagster_log_fingerprint_strips_ids_from_the_message_and_splits_by_step(
 
 def test_non_dagster_events_pass_through_unchanged():
     event = {"message": "plain"}
-    assert observability.group_dagster_log_events(event, {}) == {"message": "plain"}
+    assert observability.group_events(event, {}) == {"message": "plain"}
     record = SimpleNamespace()  # a log record with no dagster_meta
-    assert "fingerprint" not in observability.group_dagster_log_events({"m": 1}, {"log_record": record})
+    assert "fingerprint" not in observability.group_events({"m": 1}, {"log_record": record})
 
 
 def test_dagster_log_events_get_a_fingerprint_and_tags():
     record = SimpleNamespace(dagster_meta=_meta())
-    event = observability.group_dagster_log_events({"message": "x"}, {"log_record": record})
+    event = observability.group_events({"message": "x"}, {"log_record": record})
     assert event["fingerprint"][0] == "dagster-log|"
     assert event["tags"] == {
         "job": "iom_dtm_flash_alerts_gx",
         "step": "iom_dtm_flash_alerts_silver",
         "run_id": "e209a4cf-7912-4877-b4e8-93b9e18cf29b",
     }
+
+
+def _exc_event(value, *, exc_type="BadRequestError", function="request", filename="anthropic/_base_client.py"):
+    return {
+        "exception": {
+            "values": [
+                {
+                    "type": exc_type,
+                    "value": value,
+                    "stacktrace": {"frames": [{"filename": filename, "function": function, "lineno": 1195}]},
+                }
+            ]
+        }
+    }
+
+
+_CREDIT = (
+    "Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', "
+    "'message': 'Your credit balance is too low to access the Anthropic API.'}, "
+    "'request_id': 'req_011Ci54ZgMto828b5cjPcKxc'}"
+)
+
+
+def test_exceptions_differing_only_by_request_id_group_together():
+    a = observability.exception_fingerprint(_exc_event(_CREDIT))
+    b = observability.exception_fingerprint(
+        _exc_event(_CREDIT.replace("req_011Ci54ZgMto828b5cjPcKxc", "req_011Ci54ZpK8LYPcVoE9dtcaR"))
+    )
+    assert a == b
+    assert a is not None
+    assert "req_011Ci54ZgMto828b5cjPcKxc" not in "".join(a)
+
+
+def test_exception_fingerprint_separates_type_message_and_call_site():
+    base = observability.exception_fingerprint(_exc_event(_CREDIT))
+    assert base != observability.exception_fingerprint(_exc_event(_CREDIT, exc_type="RateLimitError"))
+    assert base != observability.exception_fingerprint(_exc_event("Error code: 400 - rate limit"))
+    assert base != observability.exception_fingerprint(_exc_event(_CREDIT, function="_post"))
+
+
+def test_exception_fingerprint_ignores_the_line_number():
+    event = _exc_event(_CREDIT)
+    moved = _exc_event(_CREDIT)
+    moved["exception"]["values"][0]["stacktrace"]["frames"][0]["lineno"] = 1301
+    assert observability.exception_fingerprint(event) == observability.exception_fingerprint(moved)
+
+
+def test_exception_events_get_a_fingerprint_through_the_hook():
+    event = observability.group_events(_exc_event(_CREDIT), {})
+    assert event["fingerprint"][0] == "exception|"
+    assert event["fingerprint"][1] == "type=BadRequestError|"
+    assert event["fingerprint"][2] == "at=anthropic/_base_client.py:request|"
+
+
+def test_a_fingerprint_the_caller_already_set_wins():
+    event = _exc_event(_CREDIT) | {"fingerprint": ["mine"]}
+    assert observability.group_events(event, {})["fingerprint"] == ["mine"]
+
+
+def test_malformed_exception_payloads_never_raise():
+    for event in ({"exception": None}, {"exception": {}}, {"exception": {"values": []}},
+                  {"exception": {"values": ["not-a-dict"]}}, {"exception": {"values": [{"type": "E"}]}}):
+        assert observability.group_events(dict(event), {}) is not None
+
+
+def test_normalise_keeps_step_keys_and_job_names_intact():
+    for name in ("idmc_push_quarantine_empty", "iom_dtm_flash_alerts_silver", "location_metadata_daily"):
+        assert observability._normalise(name) == name
 
 
 def test_run_failure_alert_is_grouped_per_job():
@@ -464,6 +533,44 @@ def test_glitchtip_events_never_carry_the_idmc_client_id(monkeypatch):
 
     assert any("API request failed" in e for e in transport.envelopes)
     assert not any("s3cret" in e for e in transport.envelopes)
+
+
+def test_init_sentry_turns_off_frame_local_variables(monkeypatch):
+    captured = {}
+    monkeypatch.setattr(sentry_sdk, "init", lambda **kw: captured.update(kw))
+    monkeypatch.setattr(observability.settings, "sentry_dsn", "http://key@127.0.0.1:1/1")
+    monkeypatch.setattr(observability, "_initialized", False)
+
+    observability.init_sentry()
+
+    assert captured["include_local_variables"] is False
+
+
+def _raise_holding(hotline_message):
+    raise RuntimeError("enrichment failed")
+
+
+def test_glitchtip_events_never_carry_frame_local_variables(monkeypatch):
+    transport = _CapturingTransport()
+    real_init = sentry_sdk.init
+    monkeypatch.setattr(sentry_sdk, "init", lambda **kw: real_init(transport=transport, **kw))
+    monkeypatch.setattr(observability.settings, "sentry_dsn", "http://key@127.0.0.1:1/1")
+    monkeypatch.setattr(observability, "_initialized", False)
+    secret = uuid.uuid4().hex
+    try:
+        observability.init_sentry()
+        try:
+            _raise_holding(secret)
+        except RuntimeError:
+            sentry_sdk.capture_exception()
+        sentry_sdk.flush()
+    finally:
+        real_init()
+
+    assert any("enrichment failed" in e for e in transport.envelopes)
+    assert any("_raise_holding" in e for e in transport.envelopes)
+    assert not any(secret in e for e in transport.envelopes)
+    assert not any('"vars"' in e for e in transport.envelopes)
 
 
 def _check_event(asset, check, passed, severity=dg.AssetCheckSeverity.WARN):

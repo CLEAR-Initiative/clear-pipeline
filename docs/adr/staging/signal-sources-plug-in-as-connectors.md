@@ -11,8 +11,8 @@ connector into its ingest asset and poll sensor, and `assets.py` binds them
 without change.
 
 The drain stages in `stages.py` have one source-specific rule: drain-time
-severity. Signals from `sudan-war-x` and the trusted manual sources get an
-LLM severity at drain, and GDACS keeps its own level
+severity. Signals from `sudan-war-x`, `iom-dtm-newsletter` and the trusted
+manual sources get an LLM severity at drain, and GDACS keeps its own level
 (`_apply_llm_severity_at_drain`). A new source with no severity at ingest
 must be added to that list.
 

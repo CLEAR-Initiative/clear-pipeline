@@ -1,6 +1,7 @@
 import email
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from email import policy
 from pathlib import Path
@@ -12,13 +13,15 @@ import pytest
 from clear_pipeline.defs.gx_pipeline import factory, inso_weekly, sources
 from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets
 from clear_pipeline.defs.gx_pipeline.sources import InsoGXSource
-from clear_pipeline.providers import clear_api, embedding, inso, newsletter_mailbox, router
+from clear_pipeline.providers import clear_api, embedding, inso, mailbox_source, newsletter_mailbox, router
 from clear_pipeline.providers.llm import EmptyResponseError, TruncatedResponseError, UnusableResponseError
 from clear_pipeline.providers.newsletter_mailbox import FolderBatch
 from tests.test_gx_pipeline import FakeS3, _FakeEmbedder, _gold_rows
 
 GOLDEN = Path(__file__).parent / "golden" / "inso"
 SENDER = "reports@security-reports.example"
+REPORT_IDS = {f"inso:SDN/Darfur/IR/20262010/R1:{n}" for n in (1, 2, 3)}
+CORRECTION_ID = "inso:SDN/Darfur/IR/20262010/R1-C:1"
 L0 = [
     {"id": "loc-sd", "name": "Sudan", "level": 0, "pCode": "SD"},
     {"id": "loc-af", "name": "Afghanistan", "level": 0, "pCode": "AF"},
@@ -89,6 +92,7 @@ class Harness:
         self.folder = FakeFolder()
         self.llm = FakeLLM()
         self.created: list[dict] = []
+        self.updated: list[dict] = []
         self.texts: dict[str, dict] = {}
         self.fail_texts = False
         self.embedder = _FakeEmbedder()
@@ -104,6 +108,10 @@ class Harness:
     def _create(self, data):
         self.created.append(data)
         return {"id": f"sig-{len(self.created)}", **data}
+
+    def _update(self, data):
+        self.updated.append(data)
+        return {"id": data["externalId"], **data}
 
     def _store_text(self, **report):
         if self.fail_texts:
@@ -127,6 +135,7 @@ class Harness:
 
     def run(self, *, require_dkim=True, replay=False, gate=True, context=True) -> dg.ExecuteInProcessResult:
         self.created.clear()
+        self.updated.clear()
         with (
             patch.object(self.s3, "put_object", side_effect=self._put),
             patch("clear_pipeline.defs.gx_pipeline.factory.lake.s3_client", return_value=self.s3),
@@ -134,13 +143,14 @@ class Harness:
             patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_warehouse", self.warehouse),
             patch("clear_pipeline.defs.iceberg_catalog.settings.iceberg_catalog_uri", self.catalog_uri),
             patch("clear_pipeline.defs.gx_pipeline.factory.create_signal_for_sync", side_effect=self._create),
+            patch("clear_pipeline.defs.gx_pipeline.factory.update_signal_content", side_effect=self._update),
             patch.object(sources, "get_source_id_by_name", side_effect=self._source_id),
             patch.object(sources, "get_locations_by_level", return_value=L0),
             patch.object(sources.settings, "inso_allowed_senders", f"{SENDER}, other@security-reports.example"),
             patch.object(sources.settings, "inso_require_dkim", require_dkim),
             patch.object(newsletter_mailbox, "fetch_after", side_effect=self.folder.fetch_after),
             patch.object(newsletter_mailbox, "_redis", self.redis),
-            patch.object(inso, "make_llm_provider", return_value=self.llm),
+            patch.object(mailbox_source, "make_llm_provider", return_value=self.llm),
             patch.object(inso_weekly, "make_llm_provider", return_value=self.llm),
             patch.object(sources.settings, "router_context_active", context),
             patch.object(sources.settings, "router_gate_active", gate),
@@ -205,7 +215,7 @@ def test_an_incident_signal_carries_its_own_place_date_and_casualties(h):
     assert market["description"].startswith("On 18 October, the RSF shelled a market in El Fasher city")
     assert market["rawData"]["incident"]["start_date"] == "2026-10-18"
     assert (market["startDate"], market["startDateAccuracy"]) == ("2026-10-18", "DAY")
-    assert "endDate" not in market and "endDateAccuracy" not in market
+    assert (market["endDate"], market["endDateAccuracy"]) == (None, None)
     assert market["actors"] == ["RSF"]
     assert market["countryIds"] == ["loc-sd"]
     assert market["rawData"]["incident"]["source_text"].endswith("nine injuries among civilians.")
@@ -290,7 +300,7 @@ def test_an_incident_with_no_stated_date_has_no_date_not_the_report_date(h):
     h.run()
     signal = _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")
     assert signal["rawData"]["incident"]["start_date"] is None
-    assert "startDate" not in signal and "startDateAccuracy" not in signal
+    assert (signal["startDate"], signal["startDateAccuracy"]) == (None, None)
 
 
 @pytest.mark.parametrize("field", ["killed", "injured"])
@@ -369,6 +379,75 @@ def test_each_report_and_alert_type_becomes_signals(h, name, signal_ids):
     assert {c["externalId"] for c in h.created} == signal_ids
 
 
+def _retracted(h) -> set[str]:
+    return {external_id for external_id, row in h.gold.items() if row["retracted"]}
+
+
+def test_a_correction_retracts_the_signals_of_its_report_in_clear_api(h):
+    h.folder.add("01_multi_incident")
+    assert h.run().success
+    pushed = {c["externalId"] for c in h.created}
+    h.folder.add("08_report_correction")
+    assert h.run().success
+    assert _retracted(h) == REPORT_IDS
+    assert {c["externalId"] for c in h.created} == {CORRECTION_ID}
+    assert {u["externalId"] for u in h.updated if u["retracted"]} == pushed
+    assert all(u["contentHash"] for u in h.updated)
+
+
+def test_a_report_that_arrives_after_its_correction_is_never_created(h):
+    h.folder.add("08_report_correction")
+    assert h.run().success
+    h.folder.add("01_multi_incident")
+    assert h.run().success
+    assert h.created == [] and h.updated == []
+    assert CORRECTION_ID not in _retracted(h)
+
+
+def test_a_report_and_its_correction_in_one_run_create_only_the_correction(h):
+    h.folder.add("01_multi_incident", "08_report_correction")
+    assert h.run().success
+    assert {c["externalId"] for c in h.created} == {CORRECTION_ID}
+
+
+def test_an_alert_update_does_not_retract_its_alert(h):
+    h.folder.add("09_alert")
+    assert h.run().success
+    h.folder.add("10_alert_update")
+    assert h.run().success
+    assert _retracted(h) == set() and h.updated == []
+
+
+def test_a_second_email_with_a_serial_already_stored_is_quarantined(h):
+    h.folder.add("02_single_incident")
+    assert h.run().success
+    resent = _eml("02_single_incident").replace(b"Message-ID: <synthetic-", b"Message-ID: <resent-", 1)
+    h.folder.messages.append((99, resent))
+    with patch.object(sources, "capture_message") as alert:
+        assert not h.run().success
+    assert h.created == []
+    (call,) = alert.call_args_list
+    assert call.args[0].startswith("INSO email quarantined: serial SDN/Khartoum/IR/20261410/R1 already came in another email")
+    assert call.kwargs["fingerprint"] == ["inso-serial-reused", "SDN/Khartoum/IR/20261410/R1"]
+    (sidecar,) = h.quarantine().values()
+    assert sidecar["stage"] == "silver"
+    assert "serial SDN/Khartoum/IR/20261410/R1 already came in another email" in sidecar["reason"]
+
+
+def test_an_email_without_message_id_is_quarantined_before_the_llm(h):
+    raw = re.sub(rb"^Message-ID:.*\r?\n", b"", _eml("02_single_incident"), count=1, flags=re.MULTILINE)
+    assert b"Message-ID" not in raw
+    h.folder.messages = [(1, raw)]
+    with patch.object(sources, "capture_message") as alert:
+        assert not h.run().success
+    assert h.created == [] and h.llm.calls == []
+    (call,) = alert.call_args_list
+    assert call.args[0].startswith("INSO email quarantined: email sent ")
+    assert call.kwargs["fingerprint"] == ["inso-no-message-id"] and call.kwargs["level"] == "warning"
+    (sidecar,) = h.quarantine().values()
+    assert sidecar["stage"] == "extract" and "has no Message-ID" in sidecar["reason"]
+
+
 def test_a_report_forwarded_a_year_late_keeps_the_year_of_its_date_and_time(h):
     raw = _eml("02_single_incident").replace(b"14 Oct 2026 16:05", b"14 Oct 2027 16:05")
     h.folder.messages = [(1, raw)]
@@ -381,6 +460,48 @@ def test_the_year_comes_from_the_email_date_without_a_report_date(h):
     h.folder.add("02_single_incident")
     assert h.run().success
     assert _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")["startDate"] == "2026-10-14"
+
+
+def _forwarded(name: str, sent: bytes, forwarded: bytes) -> bytes:
+    raw = _eml(name)
+    assert raw.count(b"Date: " + sent) == 1
+    return raw.replace(b"Date: " + sent, b"Date: " + forwarded)
+
+
+def test_a_forwarded_report_is_published_on_its_report_date(h):
+    h.folder.messages = [(1, _forwarded("02_single_incident", b"Wed, 14 Oct 2026", b"Sat, 17 Oct 2026"))]
+    assert h.run().success
+    signal = _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")
+    assert signal["publishedAt"] == "2026-10-14T00:00:00+00:00"
+    assert signal["rawData"]["report"]["sent_at"] == "2026-10-17T16:05:00+00:00"
+
+
+@pytest.mark.parametrize("report_date", [
+    pytest.param(None, id="no-report-date"),
+    pytest.param("2026-10-14", id="same-day-keeps-the-time"),
+    pytest.param("2026-11-14", id="report-date-after-the-email"),
+    pytest.param("2028-10-14", id="report-date-two-years-after-the-email"),
+])
+def test_the_email_date_replaces_a_report_date_that_is_missing_or_not_earlier(h, report_date):
+    h.llm.answers["02_single_incident"]["report_date"] = report_date
+    h.folder.add("02_single_incident")
+    assert h.run().success
+    signal = _signal(h, "inso:SDN/Khartoum/IR/20261410/R1:1")
+    assert signal["publishedAt"] == "2026-10-14T16:05:00+00:00"
+    assert signal["startDate"] == "2026-10-14"
+
+
+def test_the_analysis_text_of_a_forwarded_report_is_stored_at_its_report_date(h):
+    h.folder.messages = [(1, _forwarded("01_multi_incident", b"Tue, 20 Oct 2026", b"Fri, 23 Oct 2026"))]
+    assert h.run().success
+    assert h.texts[ANALYSIS_ID]["published_at"] == "2026-10-20T00:00:00+00:00"
+
+
+def test_a_monthly_report_is_stored_at_the_email_date_even_with_an_earlier_report_date(h):
+    h.llm.answers["13_monthly_report"]["report_date"] = "2026-10-31"
+    h.folder.add("13_monthly_report")
+    assert h.run().success
+    assert h.texts[MONTHLY_ID]["published_at"] == "2026-11-02T06:00:00+00:00"
 
 
 def test_html_only_email_goes_through(h):

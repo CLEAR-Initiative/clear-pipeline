@@ -79,14 +79,14 @@ def test_normalise_name_strips_prefixes_and_punct():
     assert assets._normalise_name("El-Fasher!") == "fasher"
 
 
-def test_hapi_funding_is_defined_but_excluded_from_the_daily_job():
+def test_daily_job_selects_every_hapi_asset_including_funding():
     selected = {a.key.to_user_string() for a in assets._HAPI_ASSETS}
     assert assets.hapi_funding.key.to_user_string() == "hapi_funding"
-    assert "hapi_funding" not in selected
     assert selected == {
         "hapi_refugees",
         "hapi_returnees",
         "hapi_humanitarian_needs",
+        "hapi_funding",
         "hapi_food_security",
         "hapi_food_prices",
         "hapi_poverty_rate",

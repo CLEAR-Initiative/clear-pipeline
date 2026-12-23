@@ -74,6 +74,11 @@ def _get_locations() -> list[dict]:
     return _locations_cache
 
 
+def refresh_locations_cache() -> None:
+    global _locations_cache
+    _locations_cache = get_locations()
+
+
 class LocationsUnavailableError(RuntimeError):
     """clear-api couldn't serve the locations a signal is matched against. Like
     LLMUnavailableError, not a fault of the signal: a caller defers it rather
@@ -128,6 +133,30 @@ def _country_scoped_locations(country: str) -> list[dict]:
     return scoped
 
 
+def _district_from(location_id: str, locations: list[dict]) -> tuple[bool, str | None]:
+    by_id = {loc["id"]: loc for loc in locations if loc.get("id")}
+    node = by_id.get(location_id)
+    if node is None:
+        return (False, None)
+    seen: set[str] = set()
+    while node is not None and node["id"] not in seen:
+        if (node.get("level") or 0) == 2:
+            return (True, node["id"])
+        seen.add(node["id"])
+        node = by_id.get((node.get("parent") or {}).get("id") or "")
+    return (True, None)
+
+
+def containing_district(location_id: str | None) -> str | None:
+    if not location_id:
+        return None
+    found, district = _district_from(location_id, _get_locations())
+    if not found:
+        refresh_locations_cache()
+        _, district = _district_from(location_id, _get_locations())
+    return district
+
+
 # Normalised admin-0 name → locations.id (cached in memory, like _locations_cache)
 _country_ids_cache: dict[str, str] | None = None
 
@@ -138,6 +167,29 @@ def _normalise_country_name(name: str) -> str:
     (Bolivarian Republic of)") and a leading "the"."""
     name = re.sub(r"\([^)]*\)", "", name).strip().casefold()
     return re.sub(r"^the\s+", "", name)
+
+
+@dataclass(frozen=True)
+class Country:
+    location_id: str
+
+
+def _normalise_country(name: str) -> str:
+    name = re.sub(r"\([^)]*\)", "", name).strip().casefold()
+    name = re.sub(r"^.*\brepublic of\s+(the\s+)?", "", name)
+    return re.sub(r"^the\s+", "", name).strip()
+
+
+def match_country(country_raw: str, l0s: list[dict]) -> Country | None:
+    named = [loc for loc in l0s if loc.get("name")]
+    exact = country_raw.strip().casefold()
+    matches = [loc for loc in named if loc["name"].strip().casefold() == exact]
+    if not matches:
+        wanted = _normalise_country(country_raw)
+        matches = [loc for loc in named if _normalise_country(loc["name"]) == wanted]
+    if len(matches) != 1:
+        return None
+    return Country(location_id=matches[0]["id"])
 
 
 def resolve_country_only_location(name: str | None) -> str | None:

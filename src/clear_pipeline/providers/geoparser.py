@@ -650,6 +650,12 @@ _COUNTRY_BBOXES: dict[str, tuple[float, float, float, float]] = {
     "ve": (0.0, 13.0, -74.0, -59.0),  # Venezuela
     "af": (29.0, 39.5, 60.0, 75.5),   # Afghanistan
 }
+_COUNTRY_NAMES: dict[str, str] = {"sd": "Sudan", "ve": "Venezuela", "af": "Afghanistan"}
+_COUNTRY_CODES_BY_NAME: dict[str, str] = {name.lower(): code for code, name in _COUNTRY_NAMES.items()}
+
+
+def country_code_for_name(name: str | None) -> str | None:
+    return _COUNTRY_CODES_BY_NAME.get(name.strip().lower()) if name else None
 
 
 def country_from_coords(lat: float | None, lng: float | None) -> str | None:
@@ -674,6 +680,11 @@ def country_from_coords(lat: float | None, lng: float | None) -> str | None:
         if box and box[0] <= lat_f <= box[1] and box[2] <= lng_f <= box[3]:
             return cc
     return None
+
+
+def country_name_from_coords(lat: float | None, lng: float | None) -> str | None:
+    code = country_from_coords(lat, lng)
+    return _COUNTRY_NAMES.get(code) if code else None
 
 
 def location_ids_from_coords(

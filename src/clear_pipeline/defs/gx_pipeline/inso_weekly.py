@@ -17,9 +17,10 @@ from clear_pipeline.providers.inso import (
     InsoReport,
     casualties,
     check_count,
+    content_hash,
     event_code,
-    squash,
 )
+from clear_pipeline.providers.mailbox_source import squash
 from clear_pipeline.providers.llm import (
     EmptyResponseError,
     TruncatedResponseError,
@@ -27,6 +28,7 @@ from clear_pipeline.providers.llm import (
     make_llm_provider,
 )
 from clear_pipeline.providers.observability import capture_message
+from clear_pipeline.providers.signal import signal_dates
 from clear_pipeline.providers.prompts.inso_email import NARRATIVE_PROMPT_VERSION, NARRATIVE_SYSTEM_PROMPT
 
 WEEKLY_ID_PREFIX = f"{ID_PREFIX}weekly:"
@@ -165,28 +167,31 @@ def _read_narrative(number: int, narrative: str) -> Incident:
 
 def _signal_input(report: InsoReport, source_id: str, number: int, cells: Cells, incident: Incident) -> dict:
     day = cells.day.isoformat()
+    raw_data = {
+        "weekly_id": cells.id,
+        "weekly_row": number,
+        "latitude": cells.lat,
+        "longitude": cells.lng,
+        "incident": incident.model_dump(),
+        "report": {
+            "message_id": report.message_id,
+            "subject": report.subject,
+            "sent_at": report.sent_at.isoformat(),
+            "email_type": "WEEKLY_LIST",
+        },
+    }
     return {
         "sourceId": source_id,
         "externalId": f"{WEEKLY_ID_PREFIX}{cells.id}:{day}",
-        "publishedAt": report.published_at,
+        "publishedAt": report.sent_at.isoformat(),
         "title": incident.title,
         "description": cells.narrative,
         "severity": None,
         "lat": cells.lat,
         "lng": cells.lng,
-        "startDate": day,
-        "startDateAccuracy": "DAY",
-        "rawData": {
-            "weekly_id": cells.id,
-            "weekly_row": number,
-            "incident": incident.model_dump(),
-            "report": {
-                "message_id": report.message_id,
-                "subject": report.subject,
-                "published_at": report.published_at,
-                "email_type": "WEEKLY_LIST",
-            },
-        },
+        **signal_dates(cells.day),
+        "rawData": raw_data,
+        "contentHash": content_hash(raw_data),
         "_envelope": {"occurrence": True, "analysis": False},
         **casualties(incident),
     }

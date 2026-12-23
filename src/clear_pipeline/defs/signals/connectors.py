@@ -420,12 +420,12 @@ class InsoConnector:
 
     def project(self, record: inso.InsoReport | None, created: dict) -> SignalView:
         if record is None:
-            raise ValueError(f"inso signal {created['id']} has no rawS3Key")
+            raise ValueError(f"{self.source} signal {created['id']} has no rawS3Key")
         country = next(iter(created.get("countries") or []), {})
         return SignalView(
             external_id=created.get("externalId") or created["id"],
             title=created.get("title") or "",
-            timestamp=created.get("publishedAt") or record.published_at,
+            timestamp=created.get("publishedAt") or record.sent_at.isoformat(),
             description=created.get("description"),
             location_name=country.get("name"),
             url=created.get("url"),
@@ -438,6 +438,15 @@ class InsoConnector:
         return locate_from_text(
             view.title, view.description, view.location_name, country_code=view.country_code, plan=plan,
         )
+
+
+class IomDtmNewsletterConnector(InsoConnector):
+    source = settings.iom_dtm_newsletter_source_name
+
+    def locate(self, view: SignalView, *, plan: bool = False) -> Placement:
+        if not view.location_name:
+            return Placement(None, PlacedBy.NONE)
+        return locate_from_text(view.title, None, view.location_name, country_code=view.country_code, plan=plan)
 
 
 class IOMDTMFlashAlertsConnector:
@@ -533,6 +542,7 @@ CONNECTORS: list[SignalSource] = [
     SudanWitnessConnector(),
     IOMDTMFlashAlertsConnector(),
     InsoConnector(),
+    IomDtmNewsletterConnector(),
     *(ManualConnector(name) for name in _manual_source_names()),
     SudanWarXConnector(),
 ]

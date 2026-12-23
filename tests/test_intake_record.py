@@ -50,9 +50,7 @@ def test_to_signal_input_returns_the_retained_dict_unchanged():
 
 def test_typed_fields_project_the_whole_surface():
     si = _full_signal_input()
-    rec = IntakeRecord.from_signal_input(
-        si, external_id="abc", source="dataminr", published_at="2026-11-01T00:00:00Z"
-    )
+    rec = IntakeRecord.from_signal_input(si, external_id="abc", source="dataminr")
     assert rec.external_id == "abc"      # the row key, NOT "dataminr:abc"
     assert rec.source == "dataminr"
     assert rec.published_at == "2026-11-01T00:00:00Z"
@@ -80,7 +78,7 @@ def test_external_id_is_the_row_key_not_the_prefixed_signal_id():
     assert rec.signal_input["externalId"] == "dataminr:abc"
 
 
-def test_published_at_falls_back_to_the_dict_when_not_passed():
+def test_published_at_comes_from_the_dict():
     si = _full_signal_input()
     rec = IntakeRecord.from_signal_input(si, external_id="abc", source="dataminr")
     assert rec.published_at == "2026-11-01T00:00:00Z"  # from si["publishedAt"]
@@ -221,8 +219,7 @@ def test_envelope_round_trips_through_the_signalinput_dict():
                                     segment_index=2, published_at="2026-11-01", title="t")
     si = {"externalId": "reliefweb:rw-1#s2", "title": "t", "description": "d",
           "_envelope": rec.envelope_payload()}
-    rebuilt = IntakeRecord.from_signal_input(si, external_id="rw-1#s2", source="reliefweb",
-                                             published_at="2026-11-01")
+    rebuilt = IntakeRecord.from_signal_input(si, external_id="rw-1#s2", source="reliefweb")
     assert rebuilt.chunks == list(seg.chunks) and rebuilt.images == list(seg.images)
     assert (rebuilt.occurrence, rebuilt.analysis, rebuilt.segment_index) == (True, False, 2)
     assert rebuilt.pre_routed
