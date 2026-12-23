@@ -763,6 +763,7 @@ def _translate_bulk_and_upsert(
     attempt: int | None = None  # counted once per entity, on its first unusable reply
     attempt_lock = threading.Lock()
     timeouts: list[BaseException] = []
+    errors: list[BaseException] = []
 
     def failed_attempt() -> int:
         nonlocal attempt
@@ -888,7 +889,11 @@ def _translate_bulk_and_upsert(
     finish([locale for locale in per_locale_stale if locale not in to_translate])
 
     if len(plan) <= 1:
-        call_count = run(deque((locales, fields, None) for locales, fields in plan))
+        try:
+            call_count = run(deque((locales, fields, None) for locales, fields in plan))
+        except Exception as exc:
+            errors.append(exc)
+            call_count = 0
     else:
         # `_plan_calls` gives a large entity one locale per call.
         by_locale: dict[str, deque[_Call]] = {}
@@ -913,12 +918,13 @@ def _translate_bulk_and_upsert(
                 raise
         # One locale's error (a provider failure) does not stop the others:
         # they finished and were written above. Now report it.
-        call_count = sum(future.result() for future in futures)
+        errors.extend(error for error in (future.exception() for future in futures) if error is not None)
+        call_count = sum(future.result() for future in futures if future.exception() is None)
 
     def summary(outcome: str) -> str:
         return "; ".join(
             f"{locale}: " + ", ".join(f"{field} ({why})" for field, why in sorted(failed[locale].items()))
-            for locale in sorted(failed) if failed[locale] and outcomes[locale] == outcome
+            for locale in sorted(failed) if failed[locale] and outcomes.get(locale) == outcome
         )
 
     dropped = [locale for locale, outcome in outcomes.items() if outcome == UNPARSEABLE]
@@ -939,10 +945,10 @@ def _translate_bulk_and_upsert(
             "[TRANSLATE] %s %s: not translated — %s (attempt %d of %d, left queued)",
             entity_type, entity_id, summary(RETRY), attempt, _MAX_ATTEMPTS,
         )
-    else:
+    elif not errors:
         _reset_attempts(entity_type, entity_id)
-    if timeouts:
-        raise timeouts[0]
+    if errors or timeouts:
+        raise (errors or timeouts)[0]
     if retrying:
         return RETRY
     if dropped:
