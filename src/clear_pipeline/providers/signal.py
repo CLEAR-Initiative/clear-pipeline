@@ -3,9 +3,9 @@
 import calendar
 import logging
 import re
-from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal
+from typing import Literal, TypedDict
 
 from clear_pipeline.providers.clear_api import (
     create_signal,
@@ -778,16 +778,20 @@ def signal_dates(
     }
 
 
-def build_signal_content_update(
-    signal_input: dict,
-    fields: Iterable[str],
-    *,
-    clearing: Iterable[str] = (),
-    retracted: bool | None = None,
-) -> dict:
-    update = {key: signal_input[key] for key in _SIGNAL_CONTENT_KEYS}
-    update |= {key: signal_input[key] for key in clearing if key in signal_input}
-    update |= {key: signal_input[key] for key in fields if signal_input.get(key) is not None}
-    if retracted is not None:
-        update["retracted"] = retracted
-    return update
+class GroupMember(TypedDict):
+    externalId: str
+    groupKey: str
+
+
+@dataclass(frozen=True)
+class SignalContentUpdate:
+    fields: tuple[str, ...]
+    clearing: tuple[str, ...] = ()
+
+    def build(self, signal_input: dict, *, retracted: bool | None = None) -> dict:
+        update = {key: signal_input[key] for key in _SIGNAL_CONTENT_KEYS}
+        update |= {key: signal_input[key] for key in self.clearing if key in signal_input}
+        update |= {key: signal_input[key] for key in self.fields if signal_input.get(key) is not None}
+        if retracted is not None:
+            update["retracted"] = retracted
+        return update

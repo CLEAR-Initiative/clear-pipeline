@@ -21,7 +21,6 @@ from clear_pipeline.defs.run_limits import MAX_RUNTIME_TAG
 from clear_pipeline.defs.gx_pipeline.sources import (
     GX_SOURCES,
     ACLEDGXSource,
-    Darfur24GXSource,
     DataminrGXSource,
     GXSource,
     IDMCGXSource,
@@ -93,20 +92,6 @@ def test_idmc_source_to_silver_input_is_pure_transform():
     mock_build.assert_called_once_with({"idu_id": "1"}, "source-1", promote=False)
 
 
-def test_idmc_source_group_hooks_delegate_to_provider():
-    with (
-        patch("clear_pipeline.defs.gx_pipeline.sources.idmc.group_member") as mock_member,
-        patch("clear_pipeline.defs.gx_pipeline.sources.idmc.resolve_group") as mock_resolve,
-    ):
-        mock_member.return_value = {"externalId": "1"}
-        mock_resolve.return_value = {"1"}
-        source = IDMCGXSource()
-        assert source.group_member("1", {"event_id": "ev-1"}) == {"externalId": "1"}
-        assert source.resolve_group([{"externalId": "1"}]) == {"1"}
-    mock_member.assert_called_once_with("1", {"event_id": "ev-1"})
-    mock_resolve.assert_called_once_with([{"externalId": "1"}])
-
-
 def test_idmc_silver_lets_an_idu_without_an_event_id_through():
     source = IDMCGXSource()
     record = {"idu_id": "1", "event_id": None}
@@ -131,16 +116,6 @@ def test_gx_classify_uses_classify_signal_for_every_source():
         jev, out = _run_classify(source)
         assert jev.call_count == 1
         assert out["glideCode"].tolist() == ["cv"]
-
-
-def test_only_idmc_source_defines_group_hooks():
-    """Group hooks are optional, IDMC-only and outside the Protocol (`_reconcile`
-    probes via getattr): other sources must not define them."""
-    for source in (DataminrGXSource(), ACLEDGXSource(), Darfur24GXSource()):
-        assert not hasattr(source, "group_member")
-        assert not hasattr(source, "resolve_group")
-    assert hasattr(IDMCGXSource(), "group_member")
-    assert hasattr(IDMCGXSource(), "resolve_group")
 
 
 class FakeS3:

@@ -27,7 +27,7 @@ from datetime import UTC, datetime
 import httpx
 import redis
 
-from clear_pipeline.providers.signal import enrich_with_geoparser, iso_day, signal_dates
+from clear_pipeline.providers.signal import GroupMember, SignalContentUpdate, enrich_with_geoparser, iso_day, signal_dates
 from clear_pipeline.providers.event_extraction import extract_event, extracted_signal_fields
 from clear_pipeline.providers.translation_hash import _stable_stringify
 from clear_pipeline.signals.config import settings
@@ -39,11 +39,14 @@ logger = logging.getLogger(__name__)
 # and clear-api's (sourceId, externalId) dedupe breaks.
 ID_PREFIX = "idmc:"
 
-CONTENT_UPDATE_CLEARING = (
-    "title", "description", "severity", "url", "lat", "lng", "geoparsedData",
-    "startDate", "startDateAccuracy", "endDate", "endDateAccuracy", "magnitude", "magnitudeUnit", "actors", "countryIds",
+CONTENT_UPDATE = SignalContentUpdate(
+    fields=("rawS3Key",),
+    clearing=(
+        "title", "description", "severity", "url", "lat", "lng", "geoparsedData",
+        "startDate", "startDateAccuracy", "endDate", "endDateAccuracy", "magnitude", "magnitudeUnit", "actors",
+        "countryIds",
+    ),
 )
-CONTENT_UPDATE_FIELDS = ("rawS3Key",)
 
 _redis = redis.from_url(settings.redis_url, decode_responses=True)
 
@@ -139,7 +142,13 @@ def group_key(raw_data: dict | None) -> str | None:
     return f"idmc:eventId:{event_id}" if event_id else None
 
 
-def group_member(external_id: str, raw_data: dict | None) -> dict | None:
+class IdmcGroupMember(GroupMember):
+    role: str
+    createdAt: str
+    place: tuple[str, str]
+
+
+def group_member(external_id: str, raw_data: dict | None) -> IdmcGroupMember | None:
     """Normalize a raw IDU row for `resolve_group`, or None if ungrouped.
     `raw_data` is the verbatim row stored as `rawData`, so polled and gold rows
     read alike. `external_id` is the bare `idu_id`, not the `idmc:`-prefixed one."""
@@ -157,10 +166,10 @@ def group_member(external_id: str, raw_data: dict | None) -> dict | None:
     }
 
 
-def resolve_group(members: list[dict]) -> set[str]:
+def resolve_group(members: list[IdmcGroupMember]) -> set[str]:
     if any(m["role"] == _ROLE_RECOMMENDED for m in members):
         return {m["externalId"] for m in members if m["role"] != _ROLE_RECOMMENDED}
-    latest: dict[tuple[str, str], dict] = {}
+    latest: dict[tuple[str, str], IdmcGroupMember] = {}
     for m in members:
         current = latest.get(m["place"])
         if current is None or (m["createdAt"], m["externalId"]) > (current["createdAt"], current["externalId"]):

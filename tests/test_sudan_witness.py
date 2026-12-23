@@ -157,7 +157,7 @@ def test_coordinates_are_omitted_when_missing():
 
 def test_content_update_reuses_the_create_payload():
     signal_input = build_sudan_witness_signal_input(_record(), "s")
-    update = SudanWitnessGXSource().content_update_input(signal_input, retracted=False)
+    update = SudanWitnessGXSource.content_update.build(signal_input, retracted=False)
     assert update["externalId"] == "suw:11503"
     assert update["contentHash"] == signal_input["contentHash"]
     assert update["retracted"] is False
@@ -427,7 +427,7 @@ def test_gx_source_silver_input_is_the_provider_mapping():
 
 def test_gx_source_update_hook_carries_the_retraction_flag():
     signal_input = build_sudan_witness_signal_input(_record(), "s")
-    assert SudanWitnessGXSource().content_update_input(signal_input, retracted=True)["retracted"] is True
+    assert SudanWitnessGXSource.content_update.build(signal_input, retracted=True)["retracted"] is True
 
 
 def test_connector_is_drained():

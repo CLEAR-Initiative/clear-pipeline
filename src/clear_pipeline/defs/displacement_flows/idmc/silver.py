@@ -8,7 +8,7 @@ from clear_pipeline.defs.displacement_flows.schemas import SCHEMA, LocationList
 from clear_pipeline.defs.gx_pipeline.signal_ids import mint
 from clear_pipeline.defs.iceberg_catalog import ensure_table, overwrite
 from clear_pipeline.defs.signals import lake
-from clear_pipeline.providers.idmc import ID_PREFIX, _parse_coordinate, group_member, resolve_group
+from clear_pipeline.providers.idmc import ID_PREFIX, IdmcGroupMember, _parse_coordinate, group_member, resolve_group
 from clear_pipeline.signals.config import settings
 
 RAW_PREFIX = f"raw/{settings.idmc_source_name}/"
@@ -68,7 +68,7 @@ def latest_revisions(stored: list[tuple[datetime, dict]]) -> set[tuple[str, str]
     # IDMC edits an IDU in place and keeps its created_at, so only the storing order tells revisions apart.
     # Two revisions stored at the same time are told apart by content_hash: arbitrary, but the same every run.
     newest = {r["idu_id"]: r for _, r in sorted(stored, key=lambda s: (s[0], s[1]["content_hash"]))}
-    events: dict[str, list[dict]] = defaultdict(list)
+    events: dict[str, list[IdmcGroupMember]] = defaultdict(list)
     kept: set[str] = set()
     for r in newest.values():
         member = group_member(r["idu_id"], r["raw"])
