@@ -37,7 +37,7 @@ from clear_pipeline.providers.classify import SignalClassification
 from clear_pipeline.providers.llm import EmptyResponseError, TruncatedResponseError, UnusableResponseError
 from clear_pipeline.providers.observability import capture_message
 from clear_pipeline.providers.prompts.inso_email import NARRATIVE_PROMPT_VERSION
-from clear_pipeline.providers.signal import build_signal_input
+from clear_pipeline.providers.signal import build_signal_content_update, build_signal_input
 from clear_pipeline.signals.config import settings
 
 _UNREADABLE_ANSWER = (EmptyResponseError, TruncatedResponseError, UnusableResponseError, ValidationError)
@@ -343,12 +343,17 @@ class IDMCGXSource:
         return record["content_hash"]
 
     def content_update_input(self, signal_input: dict, *, retracted: bool) -> dict:
-        return idmc.build_signal_content_update(signal_input, retracted=retracted)
+        return build_signal_content_update(
+            signal_input,
+            idmc.CONTENT_UPDATE_FIELDS,
+            clearing=idmc.CONTENT_UPDATE_CLEARING,
+            retracted=retracted,
+        )
 
     def group_member(self, external_id: str, raw_data: dict | None) -> dict | None:
         return idmc.group_member(external_id, raw_data)
 
-    def resolve_group(self, members: list[dict]) -> dict[str, str]:
+    def resolve_group(self, members: list[dict]) -> set[str]:
         return idmc.resolve_group(members)
 
 
@@ -399,7 +404,12 @@ class SudanWitnessGXSource:
         return record["content_hash"]
 
     def content_update_input(self, signal_input: dict, *, retracted: bool) -> dict:
-        return sudan_witness.build_signal_content_update(signal_input, retracted=retracted)
+        return build_signal_content_update(
+            signal_input,
+            idmc.CONTENT_UPDATE_FIELDS,
+            clearing=idmc.CONTENT_UPDATE_CLEARING,
+            retracted=retracted,
+        )
 
 
 @dataclass
@@ -460,7 +470,7 @@ class IOMDTMFlashAlertsGXSource:
         return record["content_hash"]
 
     def content_update_input(self, signal_input: dict, *, retracted: bool) -> dict:
-        return iom_dtm_flash_alerts.build_signal_content_update(signal_input, retracted=retracted)
+        return build_signal_content_update(signal_input, iom_dtm_flash_alerts.CONTENT_UPDATE_FIELDS, retracted=retracted)
 
 
 @dataclass
@@ -661,12 +671,12 @@ class InsoGXSource(MailboxGXSource):
         return inso.classify_record(row["signalInput"])
 
     def content_update_input(self, signal_input: dict, *, retracted: bool) -> dict:
-        return inso.build_signal_content_update(signal_input, retracted=retracted)
+        return build_signal_content_update(signal_input, inso.CONTENT_UPDATE_FIELDS, retracted=retracted)
 
     def group_member(self, external_id: str, raw_data: dict | None) -> dict | None:
         return inso.group_member(external_id, raw_data)
 
-    def resolve_group(self, members: list[dict]) -> dict[str, str]:
+    def resolve_group(self, members: list[dict]) -> set[str]:
         return inso.resolve_group(members)
 
 

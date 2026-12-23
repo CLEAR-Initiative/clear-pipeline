@@ -39,6 +39,12 @@ logger = logging.getLogger(__name__)
 # and clear-api's (sourceId, externalId) dedupe breaks.
 ID_PREFIX = "idmc:"
 
+CONTENT_UPDATE_CLEARING = (
+    "title", "description", "severity", "url", "lat", "lng", "geoparsedData",
+    "startDate", "startDateAccuracy", "endDate", "endDateAccuracy", "magnitude", "magnitudeUnit", "actors", "countryIds",
+)
+CONTENT_UPDATE_FIELDS = ("rawS3Key",)
+
 _redis = redis.from_url(settings.redis_url, decode_responses=True)
 
 IDU_URL = "https://helix-tools-api.idmcdb.org/external-api/idus/last-180-days/"
@@ -124,10 +130,6 @@ _ROLE_RECOMMENDED = "Recommended figure"
 
 # ── Role-based supersession within an IDU `event_id` group ────────────────
 
-KEEP = "keep"
-RETRACT = "retract"
-
-
 def group_key(raw_data: dict | None) -> str | None:
     """`idmc:eventId:<event_id>`, or None without an `event_id` (group of one).
     Namespaced because `groupKey` is one column shared by every source's gold table."""
@@ -155,16 +157,16 @@ def group_member(external_id: str, raw_data: dict | None) -> dict | None:
     }
 
 
-def resolve_group(members: list[dict]) -> dict[str, str]:
+def resolve_group(members: list[dict]) -> set[str]:
     if any(m["role"] == _ROLE_RECOMMENDED for m in members):
-        return {m["externalId"]: (KEEP if m["role"] == _ROLE_RECOMMENDED else RETRACT) for m in members}
+        return {m["externalId"] for m in members if m["role"] != _ROLE_RECOMMENDED}
     latest: dict[tuple[str, str], dict] = {}
     for m in members:
         current = latest.get(m["place"])
         if current is None or (m["createdAt"], m["externalId"]) > (current["createdAt"], current["externalId"]):
             latest[m["place"]] = m
     kept = {m["externalId"] for m in latest.values()}
-    return {m["externalId"]: (KEEP if m["externalId"] in kept else RETRACT) for m in members}
+    return {m["externalId"] for m in members} - kept
 
 
 # IDMC's backend recomputes this row's centroid independently on every poll,
@@ -386,45 +388,3 @@ def _displacement_dates(idu: dict) -> dict:
     if start is None:
         return {}
     return signal_dates(start, iso_day(idu.get("displacement_end_date")))
-
-
-def build_signal_content_update(input_data: dict, *, retracted: bool | None = None) -> dict:
-    """Adapt a build_idmc_signal_input dict into an updateSignalContent input keyed
-    by ``(sourceId, externalId)`` (gold never has the clear-api id), reusing its
-    values so create and update agree. lat/lng/geoparsedData/rawS3Key are omitted
-    when absent: an absent key leaves the field alone, None would erase a resolved
-    value on a transient gap. ``retracted=None`` leaves the flag unchanged."""
-    update = {
-        "sourceId": input_data["sourceId"],
-        "externalId": input_data["externalId"],
-        "contentHash": input_data["contentHash"],
-        "rawData": input_data["rawData"],
-        "title": input_data.get("title"),
-        "description": input_data.get("description"),
-        "severity": input_data.get("severity"),
-        "url": input_data.get("url"),
-        **{
-            k: input_data[k]
-            for k in (
-                "lat",
-                "lng",
-                "geoparsedData",
-                # Structured extraction fields — carry them onto revisions too, or
-                # a corrected record would keep stale dates/magnitude/actors/countries.
-                "startDate",
-                "startDateAccuracy",
-                "endDate",
-                "endDateAccuracy",
-                "magnitude",
-                "magnitudeUnit",
-                "actors",
-                "countryIds",
-            )
-            if k in input_data
-        },
-    }
-    if input_data.get("rawS3Key"):
-        update["rawS3Key"] = input_data["rawS3Key"]
-    if retracted is not None:
-        update["retracted"] = retracted
-    return update

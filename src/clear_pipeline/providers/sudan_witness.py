@@ -48,9 +48,7 @@ from typing import Any, cast
 import httpx
 import redis
 
-# Generic over CreateSignalInput keys — the same adapter IDMC uses for revisions.
 from clear_pipeline.providers.event_extraction import extract_event, extracted_signal_fields
-from clear_pipeline.providers.idmc import build_signal_content_update
 from clear_pipeline.signals.config import settings
 
 logger = logging.getLogger(__name__)
@@ -63,7 +61,6 @@ ID_PREFIX = "suw:"
 _redis = redis.from_url(settings.redis_url, decode_responses=True)
 
 __all__ = [
-    "build_signal_content_update",
     "build_sudan_witness_signal_input",
     "fetch_sudan_witness_records",
     "get_last_synced",

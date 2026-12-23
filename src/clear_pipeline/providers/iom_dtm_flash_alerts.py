@@ -22,6 +22,11 @@ logger = logging.getLogger(__name__)
 # and clear-api's (sourceId, externalId) dedupe breaks.
 ID_PREFIX = "iom_dtm_flash_alert:"
 
+CONTENT_UPDATE_FIELDS = (
+    "url", "title", "description", "startDate", "startDateAccuracy", "endDate", "endDateAccuracy",
+    "locationId", "countryIds", "rawS3Key",
+)
+
 _redis = redis.from_url(settings.redis_url, decode_responses=True)
 
 
@@ -179,20 +184,3 @@ def build_iom_dtm_flash_alert_signal_input(
     if country_id is not None:
         input_data["countryIds"] = [country_id]
     return input_data
-
-
-def build_signal_content_update(input_data: dict, *, retracted: bool | None = None) -> dict:
-    """updateSignalContent input keyed by ``(sourceId, externalId)``, reusing the create input's values.
-    Absent/None fields are omitted so the stored value stays; ``retracted=None`` leaves the flag alone."""
-    update = {
-        k: input_data[k]
-        for k in (
-            "sourceId", "externalId", "contentHash", "rawData", "url", "title", "description",
-            "startDate", "startDateAccuracy", "endDate", "endDateAccuracy",
-            "locationId", "countryIds", "rawS3Key",
-        )
-        if input_data.get(k) is not None
-    }
-    if retracted is not None:
-        update["retracted"] = retracted
-    return update
