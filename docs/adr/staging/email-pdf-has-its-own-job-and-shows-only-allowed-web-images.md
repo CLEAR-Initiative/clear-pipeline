@@ -31,8 +31,10 @@ evidence.
   Debian trixie has no fix. A test email stops the process. Letter spacing, word
   spacing, justified text, pseudo-elements and page margins all reach this bug, so
   a style rule that blocks only letter spacing does not close it. The child has a
-  time limit and gets no environment variables, so a crash or a hang costs one PDF
-  and the child holds no credential.
+  time limit and gets no environment variables, so a crash or a hang costs one PDF.
+  The child runs as the same user, so it can still read the parent's `/proc`
+  environment. The parent checks again that each image URL the child returns is
+  `https` on an allowed host before it downloads it.
 - **Two kinds of failure.** An email that cannot be rendered is logged with its S3
   key, which holds its sha256, counted in `failed` and shown by the
   `pdf_complete` check. Each later run tries it again and warns again. An S3

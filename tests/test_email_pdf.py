@@ -20,6 +20,7 @@ from tests.test_mailbox_gx import _email, _png
 MAP = "https://mcusercontent.com/abc/images/map.png"
 LOGO = "https://mcusercontent.com/abc/images/chart.png"
 NEWSLETTER_KEY = "raw/iom_dtm_newsletter/2026-12-09/abc.eml"
+HOSTS = frozenset({"mcusercontent.com"})
 
 
 @pytest.fixture
@@ -44,7 +45,8 @@ def _materialize(s3, source: str = "inso", *, unreadable: bytes | None = None, a
         rendered_with.append(dict(found))
         return Rendered(b"%PDF-" + raw, [url for url in asks if url not in found])
 
-    def download(url):
+    def download(url, hosts):
+        assert hosts == HOSTS
         outcome = (images or {})[url]
         if isinstance(outcome, Exception):
             raise outcome
@@ -177,7 +179,7 @@ def _image(fmt: str, width: int = 4, height: int = 4) -> bytes:
 def test_a_downloaded_image_is_stored_as_a_fresh_copy(fmt, content_type):
     sent = _image(fmt) + b"bytes after the image"
     with _serve(200, sent):
-        image = download_image(MAP)
+        image = download_image(MAP, HOSTS)
     assert image.content_type == content_type
     assert image.content != sent
     with Image.open(io.BytesIO(image.content)) as copy:
@@ -190,25 +192,35 @@ def test_a_downloaded_image_is_stored_as_a_fresh_copy(fmt, content_type):
 ])
 def test_a_downloaded_image_must_be_a_png_or_jpeg(body, reason):
     with _serve(200, body), pytest.raises(ImageMissing, match=reason):
-        download_image(MAP)
+        download_image(MAP, HOSTS)
+
+
+@pytest.mark.parametrize("url", [
+    pytest.param("http://mcusercontent.com/abc/images/map.png", id="http"),
+    pytest.param("https://evil.example/abc/images/map.png", id="other-host"),
+    pytest.param("https://mcusercontent.com.evil.example/map.png", id="host-suffix"),
+])
+def test_a_download_refuses_a_url_that_is_not_https_on_an_allowed_host(url):
+    with patch.object(httpx, "stream", side_effect=AssertionError("no request")), pytest.raises(ImageMissing, match="allowed host"):
+        download_image(url, HOSTS)
 
 
 def test_a_downloaded_image_stops_past_the_pixel_limit():
     with patch.object(email_pdf, "MAX_IMAGE_PIXELS", 15), _serve(200, _png(4, 4)), pytest.raises(ImageMissing, match="pixels"):
-        download_image(MAP)
+        download_image(MAP, HOSTS)
 
 
 @pytest.mark.parametrize("status, error", [(404, ImageMissing), (410, ImageMissing), (503, HostDown), (301, HostDown)])
 def test_a_download_reads_the_status_and_follows_no_redirect(status, error):
     with _serve(status, headers={"Location": "http://169.254.169.254/"}), pytest.raises(error, match=f"HTTP {status}"):
-        download_image(MAP)
+        download_image(MAP, HOSTS)
 
 
 def test_a_download_stops_past_the_size_limit():
     with patch.object(email_pdf, "MAX_IMAGE_BYTES", 10), _serve(200, _png(4, 4)), pytest.raises(ImageMissing, match="larger"):
-        download_image(MAP)
+        download_image(MAP, HOSTS)
 
 
 def test_a_host_that_cannot_be_reached_is_down():
     with patch.object(httpx, "stream", side_effect=httpx.ConnectTimeout("timed out")), pytest.raises(HostDown):
-        download_image(MAP)
+        download_image(MAP, HOSTS)

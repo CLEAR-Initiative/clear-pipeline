@@ -2,6 +2,7 @@ import hashlib
 import io
 import warnings
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 import dagster as dg
 import httpx
@@ -31,7 +32,9 @@ class HostDown(Exception):
     ...
 
 
-def download_image(url: str) -> WebImage:
+def download_image(url: str, hosts: frozenset[str]) -> WebImage:
+    if urlsplit(url).scheme != "https" or urlsplit(url).hostname not in hosts:
+        raise ImageMissing("not an https URL of an allowed host")
     try:
         with httpx.stream("GET", url, timeout=IMAGE_TIMEOUT_SECONDS, follow_redirects=False) as response:
             if response.status_code in GONE_STATUSES:
@@ -115,7 +118,7 @@ def build_email_pdf_defs(source: MailboxGXSource) -> list:
     def download(context, s3, bucket: str, raw_key: str, urls: list[str], images: Images) -> None:
         for url in urls:
             try:
-                image = download_image(url)
+                image = download_image(url, source.pdf_image_hosts)
             except ImageMissing as e:
                 context.log.warning("[%s pdf] image of %s left out of the PDF (%s): %s", src, raw_key, e, url)
                 images.missing += 1
