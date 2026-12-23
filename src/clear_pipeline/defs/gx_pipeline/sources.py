@@ -29,7 +29,7 @@ from clear_pipeline.providers.clear_api import (
     get_locations_by_level,
     get_source_id_by_name,
 )
-from clear_pipeline.defs.gx_pipeline import iceberg_signals, inso_weekly, mailbox_files
+from clear_pipeline.defs.gx_pipeline import iceberg_signals, inso_weekly, mailbox_files, pdf_styles
 from clear_pipeline.defs.signals import placement
 from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
 from clear_pipeline.defs.gx_pipeline.silver_batch import SilverBatch
@@ -573,7 +573,7 @@ class MailboxGXSource(ABC):
 @dataclass
 class InsoGXSource(MailboxGXSource):
     poll_interval_minutes: int = settings.inso_poll_interval_minutes
-    pdf_style: ClassVar[str] = inso.PDF_STYLE
+    pdf_style: ClassVar[str] = pdf_styles.INSO
     extraction_version: str = f"{inso.EMAIL_PROMPT_VERSION}-{NARRATIVE_PROMPT_VERSION}"
 
     id_prefix = inso.ID_PREFIX
@@ -677,7 +677,7 @@ class InsoGXSource(MailboxGXSource):
 class IomDtmNewsletterGXSource(MailboxGXSource):
     poll_interval_minutes: int = settings.iom_dtm_newsletter_poll_interval_minutes
     pdf_image_hosts: ClassVar[frozenset[str]] = iom_dtm_newsletter.PDF_IMAGE_HOSTS
-    pdf_style: ClassVar[str] = iom_dtm_newsletter.PDF_STYLE
+    pdf_style: ClassVar[str] = pdf_styles.IOM_DTM_NEWSLETTER
     extraction_version: str = iom_dtm_newsletter.NEWSLETTER_PROMPT_VERSION
 
     id_prefix = iom_dtm_newsletter.ID_PREFIX

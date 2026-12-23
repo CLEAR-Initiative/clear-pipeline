@@ -7,9 +7,9 @@ from unittest.mock import patch
 import pdfplumber
 import pytest
 
-from clear_pipeline.defs.gx_pipeline import mailbox_pdf
+from clear_pipeline.defs.gx_pipeline import mailbox_pdf, pdf_styles
 from clear_pipeline.defs.gx_pipeline.mailbox_pdf import Rendered, RenderFailed, message_pdf, render_pdf
-from clear_pipeline.providers import inso, iom_dtm_newsletter
+from clear_pipeline.providers import iom_dtm_newsletter
 from tests.test_inso_gx import _eml
 from tests.test_mailbox_gx import _email, _png
 
@@ -73,8 +73,8 @@ def test_only_the_original_email_of_an_outlook_forward_is_shown(pango):
         "<div id='mail-editor-reference-message-body'><p>Original <b>report</b></p><table><tr><td>cell</td></tr></table></div>"
         "</div>"
     )
-    assert _read(message_pdf(_email(html), style=inso.PDF_STYLE)) == ("Original report\ncell", 0)
-    assert _read(message_pdf(_email("<p>Plain</p>"), style=inso.PDF_STYLE)) == ("Plain", 0)
+    assert _read(message_pdf(_email(html), style=pdf_styles.INSO)) == ("Original report\ncell", 0)
+    assert _read(message_pdf(_email("<p>Plain</p>"), style=pdf_styles.INSO)) == ("Plain", 0)
 
 
 def test_the_newsletter_style_hides_the_social_block_and_the_mailchimp_bar(pango):
@@ -83,7 +83,7 @@ def test_the_newsletter_style_hides_the_social_block_and_the_mailchimp_bar(pango
         '<table class="mcnFollowBlock x"><tr><td>Follow us<img src="https://mcusercontent.com/facebook.png"></td></tr></table>'
         '<div id="canspamBarWrapper">Our address</div><p>After</p>'
     )
-    rendered = message_pdf(_email(html), {}, iom_dtm_newsletter.PDF_STYLE, iom_dtm_newsletter.PDF_IMAGE_HOSTS)
+    rendered = message_pdf(_email(html), {}, pdf_styles.IOM_DTM_NEWSLETTER, iom_dtm_newsletter.PDF_IMAGE_HOSTS)
     assert (_read(rendered), rendered.missing_images) == (("Body\nAfter", 0), ["https://mcusercontent.com/a.png"])
 
 

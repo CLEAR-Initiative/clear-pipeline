@@ -25,8 +25,6 @@ from clear_pipeline.providers.prompts.inso_email import EMAIL_PROMPT_VERSION, EM
 logger = logging.getLogger(__name__)
 
 ID_PREFIX = "inso:"
-_FORWARDED = "#mail-editor-reference-message-body"
-PDF_STYLE = f"body:has({_FORWARDED}) *:not(:has({_FORWARDED})):not({_FORWARDED}):not({_FORWARDED} *) {{ display: none }}"
 
 __all__ = [
     "EMAIL_PROMPT_VERSION",

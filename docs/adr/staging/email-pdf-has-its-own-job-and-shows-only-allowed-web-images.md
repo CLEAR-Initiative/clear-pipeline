@@ -36,7 +36,9 @@ evidence.
 - **As on a screen.** The render uses the `screen` styles and the HTML attributes
   such as `bgcolor`, because emails are written for a mail client, not for paper.
 - **One style for each source.** A source gives its PDF a style rule and the
-  hosts of its images (`pdf_style`, `pdf_image_hosts`), from its provider module.
+  hosts of its images (`pdf_style`, `pdf_image_hosts`). The style is renderer
+  code, so it is in `defs/gx_pipeline/pdf_styles.py`. The hosts name the external
+  system the images come from, so they are in the source's provider module.
   The renderer itself keeps only the page size.
   - INSO: when the HTML has Outlook's `mail-editor-reference-message-body`,
     only that part is shown, so the forward header with the names and addresses of
