@@ -87,11 +87,11 @@ def build_email_pdf_defs(source: MailboxGXSource) -> list:
 
     def emails_without_pdf(s3, bucket: str) -> list[str]:
         with_pdf = set(lake.list_keys(s3, bucket, pdf_prefix))
-        quarantined = set(lake.list_keys(s3, bucket, f"quarantine/{src}/"))
+        quarantined = set(lake.list_keys(s3, bucket, lake.quarantine_prefix(src)))
         return [
             key for key in lake.list_keys(s3, bucket, raw_prefix)
             if key.endswith(".eml") and not lake.is_file_key(key) and pdf_key(key) not in with_pdf
-            and key.replace("raw/", "quarantine/", 1) not in quarantined
+            and lake.quarantine_key(key) not in quarantined
         ]
 
     def download(context, s3, bucket: str, raw_key: str, urls: list[str], images: Images) -> None:

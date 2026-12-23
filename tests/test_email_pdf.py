@@ -10,6 +10,7 @@ import pytest
 from clear_pipeline.defs.gx_pipeline import email_pdf
 from clear_pipeline.defs.gx_pipeline.email_pdf import EMAIL_PDF_DEFS, HostDown, ImageMissing, download_image
 from clear_pipeline.defs.gx_pipeline.mailbox_pdf import Rendered, RenderFailed, WebImage
+from clear_pipeline.defs.signals import lake
 from tests.test_gx_pipeline import FakeS3
 from tests.test_inso_gx import Harness, _eml
 from tests.test_mailbox_gx import _email, _png
@@ -82,9 +83,10 @@ def test_each_email_in_bronze_gets_one_pdf_under_its_country_and_the_email_type(
 def test_a_quarantined_email_gets_its_pdf_once_it_leaves_quarantine(h, name):
     h.folder.add(name)
     h.run()
-    (held,) = [k for k in h.s3.objects if k.startswith("quarantine/inso/") and k.endswith(f"/{_sha(name)}.eml")]
+    (raw_key,) = [k for k in h.s3.objects if k.startswith("raw/inso/") and k.endswith(f"/{_sha(name)}.eml")]
+    assert lake.quarantine_key(raw_key) in h.s3.objects
     assert _materialize(h.s3) == {"rendered_with": []}
-    del h.s3.objects[held]
+    del h.s3.objects[lake.quarantine_key(raw_key)]
     assert _materialize(h.s3) == {"rendered": 1, "rendered_with": [{}]}
     assert list(_pdfs(h.s3)) == [f"inso/pdfs/sdn/email/{_sha(name)}/{_sha(name)}.pdf"]
 

@@ -7,7 +7,7 @@ from botocore.exceptions import ClientError
 
 from clear_pipeline.providers.s3 import s3_client
 
-__all__ = ["s3_client", "raw_key", "sidecar_key", "write_raw", "write_json", "read_json", "list_keys",
+__all__ = ["s3_client", "raw_key", "sidecar_key", "quarantine_prefix", "quarantine_key", "write_raw", "write_json", "read_json", "list_keys",
            "files_prefix", "is_file_key", "write_file", "copy_files", "delete_record"]
 
 _FILES_DIR = "/files/"
@@ -27,6 +27,14 @@ def raw_key(
 
 def sidecar_key(key: str) -> str:
     return f"{key.rsplit('.', 1)[0]}.meta.json"
+
+
+def quarantine_prefix(source: str) -> str:
+    return f"quarantine/{source}/"
+
+
+def quarantine_key(raw_key: str) -> str:
+    return raw_key.replace("raw/", "quarantine/", 1)
 
 
 def files_prefix(record_key: str) -> str:
