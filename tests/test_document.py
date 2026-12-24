@@ -4,6 +4,11 @@
 hash, store) is injected so the orchestration is tested without a real PDF or S3.
 Chunk-labelling is injected with a fake classifier (no LLM)."""
 
+import sys
+import types
+
+import pytest
+
 from clear_pipeline.providers import document as doc
 from clear_pipeline.providers.document import ImageRef
 from clear_pipeline.providers.router import RoutingDecision
@@ -252,3 +257,104 @@ def test_crop_figures_isolates_a_failing_region():
         render=boom_render, hash_png=_hash,
     )
     assert len(refs) == 1  # the bad region skipped, the good one kept
+
+
+class _ClosablePage(_Page):
+    def __init__(self, regions, log: list, name: str, **kw):
+        super().__init__(regions, **kw)
+        self._log = log
+        self._name = name
+
+    def extract_text(self):
+        self._log.append(("read", self._name))
+        return super().extract_text()
+
+    def close(self):
+        self._log.append(("close", self._name))
+
+
+def _closable(log: list, count: int, regions=None):
+    return [
+        _ClosablePage(
+            regions if regions is not None else [_Region((i * 20, 0, i * 20 + 10, 10))],
+            log, f"p{i}",
+        )
+        for i in range(count)
+    ]
+
+
+def test_every_page_is_closed_once_the_crop_has_finished_with_it():
+    log: list = []
+    pages = _closable(log, 3)
+
+    refs, n_nonempty = _crop(doc._closing(pages))
+
+    assert n_nonempty == 3
+    assert len(refs) == 3
+    assert [name for kind, name in log if kind == "close"] == ["p0", "p1", "p2"]
+
+
+def test_a_page_is_closed_only_after_it_has_been_read():
+    log: list = []
+
+    _crop(doc._closing(_closable(log, 2)))
+
+    assert log == [("read", "p0"), ("close", "p0"), ("read", "p1"), ("close", "p1")]
+
+
+def test_the_pages_past_the_figure_cap_are_closed_too():
+    log: list = []
+
+    refs, n_nonempty = _crop(doc._closing(_closable(log, 4)), limit=1)
+
+    assert len(refs) == 1
+    assert n_nonempty == 4
+    assert [name for kind, name in log if kind == "close"] == ["p0", "p1", "p2", "p3"]
+
+
+def test_the_open_page_is_closed_when_the_consumer_raises():
+    log: list = []
+    pages = _closable(log, 3)
+
+    def boom(page):
+        if page._name == "p1":
+            raise RuntimeError("consumer blew up")
+        return bool(page.extract_text())
+
+    with pytest.raises(RuntimeError, match="consumer blew up"):
+        doc.crop_figures(
+            doc._closing(pages), store=_store_into([]), detect=lambda p: p._regions,
+            render=_render, hash_png=_hash, page_nonempty=boom,
+        )
+
+    assert [name for kind, name in log if kind == "close"] == ["p0", "p1"]
+
+
+def test_crop_pdf_bytes_passes_its_pages_through_the_closing_wrapper(monkeypatch):
+    log: list = []
+    pages = _closable(log, 2)
+
+    class _Pdf:
+        def __init__(self, opened):
+            self.pages = opened
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    fake_pdfplumber = types.SimpleNamespace(open=lambda stream: _Pdf(pages))
+    monkeypatch.setitem(sys.modules, "pdfplumber", fake_pdfplumber)
+
+    seen: dict = {}
+
+    def spy(pdf_pages, **kw):
+        seen["is_generator"] = isinstance(pdf_pages, types.GeneratorType)
+        return list(pdf_pages), 0
+
+    monkeypatch.setattr(doc, "crop_figures", spy)
+    doc.crop_pdf_bytes(b"%PDF-1.7", store=_store_into([]))
+
+    assert seen["is_generator"] is True
+    assert [name for kind, name in log if kind == "close"] == ["p0", "p1"]
