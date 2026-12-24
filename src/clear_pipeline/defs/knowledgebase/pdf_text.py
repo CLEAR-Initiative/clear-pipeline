@@ -20,19 +20,15 @@ Each line is::
 """
 
 import json
-import multiprocessing
 import os
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import dagster as dg
 from dagster import AssetExecutionContext
 from dotenv import load_dotenv
 
-from clear_pipeline.defs.knowledgebase._pdf_extract import (
-    extract_pages,
-    extract_pages_pypdf,
-)
+from clear_pipeline.defs.knowledgebase._pdf_extract import extract_pages_pypdf
+from clear_pipeline.defs.knowledgebase._pdf_isolate import extract_pages_isolated
 from clear_pipeline.defs.reliefweb_partitions import (
     country_partitions,
     text_prefix,
@@ -40,13 +36,6 @@ from clear_pipeline.defs.reliefweb_partitions import (
 from clear_pipeline.providers.kb_sources.staging import read_latest_staged_documents
 
 load_dotenv(dotenv_path=Path(__file__).resolve().parents[4] / ".env")
-
-# Spawn context so each extraction worker starts from a clean interpreter
-# (only io + pdfplumber via _pdf_extract), NOT a fork of this Dagster process
-# with all of Dagster/boto3 resident. That lean baseline is what lets the
-# heavier weekly sitreps parse within the container's per-process memory
-# instead of OOM-killing the worker.
-_MP_SPAWN = multiprocessing.get_context("spawn")
 
 # Country scope is a Dagster partition (see reliefweb_partitions); the S3 layout
 # for this stage is `text_prefix(iso3)`, keeping paths parallel to the rest of
@@ -61,24 +50,6 @@ def _s3_client():
 
 def _text_key(iso3: str, report_id: str) -> str:
     return f"{text_prefix(iso3)}/{report_id}.jsonl"
-
-
-def _extract_pages_isolated(pdf_bytes: bytes, fn=extract_pages) -> list[dict]:
-    """Parse one PDF in its own short-lived worker process.
-
-    `fn` is the extraction function to run in the worker — pdfplumber's
-    ``extract_pages`` by default, or ``extract_pages_pypdf`` for the lighter
-    fallback when pdfplumber OOMs.
-
-    A fresh single-worker executor PER PDF: a pdfplumber crash or OOM on one
-    pathological file kills only that child (the OS reclaims its memory) and
-    raises here for the caller to skip. Crucially it can't leave a broken pool
-    that cascades into skipping every *subsequent* PDF — which is exactly what
-    a single long-lived pool did when one heavy sitrep near the top of the
-    batch OOM-killed its worker and took the rest of the week down with it.
-    """
-    with ProcessPoolExecutor(max_workers=1, mp_context=_MP_SPAWN) as pool:
-        return pool.submit(fn, pdf_bytes).result()
 
 
 def _existing_page_count(s3, bucket: str, text_key: str) -> int | None:
@@ -253,7 +224,7 @@ def kb_pdf_text(
                 continue
 
             try:
-                pages = _extract_pages_isolated(pdf_bytes)
+                pages = extract_pages_isolated(pdf_bytes)
             except Exception as exc:  # noqa: BLE001
                 # pdfplumber's worker died — almost always an OOM on a
                 # graphics-dense page. Retry with pypdf, which reads text
@@ -265,7 +236,7 @@ def kb_pdf_text(
                     entry["filename"], report_id, exc,
                 )
                 try:
-                    pages = _extract_pages_isolated(pdf_bytes, extract_pages_pypdf)
+                    pages = extract_pages_isolated(pdf_bytes, extract_pages_pypdf)
                     context.log.info(
                         "pypdf fallback extracted %d page(s) for %s (%s)",
                         len(pages), entry["filename"], report_id,
