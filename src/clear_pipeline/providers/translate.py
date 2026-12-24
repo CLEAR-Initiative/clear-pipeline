@@ -38,6 +38,7 @@ from clear_pipeline.providers.llm import (
     STOP_LENGTH,
     TIMEOUT_ERRORS,
     UnusableResponseError,
+    is_llm_unavailable,
     make_llm_provider,
     parse_json_object,
 )
@@ -949,8 +950,13 @@ def _translate_bulk_and_upsert(
         )
     elif not errors:
         _reset_attempts(entity_type, entity_id)
-    if errors or timeouts:
-        raise (errors or timeouts)[0]
+    raised = [*errors, *timeouts]
+    if raised:
+        reported = next(filter(is_llm_unavailable, raised), raised[0])
+        for error in errors:
+            if error is not reported:
+                logger.warning("[TRANSLATE] %s %s: also failed — %s", entity_type, entity_id, error)
+        raise reported
     if retrying:
         return RETRY
     if dropped:
