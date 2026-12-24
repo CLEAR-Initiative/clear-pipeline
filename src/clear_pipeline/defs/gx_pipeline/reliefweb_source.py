@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, ClassVar
 
 from clear_pipeline.providers.kb_sources import reliefweb
 
 _FIGURES_PREFIX = "reliefweb/gx/figures"
+_log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -23,6 +25,7 @@ class ReliefWebGXSource:
     max_runtime_seconds: int = 21600
     requires_data_source_row: bool = False
     resolves_district: bool = False
+    run_tags: ClassVar[dict[str, str]] = {"clear/weight": "heavy"}
 
     @property
     def source(self) -> str:
@@ -78,8 +81,11 @@ class ReliefWebGXSource:
         raise NotImplementedError("ReliefWeb fans out: the factory calls to_silver_inputs")
 
     def extract(self, record: Any) -> dict:
-        from clear_pipeline.defs.knowledgebase._pdf_extract import extract_pages
-        from clear_pipeline.defs.knowledgebase.figure_capture import figures_enabled
+        from clear_pipeline.defs.knowledgebase._pdf_isolate import extract_pages_resilient
+        from clear_pipeline.defs.knowledgebase.figure_capture import (
+            figures_enabled,
+            figures_per_report_cap,
+        )
         from clear_pipeline.providers.document import crop_pdf_bytes
         from clear_pipeline.providers.document_absorber import absorb_report
         from clear_pipeline.providers.kb_sources.base import KbRawDocument
@@ -95,6 +101,8 @@ class ReliefWebGXSource:
         crop_pdf = None
         if figures_enabled():
             report_id = str(record["report_id"])
+            cap = figures_per_report_cap()
+            captured = 0
 
             def _store(png_bytes: bytes, page: int, content_hash: str) -> str:
                 key = f"{_FIGURES_PREFIX}/{report_id}/{page:04d}-{content_hash}.png"
@@ -102,12 +110,27 @@ class ReliefWebGXSource:
                 return key
 
             def crop_pdf(pdf_bytes: bytes, offset: int, seen_hashes: set[str]):
-                return crop_pdf_bytes(
+                nonlocal captured
+                remaining = cap - captured
+                if remaining <= 0:
+                    _log.warning(
+                        "report %s hit the %d-figure cap — cropping no further attachment",
+                        report_id, cap,
+                    )
+                    return [], 0
+                refs, nonempty = crop_pdf_bytes(
                     pdf_bytes, store=_store, page_offset=offset, seen_hashes=seen_hashes,
+                    limit=remaining, log=_log,
                 )
+                captured += len(refs)
+                return refs, nonempty
 
         records = absorb_report(
-            docs, read_pdf=read_pdf, extract_pages=extract_pages, crop_pdf=crop_pdf,
+            docs,
+            read_pdf=read_pdf,
+            extract_pages=lambda pdf_bytes: extract_pages_resilient(pdf_bytes, log=_log),
+            crop_pdf=crop_pdf,
+            log=_log,
         )
         return {"segments": reliefweb.serialize_segments(records)}
 

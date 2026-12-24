@@ -61,6 +61,10 @@ def figures_enabled() -> bool:
     return _CAPTURE_FIGURES
 
 
+def figures_per_report_cap() -> int:
+    return _MAX_FIGURES_PER_REPORT
+
+
 @dataclass(frozen=True)
 class FigureDeps:
     """The injected I/O a figure capture needs. :func:`build_figure_deps` wires the

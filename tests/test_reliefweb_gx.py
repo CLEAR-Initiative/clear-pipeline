@@ -6,6 +6,8 @@ rides inside signalInput (which IntakeRecord.from_signal_input decodes back)."""
 import json
 
 from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
+from clear_pipeline.defs.knowledgebase._pdf_extract import extract_pages
+from clear_pipeline.defs.run_limits import MAX_RUNTIME_TAG
 from clear_pipeline.providers.document import ImageRef, Segment
 from clear_pipeline.providers.intake_record import IntakeRecord
 from clear_pipeline.providers.kb_sources import reliefweb
@@ -151,8 +153,8 @@ def test_extract_wires_crop_and_content_addressed_store_when_enabled(monkeypatch
     seen: dict = {}
     monkeypatch.setattr(
         "clear_pipeline.providers.document.crop_pdf_bytes",
-        lambda pdf, *, store, page_offset, seen_hashes: seen.update(
-            store=store, offset=page_offset, hashes=seen_hashes) or ([], 0))
+        lambda pdf, *, store, page_offset, seen_hashes, limit=None, log=None: seen.update(
+            store=store, offset=page_offset, hashes=seen_hashes, limit=limit) or ([], 0))
 
     ReliefWebGXSource().extract({"report_id": "rw-1", "docs": [_DOC]})
     crop_pdf = captured["crop_pdf"]
@@ -257,3 +259,92 @@ def test_build_segment_signal_inputs_country_location_id_becomes_country_ids():
 
 def test_reliefweb_anchors_at_country_not_district():
     assert ReliefWebGXSource().resolves_district is False
+
+
+def _patch_cropper(monkeypatch, ref_counts):
+    calls: list[dict] = []
+
+    def fake(pdf, *, store, page_offset, seen_hashes, limit=None, log=None):
+        calls.append({"pdf": pdf, "offset": page_offset, "limit": limit})
+        return [object()] * ref_counts[len(calls) - 1], 0
+
+    monkeypatch.setattr("clear_pipeline.providers.document.crop_pdf_bytes", fake)
+    return calls
+
+
+def test_extract_parses_each_pdf_in_an_isolated_worker(monkeypatch):
+    captured: dict = {}
+    _patch_extract(monkeypatch, figures=False, captured=captured)
+    seen: list[bytes] = []
+    monkeypatch.setattr(
+        "clear_pipeline.defs.knowledgebase._pdf_isolate.extract_pages_resilient",
+        lambda pdf_bytes, log=None: seen.append(pdf_bytes) or [{"page_num": 1, "text": "p"}])
+
+    ReliefWebGXSource().extract({"report_id": "rw-1", "docs": [_DOC]})
+
+    assert captured["extract_pages"] is not extract_pages
+    assert captured["extract_pages"](b"%PDF") == [{"page_num": 1, "text": "p"}]
+    assert seen == [b"%PDF"]
+
+
+def test_extract_gives_the_absorber_a_logger_so_a_skipped_pdf_is_visible(monkeypatch):
+    captured: dict = {}
+    _patch_extract(monkeypatch, figures=False, captured=captured)
+    ReliefWebGXSource().extract({"report_id": "rw-1", "docs": [_DOC]})
+    assert captured["log"] is not None
+
+
+def test_figure_capture_stops_at_the_per_report_cap(monkeypatch):
+    captured: dict = {}
+    _patch_extract(monkeypatch, figures=True, captured=captured)
+    monkeypatch.setattr(
+        "clear_pipeline.defs.knowledgebase.figure_capture.figures_per_report_cap", lambda: 3)
+    calls = _patch_cropper(monkeypatch, [2, 1])
+
+    ReliefWebGXSource().extract({"report_id": "rw-1", "docs": [_DOC]})
+    crop_pdf = captured["crop_pdf"]
+    shared: set = set()
+
+    assert len(crop_pdf(b"one", 0, shared)[0]) == 2
+    assert len(crop_pdf(b"two", 4, shared)[0]) == 1
+    assert crop_pdf(b"three", 9, shared) == ([], 0)
+
+    assert [c["pdf"] for c in calls] == [b"one", b"two"]
+
+
+def test_the_figure_cap_counts_down_across_a_reports_attachments(monkeypatch):
+    captured: dict = {}
+    _patch_extract(monkeypatch, figures=True, captured=captured)
+    monkeypatch.setattr(
+        "clear_pipeline.defs.knowledgebase.figure_capture.figures_per_report_cap", lambda: 40)
+    calls = _patch_cropper(monkeypatch, [12, 5])
+
+    ReliefWebGXSource().extract({"report_id": "rw-1", "docs": [_DOC]})
+    crop_pdf = captured["crop_pdf"]
+    crop_pdf(b"one", 0, set())
+    crop_pdf(b"two", 7, set())
+
+    assert [c["limit"] for c in calls] == [40, 28]
+
+
+def _gx_job(source):
+    from clear_pipeline.defs.gx_pipeline.factory import build_gx_source_assets
+
+    return next(d for d in build_gx_source_assets(source)
+                if getattr(d, "name", None) == f"{source.source}_gx")
+
+
+def test_the_reliefweb_gx_job_is_tagged_heavy_so_the_queue_admits_one(monkeypatch):
+    monkeypatch.setenv("CLEAR_API_URL", "http://clear-api.test")
+    tags = _gx_job(ReliefWebGXSource()).tags
+    assert tags["clear/weight"] == "heavy"
+    assert tags[MAX_RUNTIME_TAG] == "21600"
+
+
+def test_a_source_that_declares_no_run_tags_keeps_only_its_runtime_cap(monkeypatch):
+    monkeypatch.setenv("CLEAR_API_URL", "http://clear-api.test")
+    from clear_pipeline.defs.gx_pipeline.sources import ACLEDGXSource
+
+    tags = _gx_job(ACLEDGXSource()).tags
+    assert "clear/weight" not in tags
+    assert MAX_RUNTIME_TAG in tags

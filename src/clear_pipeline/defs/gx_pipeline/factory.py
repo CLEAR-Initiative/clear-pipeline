@@ -1421,7 +1421,10 @@ def build_gx_source_assets(source: GXSource) -> list:
         # 60 min suits the light signal-drain gx jobs; a document source (ReliefWeb)
         # does PDF parse → chunk-classify → embed → KB write over a whole poll and
         # needs the headroom the weekly build had, so it can override via the source.
-        tags=max_runtime_tags(getattr(source, "max_runtime_seconds", 3600)),
+        tags=max_runtime_tags(
+            getattr(source, "max_runtime_seconds", 3600),
+            getattr(source, "run_tags", None),
+        ),
     )
 
     defs = [_bronze, *extract_assets, _silver, _classify, *([_route, _context] if router_on else []), _reconcile, _geo, _temporal, _match, _gold, _push, *checks, job]
