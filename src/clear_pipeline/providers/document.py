@@ -28,7 +28,7 @@ judgement matches the item-level router.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -155,7 +155,7 @@ def _default_nonempty(page: Any) -> bool:
 
 
 def crop_figures(
-    pdf_pages: Sequence[Any],
+    pdf_pages: Iterable[Any],
     *,
     store: FigureStore,
     page_offset: int = 0,
@@ -228,6 +228,14 @@ def crop_figures(
     return refs, n_nonempty
 
 
+def _closing(pdf_pages: Iterable[Any]) -> Iterator[Any]:
+    for page in pdf_pages:
+        try:
+            yield page
+        finally:
+            page.close()
+
+
 def crop_pdf_bytes(
     pdf_bytes: bytes,
     *,
@@ -246,7 +254,7 @@ def crop_pdf_bytes(
 
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
         return crop_figures(
-            pdf.pages, store=store, page_offset=page_offset,
+            _closing(pdf.pages), store=store, page_offset=page_offset,
             seen_hashes=seen_hashes, limit=limit, log=log,
         )
 
