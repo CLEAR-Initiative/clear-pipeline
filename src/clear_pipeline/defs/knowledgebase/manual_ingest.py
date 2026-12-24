@@ -48,7 +48,7 @@ from clear_pipeline.defs.knowledgebase.enrich import (
     _run_context,
     _run_extraction,
 )
-from clear_pipeline.defs.knowledgebase._pdf_isolate import extract_pages_isolated
+from clear_pipeline.defs.knowledgebase._pdf_isolate import extract_pages_resilient
 from clear_pipeline.providers import (
     clear_api,
     load_guardrails,
@@ -179,10 +179,10 @@ def process_manual_document(
         ) from exc
 
     try:
-        pages = extract_pages_isolated(pdf_bytes)
+        pages = extract_pages_resilient(pdf_bytes, log=context.log)
     except Exception as exc:
         raise dg.Failure(
-            description=f"pdfplumber failed on {config.s3_key}: {exc}",
+            description=f"pdfplumber and pypdf both failed on {config.s3_key}: {exc}",
         ) from exc
 
     if not pages:
