@@ -36,7 +36,9 @@ from typing import Any, Iterable
 from clear_pipeline.providers import clear_api
 from clear_pipeline.providers.llm import (
     STOP_LENGTH,
+    TIMEOUT_ERRORS,
     UnusableResponseError,
+    is_llm_unavailable,
     make_llm_provider,
     parse_json_object,
 )
@@ -664,6 +666,9 @@ _MAX_PARALLEL_LOCALES = 4
 # instead.
 _CUT_OFF = "reply cut off at the token cap"
 _NO_USABLE_REPLY = "no usable reply"
+_TIMED_OUT = "request timed out"
+_NOT_TRIED = "not tried after a timeout"
+_RETRYABLE = frozenset({_NO_USABLE_REPLY, _TIMED_OUT, _NOT_TRIED})
 
 
 #: One queued model call: the locales and fields it covers, and the
@@ -758,6 +763,8 @@ def _translate_bulk_and_upsert(
     outcomes: dict[str, str] = {}  # locale → TRANSLATED | RETRY | UNPARSEABLE
     attempt: int | None = None  # counted once per entity, on its first unusable reply
     attempt_lock = threading.Lock()
+    timeouts: list[BaseException] = []
+    errors: list[BaseException] = []
 
     def failed_attempt() -> int:
         nonlocal attempt
@@ -769,13 +776,14 @@ def _translate_bulk_and_upsert(
     def finish(locales: list[str]) -> None:
         """Write (or leave queued) each locale that has no calls left."""
         to_write: list[dict] = []
+        decided: dict[str, str] = {}
         for locale in locales:
             reasons = failed[locale]
             if not reasons:
-                outcomes[locale] = TRANSLATED
+                decided[locale] = TRANSLATED
                 to_write.append(rows[locale])
                 continue
-            if _NO_USABLE_REPLY in reasons.values() and failed_attempt() < _MAX_ATTEMPTS:
+            if _RETRYABLE.intersection(reasons.values()) and failed_attempt() < _MAX_ATTEMPTS:
                 # Not written, so an existing queue row stays. But every
                 # configured locale is translated, queued or not (one
                 # locale's enqueue can have failed) — so make sure this
@@ -783,11 +791,12 @@ def _translate_bulk_and_upsert(
                 _ensure_queued(entity_type, entity_id, locale)
                 outcomes[locale] = RETRY
                 continue
-            outcomes[locale] = UNPARSEABLE
+            decided[locale] = UNPARSEABLE
             if rows[locale]["sourceHashes"]:
                 to_write.append(rows[locale])
         if to_write:
             clear_api.upsert_translations(entity_type, entity_id, to_write)
+        outcomes.update(decided)
 
     def run(calls: deque[_Call], stop: threading.Event | None = None) -> int:
         """Make `calls` in order and finish each locale after its last one.
@@ -805,10 +814,32 @@ def _translate_bulk_and_upsert(
                 break
             locales, fields, max_tokens = calls.popleft()
             count += 1
-            translated, truncated = _translate_call(
-                entity_type, canonical, locales, fields,
-                entity_id=entity_id, max_tokens=max_tokens,
-            )
+            try:
+                translated, truncated = _translate_call(
+                    entity_type, canonical, locales, fields,
+                    entity_id=entity_id, max_tokens=max_tokens,
+                )
+            except TIMEOUT_ERRORS as exc:
+                logger.warning(
+                    "[TRANSLATE] %s %s: %s timed out — %s",
+                    entity_type, entity_id, ", ".join(locales), exc,
+                )
+                timeouts.append(exc)
+                timed_out = set(locales)
+                skipped = [call for call in calls if timed_out.intersection(call[0])]
+                kept = [call for call in calls if not timed_out.intersection(call[0])]
+                calls.clear()
+                calls.extend(kept)
+                for locale in locales:
+                    failed[locale].update(dict.fromkeys(fields, _TIMED_OUT))
+                for later_locales, later_fields, _ in skipped:
+                    for locale in later_locales:
+                        for field in later_fields:
+                            failed[locale].setdefault(field, _NOT_TRIED)
+                touched = timed_out.union(loc for later, _, _ in skipped for loc in later)
+                still_running = {loc for later_locales, _, _ in calls for loc in later_locales}
+                finish(sorted(touched - still_running))
+                continue
             if translated is None and truncated:
                 smaller = _split_call(locales, fields)
                 if smaller:
@@ -861,7 +892,11 @@ def _translate_bulk_and_upsert(
     finish([locale for locale in per_locale_stale if locale not in to_translate])
 
     if len(plan) <= 1:
-        call_count = run(deque((locales, fields, None) for locales, fields in plan))
+        try:
+            call_count = run(deque((locales, fields, None) for locales, fields in plan))
+        except Exception as exc:
+            errors.append(exc)
+            call_count = 0
     else:
         # `_plan_calls` gives a large entity one locale per call.
         by_locale: dict[str, deque[_Call]] = {}
@@ -886,12 +921,13 @@ def _translate_bulk_and_upsert(
                 raise
         # One locale's error (a provider failure) does not stop the others:
         # they finished and were written above. Now report it.
-        call_count = sum(future.result() for future in futures)
+        errors.extend(error for error in (future.exception() for future in futures) if error is not None)
+        call_count = sum(future.result() for future in futures if future.exception() is None)
 
     def summary(outcome: str) -> str:
         return "; ".join(
             f"{locale}: " + ", ".join(f"{field} ({why})" for field, why in sorted(failed[locale].items()))
-            for locale in sorted(failed) if failed[locale] and outcomes[locale] == outcome
+            for locale in sorted(failed) if failed[locale] and outcomes.get(locale) == outcome
         )
 
     dropped = [locale for locale, outcome in outcomes.items() if outcome == UNPARSEABLE]
@@ -912,9 +948,17 @@ def _translate_bulk_and_upsert(
             "[TRANSLATE] %s %s: not translated — %s (attempt %d of %d, left queued)",
             entity_type, entity_id, summary(RETRY), attempt, _MAX_ATTEMPTS,
         )
+    elif not errors:
+        _reset_attempts(entity_type, entity_id)
+    raised = [*errors, *timeouts]
+    if raised:
+        reported = next(filter(is_llm_unavailable, raised), raised[0])
+        for error in errors:
+            if error is not reported:
+                logger.warning("[TRANSLATE] %s %s: also failed — %s", entity_type, entity_id, error)
+        raise reported
+    if retrying:
         return RETRY
-
-    _reset_attempts(entity_type, entity_id)
     if dropped:
         return UNPARSEABLE
     logger.info(
