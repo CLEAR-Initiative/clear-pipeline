@@ -39,6 +39,20 @@ DISPLACEMENT = {
 EARLY_WARNING = {"email_type": "EARLY_WARNING", "displacements": [DISPLACEMENT]}
 FOCUSED = {"email_type": "FOCUSED", "displacements": []}
 OTHER = {"email_type": "OTHER", "displacements": []}
+RANGE_PARAGRAPH = (
+    "Between 7 and 8 December 2026, DTM field teams estimated that 4,975-5,750 individuals were displaced "
+    "from Sample village in Testville locality, North State due to heightened insecurity. This follows a "
+    "previously reported incident on 6 December 2026."
+)
+RANGE_DISPLACEMENT = {
+    "start_date": "2026-12-07",
+    "end_date": "2026-12-08",
+    "individuals": 5750,
+    "households": None,
+    "is_additional": False,
+    "source_text": RANGE_PARAGRAPH,
+}
+RANGE_EARLY_WARNING = {"email_type": "EARLY_WARNING", "displacements": [RANGE_DISPLACEMENT]}
 
 
 def _eml(
@@ -196,6 +210,29 @@ def test_a_second_displacement_the_model_missed_is_quarantined(h):
     assert h.created == []
 
 
+def test_a_range_becomes_one_signal_at_the_higher_number(h):
+    assert h.run(_eml(paragraph=RANGE_PARAGRAPH), answer=RANGE_EARLY_WARNING).success
+    (signal,) = h.created
+    assert signal["rawData"]["displacement"]["individuals"] == 5750
+    assert h.quarantine_reasons() == []
+
+
+def test_a_figure_inside_the_stated_range_is_accepted(h):
+    answer = {**EARLY_WARNING, "displacements": [{**RANGE_DISPLACEMENT, "individuals": 4975}]}
+    assert h.run(_eml(paragraph=RANGE_PARAGRAPH), answer=answer).success
+    (signal,) = h.created
+    assert signal["rawData"]["displacement"]["individuals"] == 4975
+    assert h.quarantine_reasons() == []
+
+
+def test_a_figure_outside_the_stated_range_is_quarantined(h):
+    answer = {**EARLY_WARNING, "displacements": [{**RANGE_DISPLACEMENT, "individuals": 6000}]}
+    assert not h.run(_eml(paragraph=RANGE_PARAGRAPH), answer=answer).success
+    (stored,) = h.quarantine_reasons()
+    assert "individuals 6000, but the email states [4975–5750]" in stored
+    assert h.created == []
+
+
 @pytest.mark.parametrize("extra", [
     "On 8 December 2026, 300 newly displaced people arrived in Thirdville locality.",
     "On 8 December 2026, 300 residents left Thirdville locality.",
@@ -220,9 +257,8 @@ def test_a_number_of_people_besides_the_answer_is_quarantined(h, extra):
     assert h.created == []
 
 
-@pytest.mark.parametrize("number", ["between 1,000 and 1,185 individuals", "1,000-1,185 individuals"])
-def test_a_range_of_people_is_quarantined(h, number):
-    paragraph = PARAGRAPH.replace("an additional 1,185 individuals", number)
+def test_a_worded_range_of_people_is_still_quarantined(h):
+    paragraph = PARAGRAPH.replace("an additional 1,185 individuals", "between 1,000 and 1,185 individuals")
     answer = {**EARLY_WARNING, "displacements": [{**DISPLACEMENT, "source_text": paragraph}]}
     assert not h.run(_eml(paragraph=paragraph), answer=answer).success
     (stored,) = h.quarantine_reasons()
