@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from clear_pipeline.providers import event as ev
 
-NOW = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)  # cutoff: 2026-12-05
+NOW = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)  # cutoff: 2026-12-07
 
 
 def _member(start=None, published="2026-12-08T09:00:00Z"):
@@ -32,11 +32,11 @@ def test_recently_published_report_of_an_old_incident_closes_the_event():
 
 
 def test_latest_event_date_inside_the_window_keeps_it_open():
-    assert _open({"e1": [_member(start="2026-11-20"), _member(start="2026-12-05")]}) == ["e1"]
+    assert _open({"e1": [_member(start="2026-11-20"), _member(start="2026-12-07")]}) == ["e1"]
 
 
 def test_a_signal_without_start_date_counts_by_its_publication():
-    assert _open({"e1": [_member(start=None, published="2026-12-06T00:00:00Z")]}) == ["e1"]
+    assert _open({"e1": [_member(start=None, published="2026-12-07T12:00:00Z")]}) == ["e1"]
 
 
 def test_an_event_whose_signals_give_no_date_stays_open():
