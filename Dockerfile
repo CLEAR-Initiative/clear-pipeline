@@ -11,6 +11,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     libmagic1 \
     poppler-utils \
+    libpango-1.0-0 \
+    libpangoft2-1.0-0 \
+    libharfbuzz-subset0 \
+    fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 RUN pip install --no-cache-dir uv

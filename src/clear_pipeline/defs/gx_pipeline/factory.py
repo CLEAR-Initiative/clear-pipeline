@@ -112,7 +112,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         raise TypeError(f"{src}: `extract` needs `to_silver_inputs` or `to_silver_batch` to receive its answer")
 
     def _quarantine(s3, bucket: str, key: str, body: bytes, meta: dict, reason: str, stage: str) -> tuple[str, str | None]:
-        q_key = key.replace("raw/", "quarantine/", 1)
+        q_key = lake.quarantine_key(key)
         previous = (lake.read_json(s3, bucket, lake.sidecar_key(q_key)) or {}).get("reason")
         lake.write_raw(s3, bucket, q_key, body, raw_content_type)
         lake.write_json(s3, bucket, lake.sidecar_key(q_key), {**meta, "reason": reason, "stage": stage})
@@ -173,7 +173,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         if replay_record is None:
             raise TypeError(f"{src}: a replay needs a `replay_record` hook")
         newest: dict[str, str] = {}
-        objects = lake.list_objects(s3, bucket, f"quarantine/{src}/")
+        objects = lake.list_objects(s3, bucket, lake.quarantine_prefix(src))
         for obj in sorted(objects, key=lambda o: (o["LastModified"], o["Key"])):
             if not obj["Key"].endswith(".meta.json") and not lake.is_file_key(obj["Key"]):
                 newest[_record_prefix(obj["Key"])] = obj["Key"]
@@ -354,7 +354,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         silver_inputs: list[tuple[dict, dict, str]] = []
         seen: dict[str, dict] = {}
         quarantined = files_failed = rows_refused = 0
-        held = set(lake.list_keys(s3, bucket, f"quarantine/{src}/"))
+        held = set(lake.list_keys(s3, bucket, lake.quarantine_prefix(src)))
         for bronze_row in bronze_df.to_dict("records"):
             raw = s3.get_object(Bucket=bucket, Key=bronze_row["s3Key"])["Body"].read()
             try:
@@ -374,7 +374,7 @@ def build_gx_source_assets(source: GXSource) -> list:
                 )
                 quarantined += 1
                 rows_refused += len(refused)
-            q_sidecar = lake.sidecar_key(bronze_row["s3Key"].replace("raw/", "quarantine/", 1))
+            q_sidecar = lake.sidecar_key(lake.quarantine_key(bronze_row["s3Key"]))
             if q_sidecar in held:
                 q_meta = lake.read_json(s3, bucket, q_sidecar) or {}
                 envelopes = {ext_id: si.get("_envelope") or {} for si, ext_id in batch}
@@ -518,9 +518,9 @@ def build_gx_source_assets(source: GXSource) -> list:
 
     def _clear_text_pending(rows: list[dict]) -> None:
         s3, bucket = _s3()
-        held = set(lake.list_keys(s3, bucket, f"quarantine/{src}/"))
+        held = set(lake.list_keys(s3, bucket, lake.quarantine_prefix(src)))
         for row in rows:
-            q_sidecar = lake.sidecar_key(row["signalInput"]["rawS3Key"].replace("raw/", "quarantine/", 1))
+            q_sidecar = lake.sidecar_key(lake.quarantine_key(row["signalInput"]["rawS3Key"]))
             if q_sidecar in held:
                 q_meta = lake.read_json(s3, bucket, q_sidecar) or {}
                 lake.write_json(s3, bucket, q_sidecar, {**q_meta, "textPending": False})
@@ -1132,7 +1132,7 @@ def build_gx_source_assets(source: GXSource) -> list:
 
     def _quarantine_prefixes(rows) -> set[str]:
         return {
-            _record_prefix(key.replace("raw/", "quarantine/", 1))
+            _record_prefix(lake.quarantine_key(key))
             for row in rows if (key := (row["signalInput"] or {}).get("rawS3Key"))
         }
 
@@ -1148,7 +1148,7 @@ def build_gx_source_assets(source: GXSource) -> list:
 
     def _release_quarantine(context, signals_table, todo: dict[str, list[dict]], pushed: list[dict]) -> None:
         s3, bucket = _s3()
-        held = lake.list_keys(s3, bucket, f"quarantine/{src}/")
+        held = lake.list_keys(s3, bucket, lake.quarantine_prefix(src))
         if not held:
             return
         pushed_ids = {row["externalId"] for row in pushed}
@@ -1160,7 +1160,7 @@ def build_gx_source_assets(source: GXSource) -> list:
         copies |= {
             _record_prefix(q_key): q_key
             for row in pushed if (key := (row["signalInput"] or {}).get("rawS3Key"))
-            for q_key in (key.replace("raw/", "quarantine/", 1),)
+            for q_key in (lake.quarantine_key(key),)
         }
         landed = (copies.keys() & {_record_prefix(q_key) for q_key in held_records}) - _quarantine_prefixes(waiting)
         for prefix, q_key in copies.items():

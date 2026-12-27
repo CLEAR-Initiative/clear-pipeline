@@ -27,6 +27,7 @@ __all__ = [
 
 
 ID_PREFIX = "iom_dtm_newsletter:"
+PDF_IMAGE_HOSTS = frozenset({"mcusercontent.com"})
 COUNTRY = "Sudan"
 ARCHIVE_URL = "https://us4.campaign-archive.com/?u={account}&id={campaign}"
 
