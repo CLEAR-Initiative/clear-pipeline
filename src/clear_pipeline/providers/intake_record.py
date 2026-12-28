@@ -382,6 +382,8 @@ def to_signal_input(record: IntakeRecord) -> dict:
 
 
 def with_signal_media(signal_input: dict, record: IntakeRecord) -> dict:
+    if record.occurrence is not True:
+        return signal_input
     media = record.media_keys()
     if media and not signal_input.get("media"):
         signal_input["media"] = media

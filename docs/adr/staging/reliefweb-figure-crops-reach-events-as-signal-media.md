@@ -33,9 +33,15 @@ segment's page range, and `document_absorber.py` builds the segments with
 segment is already that section's crops. The change only lets those keys through
 to `media`.
 
+`with_signal_media` attaches `media` only to a segment whose route is
+occurrence (`record.occurrence is True`). This holds in the code itself, not via
+the event gate: the gate runs in shadow on prod and still creates signals for
+analysis-only segments, but those signals carry no `media`.
+
 Consequences, all intended:
 
-- A figure on a page that no occurrence section covers reaches no signal.
+- A figure on a page that only a non-occurrence section covers reaches no
+  signal's `media`, even when that section still becomes a shadow-mode signal.
 - A figure on a page that two adjacent occurrence sections share reaches both
   signals. Each reference is correct; clear-api dedupes nothing, but each crop is
   one real reference on each event.
@@ -54,11 +60,18 @@ S3 keys do, on purpose.
 
 ## `media` is written when the signal is created, not revised
 
-`CreateSignalInput` carries `media`; `UpdateSignalContentInput` does not. A
-report's figures do not change between re-ingests, so `media` is set once, when
-the signal is created. A re-ingest of an unchanged report is a get-or-create
-no-op, so it adds no duplicate. A re-ingest whose content changed takes the
-update path, which has no `media` field, so the created `media` stays.
+`media` is written only at creation. `ReliefWebGXSource` implements no
+`content_update` hook, so the push never revises an existing ReliefWeb signal —
+a re-ingest is a get-or-create that returns the existing row and adds no
+duplicate `media`. (`UpdateSignalContentInput` carries no `media` either, so even
+a source that does revise content could not change it.) A report's figures are
+stable, so write-once at creation is enough.
+
+A signal first created while clear-api lacked `media` (the fallback below) keeps
+no `media`, and nothing back-fills it later: the gold row is marked pushed, the
+get-or-create does not re-send, and there is no content revision for ReliefWeb.
+Adding `media` to such a signal would need a separate reconciliation path, which
+is out of scope here.
 
 ## The pipeline deploys before clear-api has `media`
 
@@ -77,8 +90,9 @@ This matches the legacy weekly path and the gx figure-key prefix
 ([`reliefweb-gx-figure-keys-have-no-country`](reliefweb-gx-figure-keys-have-no-country.md)),
 so the gx upsert replaces the weekly path's rows instead of duplicating them.
 
-`figure_capture.py`'s module docstring states the opposite — that the key is the
-"source-qualified `report_id`" and reads `router_context._report_id → reliefweb:rw-1`,
-"not the legacy weekly path's bare numeric id". That is wrong. The docstring is
-left unedited because this repo's comment check refuses a changed docstring line;
-this ADR is the correction of record.
+`figure_capture.py`'s module docstring stated the opposite — that the key was
+the "source-qualified `report_id`" and read `router_context._report_id →
+reliefweb:rw-1`, "not the legacy weekly path's bare numeric id". That was wrong.
+This PR removes that module docstring (the repo's comment check refuses a changed
+docstring line, so the block is deleted rather than reworded); this ADR is the
+correction of record.

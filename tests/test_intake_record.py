@@ -269,6 +269,12 @@ def test_with_signal_media_does_not_overwrite_an_existing_media_field():
     assert with_signal_media({"media": ["kept"]}, rec) == {"media": ["kept"]}
 
 
+def test_with_signal_media_skips_an_analysis_only_segment_even_with_figures():
+    seg = _segment(False, True, images=(_img(1), _img(2)))
+    rec = IntakeRecord.from_segment(seg, source="reliefweb", external_id="rw-1", segment_index=0)
+    assert with_signal_media({"externalId": "reliefweb:rw-1#s0"}, rec) == {"externalId": "reliefweb:rw-1#s0"}
+
+
 def test_signalinput_without_envelope_is_unchanged():
     rec = IntakeRecord.from_signal_input({"externalId": "s:1", "title": "t"},
                                          external_id="1", source="dataminr")
