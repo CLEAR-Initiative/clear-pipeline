@@ -29,20 +29,22 @@ crosses 100K input tokens routinely).
 
 `make_llm_provider` wraps the provider it returns in `_TelemetryProvider`. Around each
 `complete_structured` / `complete_text`, the wrapper snapshots the provider's
-`total_usage`, runs the call in a `try`, and in a `finally` emits one structured log
-line on the `clear_pipeline.llm_telemetry` logger with the usage **delta**: role, model
-requested, model served, fallback used, input tokens, output tokens, cache-read tokens,
-and cost. This is the single hook the ticket asked for; the 43 call sites are untouched.
+`total_usage` and `total_cost_usd`, runs the call in a `try`, and in a `finally` emits
+one structured log line on the `clear_pipeline.llm_telemetry` logger with the **deltas**:
+role, model requested, model served, fallback used, input / output / cache-read token
+deltas, and the cost delta. This is the single hook the ticket asked for; the 43 call
+sites are untouched.
 
-The delta of `total_usage` — not `last_usage` — is the right unit. A structured call
-can send an initial request, a parse-repair, and transport retries; a fallback call
-bills a failed primary attempt before the fallback succeeds. Each of those responses is
-added to `total_usage` as it returns, so the delta across the outer call captures every
-billed request, and recording in `finally` captures them even when the call ultimately
-raises. A call that billed nothing (a pure timeout) has a zero delta and is not
-recorded. The cost of a fallback is attributed to the served model, which lumps the
-failed primary's tokens under the served model's label — acceptable, since the dollar
-total is the point.
+The deltas of `total_usage` / `total_cost_usd` — not `last_usage` — are the right unit.
+A structured call can send an initial request, a parse-repair, and transport retries; a
+fallback call bills a failed primary attempt before the fallback succeeds. Each provider
+adds a response's tokens to `total_usage` and prices it into `total_cost_usd` **as it
+returns** (so a model's long-prompt tier is applied per request, never to a sum of
+requests), so the delta across the outer call captures every billed request at its right
+price, and recording in `finally` captures them even when the call ultimately raises. A
+call that billed nothing (a pure timeout) has a zero delta and is not recorded. A
+fallback's cost is attributed to the served model, which lumps the failed primary's
+tokens under the served model's label — acceptable, since the dollar total is the point.
 
 The transport reuses what the repo already has. `managed_python_loggers` captures
 `clear_pipeline.*` lines into the run's Dagster event log. The run-status sensor
@@ -92,11 +94,15 @@ other counter in the ticket is emitted.
 knowledge-base enrichment paths. Each builds a `RunBudget` from
 `KB_MAX_COST_USD_PER_RUN` and gates new model work on `allow_more_spend`.
 
-The charge is the `total_usage` delta across each operation (the `charging` context
-manager in `llm_telemetry.py`), taken in a `finally`. This counts every request an
-operation makes — a repaired structured call, and the six domain calls one datapoint
-extraction fires — and counts a billed operation that then fails, which a post-success
-`last_usage` read would have missed (it holds only the last request's usage).
+The charge is the **cost** delta across each operation (the `charging` context manager
+in `llm_telemetry.py`), taken in a `finally`. Each provider prices every response as it
+returns and accumulates `total_cost_usd`; the operation is charged the growth of that
+total. This counts every request an operation makes — a repaired structured call, and
+the six domain calls one datapoint extraction fires — and counts a billed operation that
+then fails. It also prices each response on its **own** token count: pricing the summed
+token delta would apply a model's long-prompt tier (e.g. `claude-haiku-5-5` above 100K
+input tokens) to six 20K-token calls that never individually crossed it, charging five
+times the real cost and stopping the run early.
 
 The policy is: when the run passes the cap, stop making **new** model calls, finish
 writing the work already computed, and log one line that names spent, cap, and role. It
@@ -124,8 +130,9 @@ soft-cap contract and matches `defs/analysis/runtime.py`.
 
 The gx context path enriches up to `KB_ENRICH_CONCURRENCY` reports in parallel over one
 shared pair of providers. Both the telemetry record and the budget charge read a
-`total_usage` delta around an operation, and `total_usage` is bumped by every thread, so
-under concurrency greater than one a delta can include another report's requests. The
+`total_usage` / `total_cost_usd` delta around an operation, and both totals are bumped by
+every thread, so under concurrency greater than one a delta can include another report's
+requests. The
 per-operation deltas are therefore mis-attributed between concurrent reports, though the
 run-level sum stays right (every request is counted once); at concurrency one both are
 exact. This is acceptable: `RunBudget` is a soft, advisory cap by design, and the gate

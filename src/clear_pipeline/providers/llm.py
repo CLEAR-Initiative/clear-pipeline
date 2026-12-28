@@ -71,7 +71,7 @@ from tenacity import (
     wait_exponential,
 )
 
-from clear_pipeline.llm_telemetry import record_llm_call, usage_delta, usage_snapshot
+from clear_pipeline.llm_telemetry import cost_snapshot, record_llm_call, usage_delta, usage_snapshot, usd_for
 
 logger = logging.getLogger(__name__)
 
@@ -568,6 +568,7 @@ class AnthropicProvider:
         self.last_usage: dict[str, int] | None = None
         self.retry_usage: dict[str, int] | None = None
         self.total_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
+        self.total_cost_usd: float = 0.0
         self.last_stop_reason: str | None = None
         self._timeout = timeout
         self.account_id = _account_id("anthropic", api_key)
@@ -583,6 +584,7 @@ class AnthropicProvider:
             "cache_read_tokens": int(getattr(usage, "cache_read_input_tokens", 0) or 0),
         }
         self.total_usage = _add_usage(self.total_usage, self.last_usage) or self.total_usage
+        self.total_cost_usd += usd_for(self.model, self.last_usage)
 
     def complete_structured(
         self,
@@ -878,6 +880,7 @@ class OpenAICompatibleProvider:
         self.last_usage: dict[str, int] | None = None
         self.retry_usage: dict[str, int] | None = None
         self.total_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
+        self.total_cost_usd: float = 0.0
         self.last_stop_reason: str | None = None
         self._json_schema_mode = json_schema_mode
         self._timeout = timeout
@@ -1013,6 +1016,7 @@ class OpenAICompatibleProvider:
         )
         self.last_usage = _openai_usage(raw)
         self.total_usage = _add_usage(self.total_usage, self.last_usage) or self.total_usage
+        self.total_cost_usd += usd_for(self.model, self.last_usage)
         if not raw.choices:
             raise EmptyResponseError(f"no choices from {self.model}")
         self._raise_if_cut_off(raw.choices[0], max_tokens)
@@ -1049,6 +1053,7 @@ class OpenAICompatibleProvider:
             repair_usage = _openai_usage(repair)
             self.last_usage = _add_usage(self.last_usage, repair_usage)
             self.total_usage = _add_usage(self.total_usage, repair_usage) or self.total_usage
+            self.total_cost_usd += usd_for(self.model, repair_usage)
             self._raise_if_cut_off(repair.choices[0], max_tokens)
             repaired_text = _strip_code_fence(repair.choices[0].message.content or "")
             return schema.model_validate_json(repaired_text)
@@ -1094,6 +1099,7 @@ class OpenAICompatibleProvider:
         )
         self.last_usage = _openai_usage(raw)
         self.total_usage = _add_usage(self.total_usage, self.last_usage) or self.total_usage
+        self.total_cost_usd += usd_for(self.model, self.last_usage)
         if not raw.choices:
             raise EmptyResponseError(f"no choices from {self.model}")
         self.last_stop_reason = _normalise_stop_reason(
@@ -1181,6 +1187,12 @@ class FallbackProvider:
         ) or {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
 
     @property
+    def total_cost_usd(self) -> float:
+        return float(getattr(self._primary, "total_cost_usd", 0.0) or 0.0) + float(
+            getattr(self._fallback, "total_cost_usd", 0.0) or 0.0
+        )
+
+    @property
     def model(self) -> str:
         """Model that served the most recent call. Call sites persist `llm.model`
         as provenance (`extracted_by_model`, the debug snapshot, `generated_by_
@@ -1257,10 +1269,11 @@ class _TelemetryProvider:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
 
-    def _record(self, before: dict) -> None:
+    def _record(self, before_usage: dict, before_cost: float) -> None:
         served = getattr(self._inner, "model", "") or ""
-        delta = usage_delta(before, usage_snapshot(self._inner))
-        if not any(delta.values()):
+        delta = usage_delta(before_usage, usage_snapshot(self._inner))
+        cost = max(0.0, cost_snapshot(self._inner) - before_cost)
+        if not any(delta.values()) and not cost:
             return
         record_llm_call(
             role=getattr(self._inner, "role", ""),
@@ -1268,21 +1281,24 @@ class _TelemetryProvider:
             model_served=served,
             fallback_used=served != self._requested,
             usage=delta,
+            cost_usd=cost,
         )
 
     def complete_structured(self, **kwargs: Any) -> Any:
-        before = usage_snapshot(self._inner)
+        before_usage = usage_snapshot(self._inner)
+        before_cost = cost_snapshot(self._inner)
         try:
             return self._inner.complete_structured(**kwargs)
         finally:
-            self._record(before)
+            self._record(before_usage, before_cost)
 
     def complete_text(self, **kwargs: Any) -> Any:
-        before = usage_snapshot(self._inner)
+        before_usage = usage_snapshot(self._inner)
+        before_cost = cost_snapshot(self._inner)
         try:
             return self._inner.complete_text(**kwargs)
         finally:
-            self._record(before)
+            self._record(before_usage, before_cost)
 
 
 # ────────────────────────────────────────────────────────────────────

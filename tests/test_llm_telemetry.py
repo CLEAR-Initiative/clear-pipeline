@@ -40,28 +40,14 @@ def test_record_llm_call_emits_a_parseable_marked_line(caplog):
             model_served="claude-haiku-5-5",
             fallback_used=False,
             usage={"input_tokens": 1000, "output_tokens": 100, "cache_read_tokens": 50},
+            cost_usd=0.00015,
         )
     marked = [r.getMessage() for r in caplog.records if t.CALL_MARKER in r.getMessage()]
     assert len(marked) == 1
     payload = json.loads(marked[0].split(t.CALL_MARKER, 1)[1])
     assert payload["role"] == "datapoints"
     assert payload["cache_read_tokens"] == 50
-    assert payload["cost_usd"] == (1000 * 0.10 + 100 * 0.50) / 1_000_000
-
-
-def test_record_llm_call_prices_an_unpriced_model_at_zero(caplog):
-    with caplog.at_level(logging.INFO, logger=t.logger.name):
-        t.record_llm_call(
-            role="context",
-            model_requested="mystery/model",
-            model_served="mystery/model",
-            fallback_used=False,
-            usage={"input_tokens": 10, "output_tokens": 2},
-        )
-    payload = json.loads(
-        [r.getMessage() for r in caplog.records if t.CALL_MARKER in r.getMessage()][0].split(t.CALL_MARKER, 1)[1]
-    )
-    assert payload["cost_usd"] == 0.0
+    assert payload["cost_usd"] == 0.00015
 
 
 def test_call_messages_keeps_only_log_entries_carrying_the_marker():
@@ -223,3 +209,25 @@ def test_telemetry_wrapper_skips_a_zero_usage_call(monkeypatch):
     wrapped = llm._TelemetryProvider(_FakeInner("m", per_call={"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}))
     wrapped.complete_text(system="s", user="u")
     assert seen == []
+
+
+def test_charging_uses_per_response_cost_not_the_summed_token_tier():
+    from clear_pipeline.providers.guardrails import RunBudget
+
+    class _Prov:
+        model = "claude-haiku-5-5"
+
+        def __init__(self):
+            self.total_cost_usd = 0.0
+
+        def one_call(self):
+            self.total_cost_usd += t.usd_for(self.model, {"input_tokens": 60_000, "output_tokens": 0})
+
+    prov = _Prov()
+    budget = RunBudget(5.0)
+    with t.charging(budget, prov, role="context"):
+        prov.one_call()
+        prov.one_call()
+    base = 2 * (60_000 * 0.10) / 1_000_000
+    assert budget.spent == base
+    assert budget.spent < (120_000 * 0.50) / 1_000_000

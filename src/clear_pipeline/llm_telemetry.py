@@ -71,9 +71,12 @@ def usage_delta(before: dict, after: dict) -> dict:
     return {k: max(0, after.get(k, 0) - before.get(k, 0)) for k in _USAGE_KEYS}
 
 
-def charge_delta(budget, provider, before: dict, *, role: str) -> float:
-    delta = usage_delta(before, usage_snapshot(provider))
-    usd = usd_for(getattr(provider, "model", ""), delta)
+def cost_snapshot(provider) -> float:
+    return float(getattr(provider, "total_cost_usd", 0.0) or 0.0)
+
+
+def charge_delta(budget, provider, before_cost: float, *, role: str) -> float:
+    usd = max(0.0, cost_snapshot(provider) - before_cost)
     if usd:
         budget.add_spend(role, usd)
     return usd
@@ -82,7 +85,7 @@ def charge_delta(budget, provider, before: dict, *, role: str) -> float:
 @contextmanager
 def charging(budget, provider, *, role: str):
     active = budget is not None and provider is not None
-    before = usage_snapshot(provider) if active else {}
+    before = cost_snapshot(provider) if active else 0.0
     try:
         yield
     finally:
@@ -97,6 +100,7 @@ def record_llm_call(
     model_served: str,
     fallback_used: bool,
     usage: dict | None,
+    cost_usd: float,
 ) -> None:
     usage = usage or {}
     payload = {
@@ -107,7 +111,7 @@ def record_llm_call(
         "input_tokens": int(usage.get("input_tokens", 0) or 0),
         "output_tokens": int(usage.get("output_tokens", 0) or 0),
         "cache_read_tokens": int(usage.get("cache_read_tokens", 0) or 0),
-        "cost_usd": usd_for(model_served, usage),
+        "cost_usd": float(cost_usd),
     }
     logger.info("%s%s", CALL_MARKER, json.dumps(payload, separators=(",", ":")))
 

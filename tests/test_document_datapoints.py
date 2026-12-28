@@ -131,17 +131,16 @@ def test_fresh_extraction_charges_the_whole_operation():
         model = "claude-haiku-5-5"
 
         def __init__(self):
-            self.total_usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
+            self.total_cost_usd = 0.0
 
     llm = _Llm()
 
     def extract(**kwargs):
-        llm.total_usage["input_tokens"] += 6000
-        llm.total_usage["output_tokens"] += 600
+        llm.total_cost_usd += 0.03
         return {"report_id": "rw-1"}
 
     deps = DatapointDeps(extract=extract, already_extracted=lambda _rid: False, llm=llm)
     budget = RunBudget(5.0)
     out = extract_report_datapoints(_rec(), report_id="rw-1", deps=deps, log=log, budget=budget)
     assert out == {"report_id": "rw-1"}
-    assert budget.spent == (6000 * 0.10 + 600 * 0.50) / 1_000_000
+    assert budget.spent == 0.03
