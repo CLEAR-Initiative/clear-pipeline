@@ -6,7 +6,12 @@ exposing the routing surface as typed fields.
 
 import pytest
 
-from clear_pipeline.providers.intake_record import IntakeRecord, to_signal_input
+from clear_pipeline.providers.intake_record import (
+    MAX_MEDIA_PER_SIGNAL,
+    IntakeRecord,
+    to_signal_input,
+    with_signal_media,
+)
 
 
 def _full_signal_input() -> dict:
@@ -226,6 +231,42 @@ def test_envelope_round_trips_through_the_signalinput_dict():
     # The envelope is stripped from the retained dict → never reaches clear-api.
     assert "_envelope" not in rebuilt.signal_input
     assert rebuilt.to_signal_input() == {"externalId": "reliefweb:rw-1#s2", "title": "t", "description": "d"}
+
+
+def test_media_keys_are_the_image_s3_keys_deduped_in_order():
+    seg = _segment(True, False, images=(_img(1), _img(2), _img(1)))
+    rec = IntakeRecord.from_segment(seg, source="reliefweb", external_id="rw-1", segment_index=0)
+    assert rec.media_keys() == ["s3://f/1.png", "s3://f/2.png"]
+
+
+def test_media_keys_are_capped_at_the_low_guard():
+    seg = _segment(True, False, images=tuple(_img(p) for p in range(MAX_MEDIA_PER_SIGNAL + 5)))
+    rec = IntakeRecord.from_segment(seg, source="reliefweb", external_id="rw-1", segment_index=0)
+    assert len(rec.media_keys()) == MAX_MEDIA_PER_SIGNAL
+
+
+def test_media_keys_empty_for_a_signal_record_without_images():
+    rec = IntakeRecord.from_signal_input({"externalId": "s:1", "title": "t"}, external_id="1", source="dataminr")
+    assert rec.media_keys() == []
+
+
+def test_with_signal_media_adds_the_keys_for_a_record_with_images():
+    seg = _segment(True, False, images=(_img(1), _img(2)))
+    rec = IntakeRecord.from_segment(seg, source="reliefweb", external_id="rw-1", segment_index=0)
+    assert with_signal_media({"externalId": "reliefweb:rw-1#s0"}, rec) == {
+        "externalId": "reliefweb:rw-1#s0", "media": ["s3://f/1.png", "s3://f/2.png"],
+    }
+
+
+def test_with_signal_media_leaves_a_record_without_images_untouched():
+    rec = IntakeRecord.from_signal_input({"externalId": "s:1"}, external_id="1", source="dataminr")
+    assert with_signal_media({"externalId": "s:1"}, rec) == {"externalId": "s:1"}
+
+
+def test_with_signal_media_does_not_overwrite_an_existing_media_field():
+    seg = _segment(True, False, images=(_img(9),))
+    rec = IntakeRecord.from_segment(seg, source="reliefweb", external_id="rw-1", segment_index=0)
+    assert with_signal_media({"media": ["kept"]}, rec) == {"media": ["kept"]}
 
 
 def test_signalinput_without_envelope_is_unchanged():

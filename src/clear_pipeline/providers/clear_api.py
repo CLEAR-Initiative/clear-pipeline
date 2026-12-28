@@ -2139,22 +2139,40 @@ def _rejects_country_location(exc: Exception) -> bool:
     return bool(_COUNTRY_LOCATION_UNKNOWN.search(str(exc)))
 
 
+_media_supported = True
+
+_MEDIA_UNKNOWN = re.compile(r'Field \\?"media\\?" is not defined by type')
+
+
+def _rejects_media(exc: Exception) -> bool:
+    return bool(_MEDIA_UNKNOWN.search(str(exc)))
+
+
 def _create_signal(query: str, input_data: dict) -> dict:
-    global _country_location_supported
+    global _country_location_supported, _media_supported
     if "countryLocationId" in input_data and not _country_location_supported:
         input_data = {k: v for k, v in input_data.items() if k != "countryLocationId"}
+    if "media" in input_data and not _media_supported:
+        input_data = {k: v for k, v in input_data.items() if k != "media"}
     with_run = {**input_data, **_run_fields()}
     try:
         result = _execute_with_run(query, {"input": with_run}, query, {"input": input_data})
     except (ClearApiError, GraphQLErrors) as exc:
-        if "countryLocationId" not in input_data or not _rejects_country_location(exc):
-            raise
-        _country_location_supported = False
-        logger.warning(
-            "clear-api does not accept Signal countryLocationId yet (#2236); "
-            "creating signals without it until restart"
-        )
-        return _create_signal(query, input_data)
+        if "countryLocationId" in input_data and _rejects_country_location(exc):
+            _country_location_supported = False
+            logger.warning(
+                "clear-api does not accept Signal countryLocationId yet (#2236); "
+                "creating signals without it until restart"
+            )
+            return _create_signal(query, input_data)
+        if "media" in input_data and _rejects_media(exc):
+            _media_supported = False
+            logger.warning(
+                "clear-api does not accept Signal media yet (#1979); "
+                "creating signals without it until restart"
+            )
+            return _create_signal(query, input_data)
+        raise
     return result["createSignal"]
 
 

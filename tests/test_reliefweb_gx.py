@@ -9,7 +9,7 @@ from clear_pipeline.defs.gx_pipeline.reliefweb_source import ReliefWebGXSource
 from clear_pipeline.defs.knowledgebase._pdf_extract import extract_pages
 from clear_pipeline.defs.run_limits import MAX_RUNTIME_TAG
 from clear_pipeline.providers.document import ImageRef, Segment
-from clear_pipeline.providers.intake_record import IntakeRecord
+from clear_pipeline.providers.intake_record import IntakeRecord, with_signal_media
 from clear_pipeline.providers.kb_sources import reliefweb
 
 
@@ -77,6 +77,23 @@ def test_envelope_decodes_back_through_from_signal_input():
     assert rebuilt.images == [_img(5)]
     assert rebuilt.segment_index == 3
     assert "_envelope" not in rebuilt.to_signal_input()  # stripped before clear-api
+
+
+def test_figure_crops_surface_as_signal_media():
+    rec = _seg_record("rw-1", 0, True, False, [_chunk(0, "occ", 1, 2)], images=(_img(1), _img(2)))
+    [si] = reliefweb.build_segment_signal_inputs("rw-1", reliefweb.serialize_segments([rec]), "src-9")
+    rebuilt = IntakeRecord.from_signal_input(si, external_id="reliefweb:rw-1#s0", source="reliefweb")
+    pushed = with_signal_media(rebuilt.to_signal_input(), rebuilt)
+    assert pushed["media"] == ["s3://f/1.png", "s3://f/2.png"]
+    assert "_envelope" not in pushed
+
+
+def test_a_segment_without_figures_gets_no_media():
+    rec = _seg_record("rw-2", 0, True, False, [_chunk(0, "occ", 1, 1)])
+    [si] = reliefweb.build_segment_signal_inputs("rw-2", reliefweb.serialize_segments([rec]), "src-9")
+    rebuilt = IntakeRecord.from_signal_input(si, external_id="reliefweb:rw-2#s0", source="reliefweb")
+    pushed = with_signal_media(rebuilt.to_signal_input(), rebuilt)
+    assert "media" not in pushed
 
 
 def test_apply_envelope_restores_from_the_separate_column():
