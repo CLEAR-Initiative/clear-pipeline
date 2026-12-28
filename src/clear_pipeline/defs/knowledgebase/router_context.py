@@ -236,7 +236,7 @@ def _cap_report_chunks(
 
 def _enrich_reports(
     prepared: list[tuple["IntakeRecord", str, list[dict]]],
-    deps: "document_enrich.EnrichDeps", workers: int, log: "Logger",
+    deps: "document_enrich.EnrichDeps", workers: int, log: "Logger", budget=None,
 ) -> list[tuple["IntakeRecord", str, list[dict]]]:
     """Enrich each DOCUMENT report's chunks, up to ``workers`` reports in parallel.
     The per-chunk LLM calls dominate the context branch and are independent across
@@ -248,6 +248,13 @@ def _enrich_reports(
     def one(item: "tuple[IntakeRecord, str, list[dict]]") -> "tuple[IntakeRecord, str, list[dict]]":
         rec, rid, chunks = item
         if not rec.doc_text:
+            return item
+        if budget is not None and not budget.allow_more_spend():
+            log.warning(
+                "[context] run budget reached ($%.4f of $%.2f cap) — skipping enrich for %s, "
+                "embedding its light chunks; re-run to finish",
+                budget.spent, budget.cap, rid,
+            )
             return item
         try:
             return (rec, rid, document_enrich.enrich_chunks(
@@ -350,7 +357,9 @@ def ingest_intake_records(
     if not prepared:
         return {"records_ingested": 0, "chunks_inserted": 0, "skipped": skipped,
                 "failed": 0, "figures_captured": 0, "figures_merged": 0,
-                "datapoints_extracted": 0, "countries_aggregated": 0, "stored_ids": []}
+                "datapoints_extracted": 0, "countries_aggregated": 0,
+                "budget_spent_usd": 0.0, "budget_cap_usd": 0.0, "budget_stopped": False,
+                "stored_ids": []}
 
     # Enrich a DOCUMENT report's chunks (context prefix + extracted params), reusing
     # the weekly enrich functions over the carried chunks — so the context branch
@@ -360,21 +369,23 @@ def ingest_intake_records(
     # light title+lead chunks untouched.
     has_documents = any(r.doc_text for r, _, _ in prepared)
     guardrails = None
+    budget = None
     if has_documents:
         # Cap each report's chunks (across its segments) to KB_MAX_CHUNKS_PER_REPORT
         # BEFORE enrich + embed — the same cost guard the weekly enrich applies, so a
         # huge report (or a lowered ceiling) can't fan out into unbounded model calls.
-        from clear_pipeline.providers.guardrails import load_guardrails
+        from clear_pipeline.providers.guardrails import RunBudget, load_guardrails
 
         guardrails = load_guardrails()
+        budget = RunBudget(guardrails.max_cost_usd_per_run)
         prepared = _cap_report_chunks(prepared, guardrails.max_chunks_per_report, log)
-    enrich_deps = document_enrich.build_enrich_deps(log) if has_documents else None
+    enrich_deps = document_enrich.build_enrich_deps(log, budget=budget) if has_documents else None
     if enrich_deps is not None and guardrails is not None:
         # Parallelize across reports (bounded): the per-chunk enrich is the context
         # branch's dominant cost and is independent per report. Each report also
         # reuses a prior run's enrichment via the S3 cache in build_enrich_deps, so
         # a resume after a mid-run failure skips the reports it already enriched.
-        prepared = _enrich_reports(prepared, enrich_deps, guardrails.enrich_concurrency, log)
+        prepared = _enrich_reports(prepared, enrich_deps, guardrails.enrich_concurrency, log, budget=budget)
 
     # Group by report_id (first-seen order). A routed signal's external_id is
     # unique, so its group is a singleton and the flow is byte-identical to before;
@@ -526,10 +537,14 @@ def ingest_intake_records(
         # doc_text, keyed by the same bare report_id (so it coincides with the weekly
         # report_datapoints rows). Document reports only, best-effort. Per-country
         # aggregation runs after the loop (grouped below).
-        if datapoint_deps is not None and head.doc_text:
+        if datapoint_deps is not None and head.doc_text and (budget is None or budget.allow_more_spend()):
             summary = document_datapoints.extract_report_datapoints(
                 head, report_id=report_id, deps=datapoint_deps, log=log,
             )
+            if budget is not None and summary is not None and not summary.get("reused"):
+                from clear_pipeline.llm_telemetry import charge
+
+                charge(budget, getattr(datapoint_deps, "llm", None), role="datapoints")
             if summary is not None:
                 # Non-None = the report has stored datapoints (fresh summary or the
                 # reused marker). Both re-key the country into the aggregation so a
@@ -574,4 +589,7 @@ def ingest_intake_records(
         "figures_merged": figures_merged,
         "datapoints_extracted": datapoints_extracted,
         "countries_aggregated": countries_aggregated,
+        "budget_spent_usd": round(budget.spent, 6) if budget is not None else 0.0,
+        "budget_cap_usd": budget.cap if budget is not None else 0.0,
+        "budget_stopped": bool(budget is not None and not budget.allow_more_spend()),
     }

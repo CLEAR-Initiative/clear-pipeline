@@ -75,7 +75,7 @@ def test_maps_record_fields_into_a_kb_chunk():
     with patcher:
         summary = ingest_intake_records([_record()], embedder=emb, log=_LOG)
 
-    assert summary == {"records_ingested": 1, "chunks_inserted": 1, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "stored_ids": ["e1"]}
+    assert summary == {"records_ingested": 1, "chunks_inserted": 1, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "budget_spent_usd": 0.0, "budget_cap_usd": 0.0, "budget_stopped": False, "stored_ids": ["e1"]}
     assert len(calls) == 1
     kw = calls[0]
     # Report-level: dedup key is <source>:<externalId>; provenance is the bronze key.
@@ -268,7 +268,7 @@ def test_empty_input_is_a_noop():
     patcher, calls = _capture_upsert()
     with patcher:
         summary = ingest_intake_records([], embedder=_FakeEmbedder(), log=_LOG)
-    assert summary == {"records_ingested": 0, "chunks_inserted": 0, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "stored_ids": []}
+    assert summary == {"records_ingested": 0, "chunks_inserted": 0, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "budget_spent_usd": 0.0, "budget_cap_usd": 0.0, "budget_stopped": False, "stored_ids": []}
     assert calls == []
 
 
@@ -298,7 +298,7 @@ def test_document_segment_uses_its_carried_chunks_not_a_reparse():
     with patcher:
         summary = ingest_intake_records([_segment_record("rw-1", 0, chunks)],
                                         embedder=_FakeEmbedder(), log=_LOG)
-    assert summary == {"records_ingested": 1, "chunks_inserted": 2, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "stored_ids": ["reliefweb:rw-1#s0"]}
+    assert summary == {"records_ingested": 1, "chunks_inserted": 2, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "budget_spent_usd": 0.0, "budget_cap_usd": 0.0, "budget_stopped": False, "stored_ids": ["reliefweb:rw-1#s0"]}
     (kw,) = calls
     assert kw["report_id"] == "rw-1"
     # The carried chunks are used verbatim — NOT re-chunked from title+lead.
@@ -320,7 +320,7 @@ def test_a_reports_segments_are_upserted_together_with_contiguous_indices():
     assert [c["chunkText"] for c in kw["chunks"]] == ["a", "b", "c"]
     assert [c["chunkIndex"] for c in kw["chunks"]] == [0, 1, 2]  # renumbered across segments
     assert [c["pageStart"] for c in kw["chunks"]] == [1, 2, 3]
-    assert summary == {"records_ingested": 2, "chunks_inserted": 3, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "stored_ids": ["reliefweb:rw-1#s0", "reliefweb:rw-1#s1"]}
+    assert summary == {"records_ingested": 2, "chunks_inserted": 3, "skipped": 0, "failed": 0, "figures_captured": 0, "figures_merged": 0, "datapoints_extracted": 0, "countries_aggregated": 0, "budget_spent_usd": 0.0, "budget_cap_usd": 0.0, "budget_stopped": False, "stored_ids": ["reliefweb:rw-1#s0", "reliefweb:rw-1#s1"]}
 
 
 def test_both_segment_shapes_key_the_bare_native_report_id():
@@ -413,7 +413,7 @@ def test_no_capture_call_when_report_has_no_images(monkeypatch):
 
 # ── datapoint extraction wiring (C-1661 cutover) ──────────────────────────────
 def test_datapoints_run_for_a_document_report(monkeypatch):
-    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log: None)
+    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log, budget=None: None)
     monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: True)
     monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps", lambda log: "DP")
     seen = []
@@ -449,7 +449,7 @@ def test_no_datapoint_stack_for_a_signal_only_batch(monkeypatch):
 
 
 def test_datapoints_skipped_when_disabled(monkeypatch):
-    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log: None)
+    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log, budget=None: None)
     monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: False)
     built = []
     monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps",
@@ -520,7 +520,7 @@ def _doc_seg(report_id, iso3):
 
 
 def _patch_extract_returns_summary(monkeypatch, period_end="2026-10-31"):
-    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log: None)
+    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log, budget=None: None)
     monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: True)
     monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps", lambda log: "DP")
     monkeypatch.setattr(
@@ -582,7 +582,7 @@ def test_reused_report_still_triggers_aggregation(monkeypatch):
     # returns the marker, not a fresh summary. It must still key the country into the
     # aggregation so the rollup recomputes from the stored rows — else a refresh that
     # failed once leaves totals stale after the weekly trigger retires.
-    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log: None)
+    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log, budget=None: None)
     monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: True)
     monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps", lambda log: "DP")
     monkeypatch.setattr(
@@ -678,7 +678,7 @@ def test_enrich_flows_context_and_params_into_the_kb_row(monkeypatch):
         run_extraction=lambda embedded: params,
         resolve_location=lambda ref: "loc-1" if ref.pcode == "SD01" else None,
     )
-    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log: fake_deps)
+    monkeypatch.setattr(router_context.document_enrich, "build_enrich_deps", lambda log, budget=None: fake_deps)
     monkeypatch.setattr(router_context.document_datapoints, "datapoints_enabled", lambda: False)
 
     # A recording embedder so we can assert WHAT got embedded (the contextualized text).
@@ -715,3 +715,32 @@ def test_cap_report_chunks_truncates_across_a_reports_segments():
     # A different report resets the budget.
     capped2 = _cap_report_chunks([(_record(), "rw-9", ch(5))], 4, _LOG)
     assert [len(c) for _, _, c in capped2] == [4]
+
+
+def test_enrich_reports_skips_when_the_run_budget_is_spent(monkeypatch):
+    from clear_pipeline.providers.guardrails import RunBudget
+
+    calls = []
+
+    def fake(doc_text, chunks, *, report_id, deps, log):
+        calls.append(report_id)
+        return [{**c, "enriched": report_id} for c in chunks]
+
+    monkeypatch.setattr(router_context.document_enrich, "enrich_chunks", fake)
+    prepared = [_prep("a", True), _prep("b", True)]
+    out = router_context._enrich_reports(
+        prepared, deps=_DUMMY_DEPS, workers=1, log=_REAL_LOG, budget=RunBudget(0.0),
+    )
+    assert calls == []
+    assert out[0] is prepared[0] and out[1] is prepared[1]
+
+
+def test_enrich_reports_enriches_while_the_budget_allows(monkeypatch):
+    from clear_pipeline.providers.guardrails import RunBudget
+
+    monkeypatch.setattr(router_context.document_enrich, "enrich_chunks", _fake_enrich)
+    prepared = [_prep("a", True), _prep("b", True)]
+    out = router_context._enrich_reports(
+        prepared, deps=_DUMMY_DEPS, workers=1, log=_REAL_LOG, budget=RunBudget(5.0),
+    )
+    assert out[0][2][0]["enriched"] == "a" and out[1][2][0]["enriched"] == "b"

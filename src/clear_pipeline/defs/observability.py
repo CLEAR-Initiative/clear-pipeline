@@ -14,7 +14,8 @@ import dagster as dg
 from dagster._core.events import RunFailureReason
 
 from clear_pipeline.defs.run_limits import MAX_RUNTIME_TAG
-from clear_pipeline.providers.metrics import CheckOutcome, push_heartbeat, push_run_metrics
+from clear_pipeline.llm_telemetry import aggregate_calls, call_messages
+from clear_pipeline.providers.metrics import CheckOutcome, push_heartbeat, push_llm_metrics, push_run_metrics
 from clear_pipeline.providers.observability import capture_message, init_sentry
 from clear_pipeline.signals.config import settings
 
@@ -434,8 +435,10 @@ def _push_for_run(context: dg.RunStatusSensorContext, success: bool) -> None:
         finished_at = record.end_time
         if record.start_time:
             duration = record.end_time - record.start_time
+    job = run.job_name or "unknown"
     events = context.instance.all_logs(run.run_id, of_type=dg.DagsterEventType.ASSET_CHECK_EVALUATION)
-    push_run_metrics(run.job_name or "unknown", success, duration, check_outcomes(events), finished_at)
+    push_run_metrics(job, success, duration, check_outcomes(events), finished_at)
+    push_llm_metrics(job, aggregate_calls(call_messages(context.instance.all_logs(run.run_id))), finished_at)
 
 
 @dg.run_status_sensor(

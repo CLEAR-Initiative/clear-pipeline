@@ -853,3 +853,52 @@ def test_a_connector_module_logger_reaches_the_event_log_and_the_sensor(monkeypa
             observability_defs.run_logged_errors_glitchtip_sensor._run_status_sensor_fn(ctx)
     assert len(sent) == 1
     assert "module_logger_ingest logged errors on its last 2 runs" in sent[0][0]
+
+
+def test_push_for_run_pushes_aggregated_llm_metrics(monkeypatch):
+    import json
+
+    from clear_pipeline.llm_telemetry import CALL_MARKER
+
+    captured = {}
+    monkeypatch.setattr(observability_defs, "push_run_metrics", lambda *a, **k: None)
+    monkeypatch.setattr(
+        observability_defs,
+        "push_llm_metrics",
+        lambda job, rows, finished_at=None: captured.update(job=job, rows=rows, finished_at=finished_at),
+    )
+
+    def call(role, model, fallback, i, o, c, cost):
+        return SimpleNamespace(
+            dagster_event=None,
+            level=20,
+            user_message=CALL_MARKER + json.dumps({
+                "role": role, "model_served": model, "fallback": fallback,
+                "input_tokens": i, "output_tokens": o, "cache_read_tokens": c, "cost_usd": cost,
+            }),
+        )
+
+    entries = [
+        call("context", "m", False, 10, 2, 4, 0.001),
+        call("context", "m", False, 5, 1, 0, 0.0005),
+        SimpleNamespace(dagster_event=object(), level=20, user_message="STEP_FAILURE"),
+    ]
+    run = SimpleNamespace(run_id="r1", job_name="reliefweb_gx", status=dg.DagsterRunStatus.SUCCESS, tags={})
+    record = SimpleNamespace(dagster_run=run, end_time=100.0, start_time=90.0)
+    instance = SimpleNamespace(
+        get_run_records=lambda **kw: [SimpleNamespace(dagster_run=run)],
+        get_run_record_by_id=lambda rid: record,
+        all_logs=lambda run_id, of_type=None: ([] if of_type is not None else entries),
+    )
+    context = SimpleNamespace(dagster_run=run, instance=instance)
+
+    observability_defs.run_success_metrics_sensor._run_status_sensor_fn(context)
+
+    assert captured["job"] == "reliefweb_gx"
+    assert captured["finished_at"] == 100.0
+    rows = captured["rows"]
+    assert len(rows) == 1
+    assert rows[0].calls == 2
+    assert rows[0].input_tokens == 15
+    assert rows[0].cache_read_tokens == 4
+    assert abs(rows[0].cost_usd - 0.0015) < 1e-9

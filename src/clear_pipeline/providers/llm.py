@@ -57,7 +57,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from typing import Any, Literal, Protocol, TypeVar
+from typing import Any, Literal, Protocol, TypeVar, cast
 
 import anthropic
 from anthropic.types import ToolChoiceParam
@@ -70,6 +70,8 @@ from tenacity import (
     stop_after_attempt,
     wait_exponential,
 )
+
+from clear_pipeline.llm_telemetry import record_llm_call
 
 logger = logging.getLogger(__name__)
 
@@ -565,7 +567,7 @@ class AnthropicProvider:
         self.model = model
         self.last_usage: dict[str, int] | None = None
         self.retry_usage: dict[str, int] | None = None
-        self.total_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
+        self.total_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
         self.last_stop_reason: str | None = None
         self._timeout = timeout
         self.account_id = _account_id("anthropic", api_key)
@@ -578,6 +580,7 @@ class AnthropicProvider:
         self.last_usage = {
             "input_tokens": int(getattr(usage, "input_tokens", 0) or 0),
             "output_tokens": int(getattr(usage, "output_tokens", 0) or 0),
+            "cache_read_tokens": int(getattr(usage, "cache_read_input_tokens", 0) or 0),
         }
         self.total_usage = _add_usage(self.total_usage, self.last_usage) or self.total_usage
 
@@ -824,9 +827,12 @@ def _openai_usage(raw: Any) -> dict[str, int] | None:
     usage = getattr(raw, "usage", None)
     if usage is None:
         return None
+    details = getattr(usage, "prompt_tokens_details", None)
+    cached = int(getattr(details, "cached_tokens", 0) or 0) if details is not None else 0
     return {
         "input_tokens": int(getattr(usage, "prompt_tokens", 0) or 0),
         "output_tokens": int(getattr(usage, "completion_tokens", 0) or 0),
+        "cache_read_tokens": cached,
     }
 
 
@@ -835,7 +841,7 @@ def _add_usage(a: dict[str, int] | None, b: dict[str, int] | None) -> dict[str, 
         return b
     if b is None:
         return a
-    return {k: a.get(k, 0) + b.get(k, 0) for k in ("input_tokens", "output_tokens")}
+    return {k: a.get(k, 0) + b.get(k, 0) for k in ("input_tokens", "output_tokens", "cache_read_tokens")}
 
 
 class OpenAICompatibleProvider:
@@ -871,7 +877,7 @@ class OpenAICompatibleProvider:
         self.model = model
         self.last_usage: dict[str, int] | None = None
         self.retry_usage: dict[str, int] | None = None
-        self.total_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0}
+        self.total_usage: dict[str, int] = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
         self.last_stop_reason: str | None = None
         self._json_schema_mode = json_schema_mode
         self._timeout = timeout
@@ -1172,7 +1178,7 @@ class FallbackProvider:
         return _add_usage(
             getattr(self._primary, "total_usage", None),
             getattr(self._fallback, "total_usage", None),
-        ) or {"input_tokens": 0, "output_tokens": 0}
+        ) or {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
 
     @property
     def model(self) -> str:
@@ -1185,6 +1191,10 @@ class FallbackProvider:
         per-report extraction path this runs on."""
         with self._lock:
             return self._served_model
+
+    @property
+    def primary_model(self) -> str:
+        return self._primary.model
 
     def _breaker_open(self) -> bool:
         with self._lock:
@@ -1237,6 +1247,35 @@ class FallbackProvider:
 
     def complete_text(self, **kwargs: Any) -> Any:
         return self._call("complete_text", kwargs)
+
+
+class _TelemetryProvider:
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self._requested = getattr(inner, "primary_model", None) or getattr(inner, "model", "")
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    def _record(self) -> None:
+        served = getattr(self._inner, "model", "") or ""
+        record_llm_call(
+            role=getattr(self._inner, "role", ""),
+            model_requested=self._requested,
+            model_served=served,
+            fallback_used=served != self._requested,
+            usage=getattr(self._inner, "last_usage", None),
+        )
+
+    def complete_structured(self, **kwargs: Any) -> Any:
+        result = self._inner.complete_structured(**kwargs)
+        self._record()
+        return result
+
+    def complete_text(self, **kwargs: Any) -> Any:
+        result = self._inner.complete_text(**kwargs)
+        self._record()
+        return result
 
 
 # ────────────────────────────────────────────────────────────────────
@@ -1375,5 +1414,5 @@ def make_llm_provider(role: LLMRole) -> LLMProvider:
         logger.info(
             "[LLM] role=%s primary=%s with fallback=%s", role, model, fb_model,
         )
-        return FallbackProvider(primary, fallback)
-    return primary
+        return cast("LLMProvider", _TelemetryProvider(FallbackProvider(primary, fallback)))
+    return cast("LLMProvider", _TelemetryProvider(primary))

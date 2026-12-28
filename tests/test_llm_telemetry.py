@@ -1,0 +1,192 @@
+import json
+import logging
+from types import SimpleNamespace
+
+from clear_pipeline import llm_telemetry as t
+from clear_pipeline.providers import llm
+
+
+def _entry(message, *, is_dagster_event=False):
+    return SimpleNamespace(
+        dagster_event=object() if is_dagster_event else None,
+        user_message=message,
+    )
+
+
+def test_usd_for_prices_a_known_oss_model():
+    usage = {"input_tokens": 1_000_000, "output_tokens": 1_000_000}
+    assert t.usd_for("qwen/qwen3-235b-a22b-2507", usage) == 0.09 + 0.55
+
+
+def test_usd_for_applies_the_haiku_long_prompt_tier():
+    low = t.usd_for("claude-haiku-5-5", {"input_tokens": 100_000, "output_tokens": 0})
+    high = t.usd_for("claude-haiku-5-5", {"input_tokens": 100_001, "output_tokens": 0})
+    assert high > low * 4.9
+
+
+def test_usd_for_unknown_model_is_zero(caplog):
+    with caplog.at_level(logging.WARNING, logger=t.logger.name):
+        assert t.usd_for("mystery/model", {"input_tokens": 9, "output_tokens": 9}) == 0.0
+    assert any("no price for model" in r.getMessage() for r in caplog.records)
+
+
+def test_record_llm_call_emits_a_parseable_marked_line(caplog):
+    with caplog.at_level(logging.INFO, logger=t.logger.name):
+        t.record_llm_call(
+            role="datapoints",
+            model_requested="claude-haiku-5-5",
+            model_served="claude-haiku-5-5",
+            fallback_used=False,
+            usage={"input_tokens": 1000, "output_tokens": 100, "cache_read_tokens": 50},
+        )
+    marked = [r.getMessage() for r in caplog.records if t.CALL_MARKER in r.getMessage()]
+    assert len(marked) == 1
+    payload = json.loads(marked[0].split(t.CALL_MARKER, 1)[1])
+    assert payload["role"] == "datapoints"
+    assert payload["cache_read_tokens"] == 50
+    assert payload["cost_usd"] == (1000 * 0.10 + 100 * 0.50) / 1_000_000
+
+
+def test_record_llm_call_prices_an_unpriced_model_at_zero(caplog):
+    with caplog.at_level(logging.INFO, logger=t.logger.name):
+        t.record_llm_call(
+            role="context",
+            model_requested="mystery/model",
+            model_served="mystery/model",
+            fallback_used=False,
+            usage={"input_tokens": 10, "output_tokens": 2},
+        )
+    payload = json.loads(
+        [r.getMessage() for r in caplog.records if t.CALL_MARKER in r.getMessage()][0].split(t.CALL_MARKER, 1)[1]
+    )
+    assert payload["cost_usd"] == 0.0
+
+
+def test_call_messages_keeps_only_log_entries_carrying_the_marker():
+    entries = [
+        _entry(t.CALL_MARKER + "{}"),
+        _entry("an ordinary log line"),
+        _entry(t.CALL_MARKER + "{}", is_dagster_event=True),
+        _entry(None),
+    ]
+    assert t.call_messages(entries) == [t.CALL_MARKER + "{}"]
+
+
+def test_aggregate_calls_sums_per_role_model_and_fallback():
+    def msg(role, model, fallback, i, o, c, cost):
+        return t.CALL_MARKER + json.dumps({
+            "role": role, "model_served": model, "fallback": fallback,
+            "input_tokens": i, "output_tokens": o, "cache_read_tokens": c, "cost_usd": cost,
+        })
+
+    rows = t.aggregate_calls([
+        msg("context", "m", False, 10, 2, 4, 0.001),
+        msg("context", "m", False, 5, 1, 0, 0.0005),
+        msg("context", "m", True, 3, 1, 0, 0.002),
+        msg("datapoints", "big", False, 100, 50, 0, 0.5),
+    ])
+    by_key = {(r.role, r.model, r.fallback): r for r in rows}
+    primary = by_key[("context", "m", False)]
+    assert primary.calls == 2
+    assert primary.input_tokens == 15
+    assert primary.cache_read_tokens == 4
+    assert abs(primary.cost_usd - 0.0015) < 1e-9
+    assert by_key[("context", "m", True)].calls == 1
+    assert by_key[("datapoints", "big", False)].output_tokens == 50
+
+
+def test_aggregate_calls_ignores_an_unparseable_line():
+    assert t.aggregate_calls([t.CALL_MARKER + "not json", "noise"]) == []
+
+
+class _FakeInner:
+    def __init__(self, model, primary_model=None):
+        self.role = "context"
+        self.model = model
+        self.provider_name = "x"
+        self.last_usage = {"input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0}
+        self.total_usage = {"input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0}
+        self.last_stop_reason = None
+        if primary_model is not None:
+            self.primary_model = primary_model
+
+    def complete_structured(self, **kwargs):
+        return "structured"
+
+    def complete_text(self, **kwargs):
+        return "text"
+
+
+def test_telemetry_wrapper_records_a_structured_call(monkeypatch):
+    seen = []
+    monkeypatch.setattr(llm, "record_llm_call", lambda **kw: seen.append(kw))
+    wrapped = llm._TelemetryProvider(_FakeInner("served-model"))
+    assert wrapped.complete_structured(system="s", user="u") == "structured"
+    assert seen[0]["role"] == "context"
+    assert seen[0]["model_served"] == "served-model"
+    assert seen[0]["fallback_used"] is False
+    assert seen[0]["usage"]["input_tokens"] == 1
+
+
+def test_telemetry_wrapper_flags_a_served_fallback(monkeypatch):
+    seen = []
+    monkeypatch.setattr(llm, "record_llm_call", lambda **kw: seen.append(kw))
+    wrapped = llm._TelemetryProvider(_FakeInner("served-fallback", primary_model="requested-primary"))
+    assert wrapped.complete_text(system="s", user="u") == "text"
+    assert seen[0]["model_requested"] == "requested-primary"
+    assert seen[0]["model_served"] == "served-fallback"
+    assert seen[0]["fallback_used"] is True
+
+
+def test_telemetry_wrapper_delegates_provider_attributes():
+    wrapped = llm._TelemetryProvider(_FakeInner("m"))
+    assert wrapped.model == "m"
+    assert wrapped.role == "context"
+    assert wrapped.provider_name == "x"
+
+
+def test_build_llm_registry_exposes_labeled_values():
+    from clear_pipeline.providers import metrics
+
+    rows = [t.LLMAggregateRow(
+        role="context", model="m", fallback=False,
+        calls=3, input_tokens=30, output_tokens=6, cache_read_tokens=9, cost_usd=0.01,
+    )]
+    reg = metrics.build_llm_registry("reliefweb_gx", rows, finished_at=100.0)
+    labels = {"job": "reliefweb_gx", "service": metrics.settings.observability_service_name,
+              "role": "context", "model": "m", "fallback": "false"}
+    assert reg.get_sample_value("llm_calls_total", labels) == 3
+    assert reg.get_sample_value("llm_cost_usd_total", labels) == 0.01
+    assert reg.get_sample_value("llm_cache_read_tokens_total", labels) == 9
+
+
+def test_push_llm_metrics_is_a_noop_for_an_empty_run(monkeypatch):
+    from clear_pipeline.providers import metrics
+
+    called = []
+    monkeypatch.setattr(metrics, "_push", lambda *a, **k: called.append(a))
+    metrics.push_llm_metrics("reliefweb_gx", [])
+    assert called == []
+
+
+def test_charge_adds_the_priced_spend_to_the_budget():
+    from clear_pipeline.providers.guardrails import RunBudget
+
+    budget = RunBudget(5.0)
+    provider = SimpleNamespace(
+        model="claude-haiku-5-5",
+        last_usage={"input_tokens": 1000, "output_tokens": 100, "cache_read_tokens": 0},
+    )
+    usd = t.charge(budget, provider, role="context")
+    assert usd == (1000 * 0.10 + 100 * 0.50) / 1_000_000
+    assert budget.by_role["context"] == usd
+    assert budget.spent == usd
+
+
+def test_charge_is_a_noop_without_usage():
+    from clear_pipeline.providers.guardrails import RunBudget
+
+    budget = RunBudget(5.0)
+    assert t.charge(budget, SimpleNamespace(model="claude-haiku-5-5", last_usage=None), role="context") == 0.0
+    assert t.charge(budget, None, role="context") == 0.0
+    assert budget.spent == 0.0

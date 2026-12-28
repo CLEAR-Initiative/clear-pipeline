@@ -77,7 +77,7 @@ class TestDisableThinkingWiring:
         for k, v in env.items():
             monkeypatch.setenv(k, v)
 
-        provider = make_llm_provider("context")
+        provider = make_llm_provider("context")._inner
         assert isinstance(provider, FallbackProvider)
         for p in (provider._primary, provider._fallback):
             assert p._base_extra_body["reasoning"] == {"enabled": False}
@@ -103,7 +103,7 @@ class TestDisableThinkingWiring:
         for k, v in env.items():
             monkeypatch.setenv(k, v)
 
-        provider = make_llm_provider("extraction")
+        provider = make_llm_provider("extraction")._inner
         assert isinstance(provider, FallbackProvider)
         for p in (provider._primary, provider._fallback):
             assert p._request_extra_kwargs(structured=True)["extra_body"]["provider"] == {
@@ -478,7 +478,7 @@ class TestRetryUsageIsBilled:
         assert provider.retry_usage == {"input_tokens": 7, "output_tokens": 3}
         provider.last_usage = {"input_tokens": 1, "output_tokens": 1}
         _carry_retry_usage(_NS(args=(provider,)))
-        assert provider.retry_usage == {"input_tokens": 8, "output_tokens": 4}
+        assert provider.retry_usage == {"input_tokens": 8, "output_tokens": 4, "cache_read_tokens": 0}
 
     def test_carry_tolerates_a_stateless_retry_state(self):
         _carry_retry_usage(_NS(args=()))
@@ -494,7 +494,7 @@ class TestRetryUsageIsBilled:
         assert run_structured_ladder(
             provider, attempt, max_tokens=1000, base_seconds=1.0,
         ) == "ok"
-        assert provider.last_usage == {"input_tokens": 110, "output_tokens": 55}
+        assert provider.last_usage == {"input_tokens": 110, "output_tokens": 55, "cache_read_tokens": 0}
 
     def test_a_failed_repair_does_not_claim_success(self, caplog):
         with caplog.at_level("WARNING"), pytest.raises(ValidationError):
