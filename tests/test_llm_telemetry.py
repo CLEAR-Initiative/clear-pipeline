@@ -2,6 +2,8 @@ import json
 import logging
 from types import SimpleNamespace
 
+import pytest
+
 from clear_pipeline import llm_telemetry as t
 from clear_pipeline.providers import llm
 
@@ -100,20 +102,27 @@ def test_aggregate_calls_ignores_an_unparseable_line():
 
 
 class _FakeInner:
-    def __init__(self, model, primary_model=None):
+    def __init__(self, model, primary_model=None, per_call=None):
         self.role = "context"
         self.model = model
         self.provider_name = "x"
-        self.last_usage = {"input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0}
-        self.total_usage = {"input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0}
+        self._per_call = per_call or {"input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0}
+        self.last_usage = dict(self._per_call)
+        self.total_usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
         self.last_stop_reason = None
         if primary_model is not None:
             self.primary_model = primary_model
 
+    def _spend(self):
+        for k, v in self._per_call.items():
+            self.total_usage[k] += v
+
     def complete_structured(self, **kwargs):
+        self._spend()
         return "structured"
 
     def complete_text(self, **kwargs):
+        self._spend()
         return "text"
 
 
@@ -152,9 +161,9 @@ def test_build_llm_registry_exposes_labeled_values():
         role="context", model="m", fallback=False,
         calls=3, input_tokens=30, output_tokens=6, cache_read_tokens=9, cost_usd=0.01,
     )]
-    reg = metrics.build_llm_registry("reliefweb_gx", rows, finished_at=100.0)
+    reg = metrics.build_llm_registry("reliefweb_gx", "run-1", rows, finished_at=100.0)
     labels = {"job": "reliefweb_gx", "service": metrics.settings.observability_service_name,
-              "role": "context", "model": "m", "fallback": "false"}
+              "run_id": "run-1", "role": "context", "model": "m", "fallback": "false"}
     assert reg.get_sample_value("llm_calls_total", labels) == 3
     assert reg.get_sample_value("llm_cost_usd_total", labels) == 0.01
     assert reg.get_sample_value("llm_cache_read_tokens_total", labels) == 9
@@ -165,7 +174,7 @@ def test_push_llm_metrics_is_a_noop_for_an_empty_run(monkeypatch):
 
     called = []
     monkeypatch.setattr(metrics, "_push", lambda *a, **k: called.append(a))
-    metrics.push_llm_metrics("reliefweb_gx", [])
+    metrics.push_llm_metrics("reliefweb_gx", "run-1", [])
     assert called == []
 
 
@@ -190,3 +199,27 @@ def test_charge_is_a_noop_without_usage():
     assert t.charge(budget, SimpleNamespace(model="claude-haiku-5-5", last_usage=None), role="context") == 0.0
     assert t.charge(budget, None, role="context") == 0.0
     assert budget.spent == 0.0
+
+
+def test_telemetry_wrapper_records_a_billed_call_that_then_failed(monkeypatch):
+    seen = []
+    monkeypatch.setattr(llm, "record_llm_call", lambda **kw: seen.append(kw))
+
+    class _Raiser(_FakeInner):
+        def complete_structured(self, **kwargs):
+            self._spend()
+            raise RuntimeError("parse failed after the model billed")
+
+    wrapped = llm._TelemetryProvider(_Raiser("m"))
+    with pytest.raises(RuntimeError):
+        wrapped.complete_structured(system="s", user="u")
+    assert len(seen) == 1
+    assert seen[0]["usage"]["input_tokens"] == 1
+
+
+def test_telemetry_wrapper_skips_a_zero_usage_call(monkeypatch):
+    seen = []
+    monkeypatch.setattr(llm, "record_llm_call", lambda **kw: seen.append(kw))
+    wrapped = llm._TelemetryProvider(_FakeInner("m", per_call={"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}))
+    wrapped.complete_text(system="s", user="u")
+    assert seen == []

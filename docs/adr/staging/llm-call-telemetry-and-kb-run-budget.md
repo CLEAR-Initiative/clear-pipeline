@@ -27,31 +27,47 @@ crosses 100K input tokens routinely).
 
 ## Count every call: one hook, read through the event log
 
-`make_llm_provider` wraps the provider it returns in `_TelemetryProvider`. After each
-`complete_structured` / `complete_text`, the wrapper emits one structured log line on
-the `clear_pipeline.llm_telemetry` logger: role, model requested, model served,
-fallback used, input tokens, output tokens, cache-read tokens, and cost. This is the
-single hook the ticket asked for; the 43 call sites are untouched.
+`make_llm_provider` wraps the provider it returns in `_TelemetryProvider`. Around each
+`complete_structured` / `complete_text`, the wrapper snapshots the provider's
+`total_usage`, runs the call in a `try`, and in a `finally` emits one structured log
+line on the `clear_pipeline.llm_telemetry` logger with the usage **delta**: role, model
+requested, model served, fallback used, input tokens, output tokens, cache-read tokens,
+and cost. This is the single hook the ticket asked for; the 43 call sites are untouched.
+
+The delta of `total_usage` — not `last_usage` — is the right unit. A structured call
+can send an initial request, a parse-repair, and transport retries; a fallback call
+bills a failed primary attempt before the fallback succeeds. Each of those responses is
+added to `total_usage` as it returns, so the delta across the outer call captures every
+billed request, and recording in `finally` captures them even when the call ultimately
+raises. A call that billed nothing (a pure timeout) has a zero delta and is not
+recorded. The cost of a fallback is attributed to the served model, which lumps the
+failed primary's tokens under the served model's label — acceptable, since the dollar
+total is the point.
 
 The transport reuses what the repo already has. `managed_python_loggers` captures
 `clear_pipeline.*` lines into the run's Dagster event log. The run-status sensor
-(`defs/observability.py`) already reads that log at run end and pushes per-run gauges,
-and it is clobber-safe (`is_latest_finished` pushes only the latest finished run of a
-job). The sensor now also aggregates the telemetry lines per role and model and pushes
-`llm_calls_total`, `llm_cost_usd_total`, `llm_input_tokens_total`,
-`llm_output_tokens_total`, and `llm_cache_read_tokens_total` under a distinct
-Pushgateway grouping key, so the LLM metrics never clobber the run metrics.
+(`defs/observability.py`) reads that log at run end, aggregates the telemetry lines per
+role and model, and pushes `llm_calls_total`, `llm_cost_usd_total`,
+`llm_input_tokens_total`, `llm_output_tokens_total`, and `llm_cache_read_tokens_total`.
 
 The alternative was a process-global accumulator flushed on `atexit`. The event-log
-route was chosen because the sensor is already the clobber-safe, per-run push seam;
-the accumulator would have needed a per-process Pushgateway grouping key that leaves
-stale groups on the gateway.
+route was chosen because the sensor is already a per-run push seam.
 
-Gauges, not counters: each run pushes its own per-role totals at run end. Prometheus
-counters reset per process, and each Dagster run is its own process, so a counter would
-lose increments between scrapes. OpenObserve sums the per-run gauges to "calls and cost
-per role per day". The OpenObserve panel itself is an operator and clear-infra action,
-not code in this repo.
+Every finished run is pushed, not only the latest. The run-status/duration/check gauges
+still use `is_latest_finished` (they are "last run" status), but the LLM push runs
+**before** that gate and uses a Pushgateway grouping key that includes the `run_id`, so
+two runs of one job finishing close together both reach the gateway and neither clobbers
+the other. Without this, the older run's cost would be dropped and the daily total would
+undercount.
+
+Gauges, not counters: each run pushes its own per-role totals. Prometheus counters reset
+per process, and each Dagster run is its own process, so a counter would lose increments
+between scrapes. Because every run is its own Pushgateway group, OpenObserve gets the
+totals keyed by `run_id`; the "calls and cost per role per day" panel sums the latest
+value per `run_id`, not the raw scrape points. The panel is an operator and clear-infra
+action, not code in this repo. The per-run groups stay on the Pushgateway until it is
+scraped and cleaned (its own retention / restart cycle) — the staging-buffer cost of
+never dropping a run's totals.
 
 ### Cache-read tokens widen `last_usage`
 
@@ -74,35 +90,47 @@ other counter in the ticket is emitted.
 
 `RunBudget` was built but unwired outside analysis. It is now wired into the two
 knowledge-base enrichment paths. Each builds a `RunBudget` from
-`KB_MAX_COST_USD_PER_RUN`, charges it after every context / extraction / datapoint
-call with the shared `usd_for`, and gates the next report on `allow_more_spend`.
+`KB_MAX_COST_USD_PER_RUN` and gates new model work on `allow_more_spend`.
 
-The policy is: when the run passes the cap, stop making new LLM calls, finish writing
-the work already computed, and log one line that names spent, cap, and the role that
-went over. It does not fail the run and does not abort a call in flight — it keeps
-`RunBudget`'s soft-cap contract and matches `defs/analysis/runtime.py`.
+The charge is the `total_usage` delta across each operation (the `charging` context
+manager in `llm_telemetry.py`), taken in a `finally`. This counts every request an
+operation makes — a repaired structured call, and the six domain calls one datapoint
+extraction fires — and counts a billed operation that then fails, which a post-success
+`last_usage` read would have missed (it holds only the last request's usage).
+
+The policy is: when the run passes the cap, stop making **new** model calls, finish
+writing the work already computed, and log one line that names spent, cap, and role. It
+does not fail the run and does not abort a call in flight — it keeps `RunBudget`'s
+soft-cap contract and matches `defs/analysis/runtime.py`.
 
 - **Weekly `enrich.py`** (`kb_contextualize`) is sequential. It gates at the report
   boundary and `break`s; reports already enriched are persisted, the rest resume on the
   next run. The asset surfaces `budget_spent_usd`, `budget_cap_usd`, and
   `budget_stopped` in its output metadata.
 - **gx `router_context.ingest_intake_records`** (the live `reliefweb_gx` context
-  branch) gates per report inside `_enrich_reports`: an over-budget report falls back to
-  its light chunks (the same path a failed enrich already takes) instead of enriching.
-  The datapoint back-half is gated the same way. The returned summary carries the three
-  budget fields.
+  branch). The gate lives **inside** `enrich_chunks`, after its cache read: a report
+  whose complete enrichment is already cached is reused for free even when the run is
+  over budget, and only an uncached, over-budget report falls back to its light chunks.
+  Gating before the cache read (an earlier cut) would have let a later replace-all write
+  overwrite a cached report's enriched rows with raw text — so the gate had to move past
+  the cache. The datapoint back-half gates only the **fresh** six-call extraction: the
+  free reuse path still runs and still re-keys its country into the aggregation refresh,
+  so stale totals are not stranded when the cap is reached. The returned summary carries
+  the three budget fields.
 
 `RunBudget` gained a public `cap` property for these log lines.
 
 ### Accounting is approximate under concurrent enrichment
 
 The gx context path enriches up to `KB_ENRICH_CONCURRENCY` reports in parallel over one
-shared pair of providers. `provider.last_usage` is "the last call that finished", so
-under concurrency greater than one both the telemetry cost and the budget charge can
-mis-attribute a call's usage. The totals are therefore approximate while concurrency is
-above one, and exact at one. This is acceptable: `RunBudget` is a soft, advisory cap by
-design, and the gate still stops a runaway run. Making it exact would need a provider
-per concurrent unit (as the analysis runtime does); that refactor is out of scope here.
+shared pair of providers. Both the telemetry record and the budget charge read a
+`total_usage` delta around an operation, and `total_usage` is bumped by every thread, so
+under concurrency greater than one a delta can include another report's requests. The
+per-operation deltas are therefore mis-attributed between concurrent reports, though the
+run-level sum stays right (every request is counted once); at concurrency one both are
+exact. This is acceptable: `RunBudget` is a soft, advisory cap by design, and the gate
+still stops a runaway run. Making per-report attribution exact would need a provider per
+concurrent unit (as the analysis runtime does); that refactor is out of scope here.
 
 ## Tests
 

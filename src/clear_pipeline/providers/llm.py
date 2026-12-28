@@ -71,7 +71,7 @@ from tenacity import (
     wait_exponential,
 )
 
-from clear_pipeline.llm_telemetry import record_llm_call
+from clear_pipeline.llm_telemetry import record_llm_call, usage_delta, usage_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -1257,25 +1257,32 @@ class _TelemetryProvider:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
 
-    def _record(self) -> None:
+    def _record(self, before: dict) -> None:
         served = getattr(self._inner, "model", "") or ""
+        delta = usage_delta(before, usage_snapshot(self._inner))
+        if not any(delta.values()):
+            return
         record_llm_call(
             role=getattr(self._inner, "role", ""),
             model_requested=self._requested,
             model_served=served,
             fallback_used=served != self._requested,
-            usage=getattr(self._inner, "last_usage", None),
+            usage=delta,
         )
 
     def complete_structured(self, **kwargs: Any) -> Any:
-        result = self._inner.complete_structured(**kwargs)
-        self._record()
-        return result
+        before = usage_snapshot(self._inner)
+        try:
+            return self._inner.complete_structured(**kwargs)
+        finally:
+            self._record(before)
 
     def complete_text(self, **kwargs: Any) -> Any:
-        result = self._inner.complete_text(**kwargs)
-        self._record()
-        return result
+        before = usage_snapshot(self._inner)
+        try:
+            return self._inner.complete_text(**kwargs)
+        finally:
+            self._record(before)
 
 
 # ────────────────────────────────────────────────────────────────────

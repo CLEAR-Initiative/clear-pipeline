@@ -416,6 +416,17 @@ def is_latest_finished(latest_records, run_id: str) -> bool:
 
 def _push_for_run(context: dg.RunStatusSensorContext, success: bool) -> None:
     run = context.dagster_run
+    job = run.job_name or "unknown"
+    record = context.instance.get_run_record_by_id(run.run_id)
+    finished_at = record.end_time if record and record.end_time else None
+    push_llm_metrics(
+        job, run.run_id,
+        aggregate_calls(call_messages(context.instance.all_logs(run.run_id))),
+        finished_at,
+    )
+    duration = None
+    if record and record.end_time and record.start_time:
+        duration = record.end_time - record.start_time
     if run.job_name:
         # SUCCESS/FAILURE only: a newer cancelled run has no sensor to push it,
         # so it must not suppress an older success.
@@ -429,16 +440,8 @@ def _push_for_run(context: dg.RunStatusSensorContext, success: bool) -> None:
         )
         if not is_latest_finished(latest, run.run_id):
             return
-    record = context.instance.get_run_record_by_id(run.run_id)
-    duration = finished_at = None
-    if record and record.end_time:
-        finished_at = record.end_time
-        if record.start_time:
-            duration = record.end_time - record.start_time
-    job = run.job_name or "unknown"
     events = context.instance.all_logs(run.run_id, of_type=dg.DagsterEventType.ASSET_CHECK_EVALUATION)
     push_run_metrics(job, success, duration, check_outcomes(events), finished_at)
-    push_llm_metrics(job, aggregate_calls(call_messages(context.instance.all_logs(run.run_id))), finished_at)
 
 
 @dg.run_status_sensor(

@@ -88,7 +88,7 @@ def build_enrich_deps(log: "Logger", budget=None) -> EnrichDeps:
         _run_context,
         _run_extraction,
     )
-    from clear_pipeline.llm_telemetry import charge
+    from clear_pipeline.llm_telemetry import charging
     from clear_pipeline.providers import clear_api, make_llm_provider
     from clear_pipeline.providers.guardrails import load_guardrails
     from clear_pipeline.providers.s3 import s3_client
@@ -99,16 +99,12 @@ def build_enrich_deps(log: "Logger", budget=None) -> EnrichDeps:
     llm_extract = make_llm_provider("extraction")
 
     def run_context(doc_text: str, chunk_text: str, cache_key: str) -> str:
-        prefix = _run_context(llm_context, doc_text, chunk_text, cache_key=cache_key)
-        if budget is not None:
-            charge(budget, llm_context, role="context")
-        return prefix
+        with charging(budget, llm_context, role="context"):
+            return _run_context(llm_context, doc_text, chunk_text, cache_key=cache_key)
 
     def run_extraction(embedded_text: str):
-        result = _run_extraction(llm_extract, embedded_text)
-        if budget is not None:
-            charge(budget, llm_extract, role="extraction")
-        return result
+        with charging(budget, llm_extract, role="extraction"):
+            return _run_extraction(llm_extract, embedded_text)
 
     def resolve_location(ref: LocationRef) -> str | None:
         """Like the weekly ``_resolve_location`` but SIGNALS a transient failure
@@ -158,7 +154,7 @@ def build_enrich_deps(log: "Logger", budget=None) -> EnrichDeps:
 
 
 def enrich_chunks(
-    doc_text: str, chunks: list[dict], *, report_id: str, deps: EnrichDeps, log: "Logger",
+    doc_text: str, chunks: list[dict], *, report_id: str, deps: EnrichDeps, log: "Logger", budget=None,
 ) -> list[dict]:
     """Return ``chunks`` each augmented with ``context_prefix`` / ``embedded_text``
     and an ``enriched`` block (resolved locations + unresolved pcodes + time range +
@@ -177,6 +173,13 @@ def enrich_chunks(
         if cached is not None:
             log.info("[enrich] report %s: reusing %d cached enriched chunks", report_id, len(cached))
             return cached
+    if budget is not None and not budget.allow_more_spend():
+        log.warning(
+            "[enrich] run budget reached ($%.4f of $%.2f) — report %s embeds its light chunks "
+            "(no new model calls); re-run to enrich",
+            budget.spent, budget.cap, report_id,
+        )
+        return chunks
     out: list[dict] = []
     had_failure = False
     for chunk in chunks:

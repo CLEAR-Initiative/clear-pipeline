@@ -418,7 +418,7 @@ def test_datapoints_run_for_a_document_report(monkeypatch):
     monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps", lambda log: "DP")
     seen = []
 
-    def fake_extract(rec, *, report_id, deps, log):
+    def fake_extract(rec, *, report_id, deps, log, budget=None):
         seen.append((report_id, rec.doc_text, deps))
         return {"report_id": report_id, "reporting_period_end": "2026-10-31"}
 
@@ -478,7 +478,7 @@ def _prep(rid, is_doc):
     return (rec, rid, [{"chunk_index": 0, "text": f"{rid}-body"}])
 
 
-def _fake_enrich(doc_text, chunks, *, report_id, deps, log):
+def _fake_enrich(doc_text, chunks, *, report_id, deps, log, budget=None):
     return [{**c, "enriched": report_id} for c in chunks]
 
 
@@ -492,7 +492,7 @@ def test_enrich_reports_parallel_preserves_order_and_skips_signals(monkeypatch):
 
 
 def test_enrich_reports_isolates_a_failing_report(monkeypatch):
-    def fake(doc_text, chunks, *, report_id, deps, log):
+    def fake(doc_text, chunks, *, report_id, deps, log, budget=None):
         if report_id == "bad":
             raise RuntimeError("enrich blew up")
         return [{**c, "enriched": report_id} for c in chunks]
@@ -525,7 +525,7 @@ def _patch_extract_returns_summary(monkeypatch, period_end="2026-10-31"):
     monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps", lambda log: "DP")
     monkeypatch.setattr(
         router_context.document_datapoints, "extract_report_datapoints",
-        lambda rec, *, report_id, deps, log: {
+        lambda rec, *, report_id, deps, log, budget=None: {
             "report_id": report_id, "reporting_period_end": period_end,
         },
     )
@@ -587,7 +587,7 @@ def test_reused_report_still_triggers_aggregation(monkeypatch):
     monkeypatch.setattr(router_context.document_datapoints, "build_datapoint_deps", lambda log: "DP")
     monkeypatch.setattr(
         router_context.document_datapoints, "extract_report_datapoints",
-        lambda rec, *, report_id, deps, log: {"reused": True},
+        lambda rec, *, report_id, deps, log, budget=None: {"reused": True},
     )
     calls = []
     monkeypatch.setattr(agg_mod, "refresh_country_datapoint_aggregation",
@@ -717,22 +717,19 @@ def test_cap_report_chunks_truncates_across_a_reports_segments():
     assert [len(c) for _, _, c in capped2] == [4]
 
 
-def test_enrich_reports_skips_when_the_run_budget_is_spent(monkeypatch):
+def test_enrich_reports_threads_the_budget_into_enrich_chunks(monkeypatch):
     from clear_pipeline.providers.guardrails import RunBudget
 
-    calls = []
+    seen = []
 
-    def fake(doc_text, chunks, *, report_id, deps, log):
-        calls.append(report_id)
-        return [{**c, "enriched": report_id} for c in chunks]
+    def fake(doc_text, chunks, *, report_id, deps, log, budget=None):
+        seen.append(budget)
+        return chunks
 
     monkeypatch.setattr(router_context.document_enrich, "enrich_chunks", fake)
-    prepared = [_prep("a", True), _prep("b", True)]
-    out = router_context._enrich_reports(
-        prepared, deps=_DUMMY_DEPS, workers=1, log=_REAL_LOG, budget=RunBudget(0.0),
-    )
-    assert calls == []
-    assert out[0] is prepared[0] and out[1] is prepared[1]
+    b = RunBudget(5.0)
+    router_context._enrich_reports([_prep("a", True)], deps=_DUMMY_DEPS, workers=1, log=_REAL_LOG, budget=b)
+    assert seen == [b]
 
 
 def test_enrich_reports_enriches_while_the_budget_allows(monkeypatch):

@@ -39,7 +39,7 @@ from clear_pipeline.defs.reliefweb_partitions import (
     country_partitions,
     enriched_prefix,
 )
-from clear_pipeline.llm_telemetry import charge
+from clear_pipeline.llm_telemetry import charging
 from clear_pipeline.providers import (
     RunBudget,
     clear_api,
@@ -358,19 +358,18 @@ def kb_enriched_chunks(
         enriched: list[dict] = []
         for chunk in chunks:
             try:
-                ctx_prefix = _run_context(
-                    llm_context, doc_text, chunk["text"], cache_key=report_id,
-                ) if llm_context else ""
-                if llm_context is not None:
-                    charge(budget, llm_context, role="context")
+                with charging(budget, llm_context, role="context"):
+                    ctx_prefix = _run_context(
+                        llm_context, doc_text, chunk["text"], cache_key=report_id,
+                    ) if llm_context else ""
 
                 embedded_text = (
                     f"{ctx_prefix}\n\n{chunk['text']}" if ctx_prefix
                     else chunk["text"]
                 )
 
-                params = _run_extraction(llm_extract, embedded_text)
-                charge(budget, llm_extract, role="extraction")
+                with charging(budget, llm_extract, role="extraction"):
+                    params = _run_extraction(llm_extract, embedded_text)
 
                 resolved_ids: list[str] = []
                 unresolved_pcodes: list[str] = []

@@ -3,11 +3,14 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
 CALL_MARKER = "LLM_CALL "
+
+_USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens")
 
 
 _PRICES_PER_1M: dict[str, tuple[float, float]] = {
@@ -57,6 +60,34 @@ def charge(budget, provider, *, role: str) -> float:
     if usd:
         budget.add_spend(role, usd)
     return usd
+
+
+def usage_snapshot(provider) -> dict:
+    total = getattr(provider, "total_usage", None) or {}
+    return {k: int(total.get(k, 0) or 0) for k in _USAGE_KEYS}
+
+
+def usage_delta(before: dict, after: dict) -> dict:
+    return {k: max(0, after.get(k, 0) - before.get(k, 0)) for k in _USAGE_KEYS}
+
+
+def charge_delta(budget, provider, before: dict, *, role: str) -> float:
+    delta = usage_delta(before, usage_snapshot(provider))
+    usd = usd_for(getattr(provider, "model", ""), delta)
+    if usd:
+        budget.add_spend(role, usd)
+    return usd
+
+
+@contextmanager
+def charging(budget, provider, *, role: str):
+    active = budget is not None and provider is not None
+    before = usage_snapshot(provider) if active else {}
+    try:
+        yield
+    finally:
+        if active:
+            charge_delta(budget, provider, before, role=role)
 
 
 def record_llm_call(

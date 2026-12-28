@@ -865,7 +865,9 @@ def test_push_for_run_pushes_aggregated_llm_metrics(monkeypatch):
     monkeypatch.setattr(
         observability_defs,
         "push_llm_metrics",
-        lambda job, rows, finished_at=None: captured.update(job=job, rows=rows, finished_at=finished_at),
+        lambda job, run_id, rows, finished_at=None: captured.update(
+            job=job, run_id=run_id, rows=rows, finished_at=finished_at
+        ),
     )
 
     def call(role, model, fallback, i, o, c, cost):
@@ -902,3 +904,24 @@ def test_push_for_run_pushes_aggregated_llm_metrics(monkeypatch):
     assert rows[0].input_tokens == 15
     assert rows[0].cache_read_tokens == 4
     assert abs(rows[0].cost_usd - 0.0015) < 1e-9
+
+
+def test_push_for_run_exports_llm_metrics_even_for_a_non_latest_run(monkeypatch):
+    pushed = {"llm": 0, "run": 0}
+    monkeypatch.setattr(observability_defs, "push_run_metrics", lambda *a, **k: pushed.__setitem__("run", pushed["run"] + 1))
+    monkeypatch.setattr(observability_defs, "push_llm_metrics", lambda *a, **k: pushed.__setitem__("llm", pushed["llm"] + 1))
+
+    run = SimpleNamespace(run_id="older", job_name="reliefweb_gx", status=dg.DagsterRunStatus.SUCCESS, tags={})
+    newer = SimpleNamespace(run_id="newer")
+    record = SimpleNamespace(dagster_run=run, end_time=100.0, start_time=90.0)
+    instance = SimpleNamespace(
+        get_run_records=lambda **kw: [SimpleNamespace(dagster_run=newer)],
+        get_run_record_by_id=lambda rid: record,
+        all_logs=lambda run_id, of_type=None: [],
+    )
+    context = SimpleNamespace(dagster_run=run, instance=instance)
+
+    observability_defs.run_success_metrics_sensor._run_status_sensor_fn(context)
+
+    assert pushed["llm"] == 1
+    assert pushed["run"] == 0

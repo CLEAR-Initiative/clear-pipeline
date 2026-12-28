@@ -249,16 +249,9 @@ def _enrich_reports(
         rec, rid, chunks = item
         if not rec.doc_text:
             return item
-        if budget is not None and not budget.allow_more_spend():
-            log.warning(
-                "[context] run budget reached ($%.4f of $%.2f cap) — skipping enrich for %s, "
-                "embedding its light chunks; re-run to finish",
-                budget.spent, budget.cap, rid,
-            )
-            return item
         try:
             return (rec, rid, document_enrich.enrich_chunks(
-                rec.doc_text, chunks, report_id=rid, deps=deps, log=log))
+                rec.doc_text, chunks, report_id=rid, deps=deps, log=log, budget=budget))
         except Exception as exc:  # noqa: BLE001 — isolate per-report; fall back to light
             log.warning("[context] enrich failed for %s — using light chunks: %s", rid, exc)
             return item
@@ -537,14 +530,10 @@ def ingest_intake_records(
         # doc_text, keyed by the same bare report_id (so it coincides with the weekly
         # report_datapoints rows). Document reports only, best-effort. Per-country
         # aggregation runs after the loop (grouped below).
-        if datapoint_deps is not None and head.doc_text and (budget is None or budget.allow_more_spend()):
+        if datapoint_deps is not None and head.doc_text:
             summary = document_datapoints.extract_report_datapoints(
-                head, report_id=report_id, deps=datapoint_deps, log=log,
+                head, report_id=report_id, deps=datapoint_deps, log=log, budget=budget,
             )
-            if budget is not None and summary is not None and not summary.get("reused"):
-                from clear_pipeline.llm_telemetry import charge
-
-                charge(budget, getattr(datapoint_deps, "llm", None), role="datapoints")
             if summary is not None:
                 # Non-None = the report has stored datapoints (fresh summary or the
                 # reused marker). Both re-key the country into the aggregation so a

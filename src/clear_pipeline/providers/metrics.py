@@ -84,25 +84,23 @@ def push_run_metrics(
     _push(job, lambda: build_registry(job, success, duration_s, checks, finished_at))
 
 
-LLM_METRICS_GROUPING = {"metrics": "llm"}
-
-
-def build_llm_registry(job: str, rows, finished_at: float | None = None):
+def build_llm_registry(job: str, run_id: str, rows, finished_at: float | None = None):
     from prometheus_client import CollectorRegistry, Gauge
 
     reg = CollectorRegistry()
-    labels = ["job", "service", "role", "model", "fallback"]
+    labels = ["job", "service", "run_id", "role", "model", "fallback"]
     service = settings.observability_service_name
-    calls = Gauge("llm_calls_total", "LLM calls in the last run, by role/model", labels, registry=reg)
-    cost = Gauge("llm_cost_usd_total", "LLM cost (USD) in the last run, by role/model", labels, registry=reg)
-    in_tok = Gauge("llm_input_tokens_total", "LLM input tokens in the last run", labels, registry=reg)
-    out_tok = Gauge("llm_output_tokens_total", "LLM output tokens in the last run", labels, registry=reg)
-    cache_tok = Gauge("llm_cache_read_tokens_total", "LLM cache-read tokens in the last run", labels, registry=reg)
-    when = Gauge("llm_metrics_last_timestamp_seconds", "Unix time the run that produced these LLM metrics finished", ["job", "service"], registry=reg)
+    calls = Gauge("llm_calls_total", "LLM calls in a run, by role/model", labels, registry=reg)
+    cost = Gauge("llm_cost_usd_total", "LLM cost (USD) in a run, by role/model", labels, registry=reg)
+    in_tok = Gauge("llm_input_tokens_total", "LLM input tokens in a run", labels, registry=reg)
+    out_tok = Gauge("llm_output_tokens_total", "LLM output tokens in a run", labels, registry=reg)
+    cache_tok = Gauge("llm_cache_read_tokens_total", "LLM cache-read tokens in a run", labels, registry=reg)
+    when = Gauge("llm_metrics_timestamp_seconds", "Unix time the run that produced these LLM metrics finished", ["job", "service", "run_id"], registry=reg)
     for row in rows:
         base = {
             "job": job,
             "service": service,
+            "run_id": run_id,
             "role": row.role,
             "model": row.model,
             "fallback": "true" if row.fallback else "false",
@@ -112,14 +110,18 @@ def build_llm_registry(job: str, rows, finished_at: float | None = None):
         in_tok.labels(**base).set(row.input_tokens)
         out_tok.labels(**base).set(row.output_tokens)
         cache_tok.labels(**base).set(row.cache_read_tokens)
-    when.labels(job=job, service=service).set(time.time() if finished_at is None else finished_at)
+    when.labels(job=job, service=service, run_id=run_id).set(time.time() if finished_at is None else finished_at)
     return reg
 
 
-def push_llm_metrics(job: str, rows, finished_at: float | None = None) -> None:
+def push_llm_metrics(job: str, run_id: str, rows, finished_at: float | None = None) -> None:
     if not rows:
         return
-    _push(job, lambda: build_llm_registry(job, rows, finished_at), grouping_key=LLM_METRICS_GROUPING)
+    _push(
+        job,
+        lambda: build_llm_registry(job, run_id, rows, finished_at),
+        grouping_key={"metrics": "llm", "run_id": run_id},
+    )
 
 
 HEARTBEAT_JOB = "dagster_heartbeat"
