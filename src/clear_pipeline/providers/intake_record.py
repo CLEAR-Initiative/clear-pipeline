@@ -59,6 +59,8 @@ if TYPE_CHECKING:
 # :meth:`IntakeRecord.to_signal_input`.
 _ENVELOPE_KEY = "_envelope"
 
+MAX_MEDIA_PER_SIGNAL = 12
+
 
 def _decode_images(dicts: list[dict]) -> list["ImageRef"]:
     """Rebuild ``ImageRef``s from their serialized dicts (imported lazily to keep
@@ -336,6 +338,15 @@ class IntakeRecord:
         is slice 4."""
         return self.signal_input
 
+    def media_keys(self) -> list[str]:
+        seen: set[str] = set()
+        keys: list[str] = []
+        for image in self.images:
+            if image.s3_key not in seen:
+                seen.add(image.s3_key)
+                keys.append(image.s3_key)
+        return keys[:MAX_MEDIA_PER_SIGNAL]
+
     @property
     def event_span(self) -> tuple[str | None, str | None]:
         """The (start, end) the item covers. Its *shape* — bounded vs
@@ -368,3 +379,12 @@ def to_signal_input(record: IntakeRecord) -> dict:
     :meth:`IntakeRecord.to_signal_input` so call sites can import a function
     rather than reach for a method."""
     return record.to_signal_input()
+
+
+def with_signal_media(signal_input: dict, record: IntakeRecord) -> dict:
+    if record.occurrence is not True:
+        return signal_input
+    media = record.media_keys()
+    if media and not signal_input.get("media"):
+        signal_input["media"] = media
+    return signal_input

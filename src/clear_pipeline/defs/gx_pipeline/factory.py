@@ -23,7 +23,7 @@ from clear_pipeline.providers.clear_api import (
     pipeline_run,
     update_signal_content,
 )
-from clear_pipeline.providers.intake_record import IntakeRecord
+from clear_pipeline.providers.intake_record import IntakeRecord, with_signal_media
 from clear_pipeline.providers.llm import make_llm_provider
 from clear_pipeline.providers.router import RouterMetrics, route
 from clear_pipeline.providers.signal import GroupMember
@@ -401,7 +401,7 @@ def build_gx_source_assets(source: GXSource) -> list:
             intake = IntakeRecord.from_signal_input(
                 signal_input, external_id=ext_id, source=src,
             )
-            signal_input = intake.to_signal_input()
+            signal_input = with_signal_media(intake.to_signal_input(), intake)
 
             key = lake.raw_key(src, bronze_row["publishedAt"], ext_id, layer="silver")
             lake.write_json(s3, bucket, key, {**signal_input, "id": sid})

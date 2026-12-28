@@ -1,35 +1,3 @@
-"""Figure-capture **back-half** for router-routed document segments (C-1661).
-
-Cropping moved *upstream* into the absorber (``providers.document.crop_figures``):
-by the time a document segment reaches the context branch it already carries its
-figure crops as :class:`~clear_pipeline.providers.document.ImageRef`\\ s — each a
-``page`` + a stored-PNG ``s3_key`` + ``bbox`` + ``content_hash``. This module is
-the *downstream* half the legacy weekly ``kb_figures`` asset also performed, minus
-the cropping it no longer owns: **fetch** each already-stored crop, **transcribe**
-it with the vision model, **enrich** it with the same retrieval tags text chunks
-get, and **upsert** the report's figures to clear-api's ``report_figures``
-(replace-on-reingest). It works on an *image*, never a PDF, which is exactly why
-it lives here on the consuming branch rather than in the absorber.
-
-It runs **only** when ``KB_CAPTURE_FIGURES`` is set — the same gate, the same
-``report_figures`` write, and (crucially) the **same source-qualified
-``report_id``** the context branch keys its KB chunks on
-(``router_context._report_id`` → ``reliefweb:rw-1``, *not* the legacy weekly
-path's bare numeric id). Identical keying lets the context path merge a report's
-figures into the KB **inline** right after capture (``router_context`` →
-``merge_report_figures_to_kb``) and keeps them joinable to its text. The
-``report_figures_pending_kb_merge`` queue + ``reliefweb_weekly_figure_kb_sync``
-asset remain only as backfill / recovery for a report whose inline merge raised
-(C-1661 retired the weekly sync as the live path).
-
-Everything a real run needs — the S3 fetch, the vision call, the enrichment LLM,
-the source/location resolvers, the clear-api upsert — is bundled in
-:class:`FigureDeps` and injected, so the orchestration (dedupe by content hash,
-the per-report cap, the never-wipe-on-empty rule, per-figure error isolation) is
-unit-tested without S3, pdfplumber, an LLM or clear-api. :func:`build_figure_deps`
-constructs the real bundle; tests pass fakes.
-"""
-
 from __future__ import annotations
 
 import os

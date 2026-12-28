@@ -64,6 +64,28 @@ def test_schema_mismatch_is_a_non_retried_clear_api_error():
     assert post.call_count == 1
 
 
+def test_signal_media_is_dropped_and_retried_when_clear_api_lacks_the_field(monkeypatch):
+    monkeypatch.setattr(clear_api, "_media_supported", True)
+    err = {"errors": [{"message": 'Field "media" is not defined by type "CreateSignalInput".'}]}
+    ok = {"data": {"createSignal": {"id": "sig-1", "externalId": "reliefweb:rw-1#s0",
+                                    "contentHash": "h", "retracted": False, "rawS3Key": "k"}}}
+
+    def fake_post(url, **kwargs):
+        sent = kwargs["json"]["variables"]["input"]
+        return _response(err) if "media" in sent else _response(ok)
+
+    with patch.object(clear_api.httpx, "post", side_effect=fake_post) as post, \
+         patch.object(clear_api.time, "sleep"):
+        result = clear_api.create_signal_for_sync(
+            {"externalId": "reliefweb:rw-1#s0", "media": ["s3://f/1.png"], "rawData": {}}
+        )
+
+    assert result["id"] == "sig-1"
+    assert clear_api._media_supported is False
+    assert "media" in post.call_args_list[0].kwargs["json"]["variables"]["input"]
+    assert "media" not in post.call_args_list[-1].kwargs["json"]["variables"]["input"]
+
+
 def test_query_strings_carry_the_new_fields():
     for field in ("contentHash", "retracted", "rawS3Key"):
         assert field in clear_api.CREATE_SIGNAL_FOR_SYNC
