@@ -45,6 +45,7 @@ from clear_pipeline.defs.reliefweb_partitions import (
     figures_prefix,
 )
 from clear_pipeline.providers import clear_api, make_llm_provider
+from clear_pipeline.providers.document import closing_pages
 from clear_pipeline.providers.kb_sources.staging import read_latest_staged_documents
 from clear_pipeline.providers.pdf_regions import detect_figure_regions, pad_bbox
 from clear_pipeline.providers.pdf_render import (
@@ -155,7 +156,7 @@ def _capture_pdf(
     n_nonempty = 0
 
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
-        for i, page in enumerate(pdf.pages):
+        for i, page in enumerate(closing_pages(pdf.pages)):
             page_num = i + 1 + page_offset  # physical page index within PDF (1-based) + offset
             try:
                 page_text, _, combined = page_extracted_content(page)
