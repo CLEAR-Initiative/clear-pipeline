@@ -287,7 +287,7 @@ def test_every_page_is_closed_once_the_crop_has_finished_with_it():
     log: list = []
     pages = _closable(log, 3)
 
-    refs, n_nonempty = _crop(doc._closing(pages))
+    refs, n_nonempty = _crop(doc.closing_pages(pages))
 
     assert n_nonempty == 3
     assert len(refs) == 3
@@ -297,7 +297,7 @@ def test_every_page_is_closed_once_the_crop_has_finished_with_it():
 def test_a_page_is_closed_only_after_it_has_been_read():
     log: list = []
 
-    _crop(doc._closing(_closable(log, 2)))
+    _crop(doc.closing_pages(_closable(log, 2)))
 
     assert log == [("read", "p0"), ("close", "p0"), ("read", "p1"), ("close", "p1")]
 
@@ -305,7 +305,7 @@ def test_a_page_is_closed_only_after_it_has_been_read():
 def test_the_pages_past_the_figure_cap_are_closed_too():
     log: list = []
 
-    refs, n_nonempty = _crop(doc._closing(_closable(log, 4)), limit=1)
+    refs, n_nonempty = _crop(doc.closing_pages(_closable(log, 4)), limit=1)
 
     assert len(refs) == 1
     assert n_nonempty == 4
@@ -323,7 +323,7 @@ def test_the_open_page_is_closed_when_the_consumer_raises():
 
     with pytest.raises(RuntimeError, match="consumer blew up"):
         doc.crop_figures(
-            doc._closing(pages), store=_store_into([]), detect=lambda p: p._regions,
+            doc.closing_pages(pages), store=_store_into([]), detect=lambda p: p._regions,
             render=_render, hash_png=_hash, page_nonempty=boom,
         )
 

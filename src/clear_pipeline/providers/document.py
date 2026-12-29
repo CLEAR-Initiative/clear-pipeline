@@ -228,7 +228,7 @@ def crop_figures(
     return refs, n_nonempty
 
 
-def _closing(pdf_pages: Iterable[Any]) -> Iterator[Any]:
+def closing_pages(pdf_pages: Iterable[Any]) -> Iterator[Any]:
     for page in pdf_pages:
         try:
             yield page
@@ -254,7 +254,7 @@ def crop_pdf_bytes(
 
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
         return crop_figures(
-            _closing(pdf.pages), store=store, page_offset=page_offset,
+            closing_pages(pdf.pages), store=store, page_offset=page_offset,
             seen_hashes=seen_hashes, limit=limit, log=log,
         )
 
