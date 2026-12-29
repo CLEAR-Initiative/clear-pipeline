@@ -76,7 +76,7 @@ def build_datapoint_deps(log: "Logger") -> DatapointDeps:
 
 
 def extract_report_datapoints(
-    rec: "IntakeRecord", *, report_id: str, deps: DatapointDeps, log: "Logger",
+    rec: "IntakeRecord", *, report_id: str, deps: DatapointDeps, log: "Logger", budget=None,
 ) -> "dict | None":
     """Extract datapoints for ONE document report over its carried ``doc_text``,
     reusing the weekly extractor. Returns:
@@ -99,20 +99,30 @@ def extract_report_datapoints(
         # it. A bare None left totals stale once the weekly trigger retired (C-1661
         # P1). No reporting_period_end, so reused reports don't widen the window.
         return {"reused": True}
-    try:
-        return deps.extract(
-            report_id=report_id,
-            report_title=rec.title or f"{rec.source} {report_id}",
-            source_url=rec.url or "",
-            published_at=rec.published_at,
-            doc_text=rec.doc_text,
-            llm=deps.llm,
-            country_iso3=rec.country_iso3,
-            storage_iso3=rec.country_iso3 or "sdn",
-            publisher_name=rec.publisher_name,
-            publisher_homepage=rec.publisher_homepage,
-            log_context=log,
+    if budget is not None and not budget.allow_more_spend():
+        log.warning(
+            "[datapoints] run budget reached ($%.4f of $%.2f) — skipping extraction for %s; "
+            "re-run to finish",
+            budget.spent, budget.cap, report_id,
         )
+        return None
+    from clear_pipeline.llm_telemetry import charging
+
+    try:
+        with charging(budget, deps.llm, role="datapoints"):
+            return deps.extract(
+                report_id=report_id,
+                report_title=rec.title or f"{rec.source} {report_id}",
+                source_url=rec.url or "",
+                published_at=rec.published_at,
+                doc_text=rec.doc_text,
+                llm=deps.llm,
+                country_iso3=rec.country_iso3,
+                storage_iso3=rec.country_iso3 or "sdn",
+                publisher_name=rec.publisher_name,
+                publisher_homepage=rec.publisher_homepage,
+                log_context=log,
+            )
     except Exception as exc:  # noqa: BLE001 — datapoints never break the KB/context write
         log.warning("[datapoints] extraction failed for %s: %s", report_id, exc)
         return None

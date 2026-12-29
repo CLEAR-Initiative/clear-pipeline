@@ -27,18 +27,18 @@ def test_anthropic_records_usage_after_each_call():
         usage=SimpleNamespace(input_tokens=120, output_tokens=30),
     )
     assert p.last_usage is None
-    assert p.total_usage == {"input_tokens": 0, "output_tokens": 0}
+    assert p.total_usage == {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0}
     assert p.complete_structured(system="s", user="u", schema=Out).answer == "x"
-    assert p.last_usage == {"input_tokens": 120, "output_tokens": 30}
+    assert p.last_usage == {"input_tokens": 120, "output_tokens": 30, "cache_read_tokens": 0}
 
     p._client.messages.create.return_value = SimpleNamespace(
         content=[SimpleNamespace(type="text", text="hello")],
         usage=SimpleNamespace(input_tokens=5, output_tokens=2),
     )
     assert p.complete_text(system="s", user="u") == "hello"
-    assert p.last_usage == {"input_tokens": 5, "output_tokens": 2}
+    assert p.last_usage == {"input_tokens": 5, "output_tokens": 2, "cache_read_tokens": 0}
     # total_usage sums BOTH calls (what a multi-call generation reads at the end).
-    assert p.total_usage == {"input_tokens": 125, "output_tokens": 32}
+    assert p.total_usage == {"input_tokens": 125, "output_tokens": 32, "cache_read_tokens": 0}
 
 
 def test_openai_compatible_total_usage_sums_calls_including_repair():
@@ -53,7 +53,7 @@ def test_openai_compatible_total_usage_sums_calls_including_repair():
     p._client.chat.completions.create.side_effect = [bad, good, text]
     p.complete_structured(system="s", user="u", schema=Out)  # 10/1 + repair 12/3
     p.complete_text(system="s", user="u")                     # + 4/2
-    assert p.total_usage == {"input_tokens": 26, "output_tokens": 6}
+    assert p.total_usage == {"input_tokens": 26, "output_tokens": 6, "cache_read_tokens": 0}
 
 
 def test_fallback_total_usage_sums_both_children():
@@ -62,7 +62,7 @@ def test_fallback_total_usage_sums_both_children():
     fallback = MagicMock(model="fallback", provider_name="f", role="narrative",
                          total_usage={"input_tokens": 7, "output_tokens": 3})
     fb = FallbackProvider(primary, fallback)
-    assert fb.total_usage == {"input_tokens": 107, "output_tokens": 23}
+    assert fb.total_usage == {"input_tokens": 107, "output_tokens": 23, "cache_read_tokens": 0}
 
 
 def test_openai_compatible_records_usage_including_the_repair_call():
@@ -74,7 +74,7 @@ def test_openai_compatible_records_usage_including_the_repair_call():
                            usage=SimpleNamespace(prompt_tokens=12, completion_tokens=3))
     p._client.chat.completions.create.side_effect = [bad, good]
     assert p.complete_structured(system="s", user="u", schema=Out).answer == "y"
-    assert p.last_usage == {"input_tokens": 22, "output_tokens": 4}
+    assert p.last_usage == {"input_tokens": 22, "output_tokens": 4, "cache_read_tokens": 0}
 
 
 def test_fallback_reports_the_serving_providers_usage():

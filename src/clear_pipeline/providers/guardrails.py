@@ -102,6 +102,10 @@ class RunBudget:
             return self._spent
 
     @property
+    def cap(self) -> float:
+        return self._cap
+
+    @property
     def by_role(self) -> dict[str, float]:
         with self._lock:
             return dict(self._by_role)

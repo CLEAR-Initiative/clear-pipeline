@@ -100,3 +100,47 @@ def test_passes_publisher_attribution_to_the_extractor():
         report_id="rw-1", deps=_deps(sink), log=log,
     )
     assert sink[0]["publisher_name"] == "OCHA" and sink[0]["publisher_homepage"] == "https://ocha.org"
+
+
+def test_reused_report_is_not_blocked_by_a_spent_budget():
+    from clear_pipeline.providers.guardrails import RunBudget
+
+    sink = []
+    out = extract_report_datapoints(
+        _rec(), report_id="rw-1", deps=_deps(sink, already=True), log=log, budget=RunBudget(0.0),
+    )
+    assert out == {"reused": True}
+    assert sink == []
+
+
+def test_fresh_extraction_is_skipped_when_over_budget():
+    from clear_pipeline.providers.guardrails import RunBudget
+
+    sink = []
+    out = extract_report_datapoints(
+        _rec(), report_id="rw-1", deps=_deps(sink), log=log, budget=RunBudget(0.0),
+    )
+    assert out is None
+    assert sink == []
+
+
+def test_fresh_extraction_charges_the_whole_operation():
+    from clear_pipeline.providers.guardrails import RunBudget
+
+    class _Llm:
+        model = "claude-haiku-5-5"
+
+        def __init__(self):
+            self.total_cost_usd = 0.0
+
+    llm = _Llm()
+
+    def extract(**kwargs):
+        llm.total_cost_usd += 0.03
+        return {"report_id": "rw-1"}
+
+    deps = DatapointDeps(extract=extract, already_extracted=lambda _rid: False, llm=llm)
+    budget = RunBudget(5.0)
+    out = extract_report_datapoints(_rec(), report_id="rw-1", deps=deps, log=log, budget=budget)
+    assert out == {"report_id": "rw-1"}
+    assert budget.spent == 0.03

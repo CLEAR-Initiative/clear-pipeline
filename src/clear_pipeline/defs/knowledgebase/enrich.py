@@ -39,7 +39,9 @@ from clear_pipeline.defs.reliefweb_partitions import (
     country_partitions,
     enriched_prefix,
 )
+from clear_pipeline.llm_telemetry import charging
 from clear_pipeline.providers import (
+    RunBudget,
     clear_api,
     load_guardrails,
     make_llm_provider,
@@ -285,6 +287,8 @@ def kb_enriched_chunks(
     iso3 = context.partition_key
     bucket = os.environ["S3_BUCKET"]
     guardrails = load_guardrails()
+    budget = RunBudget(guardrails.max_cost_usd_per_run)
+    budget_stopped = False
     s3 = _s3_client()
 
     llm_context = None if guardrails.skip_contextualization else make_llm_provider("context")
@@ -325,6 +329,16 @@ def kb_enriched_chunks(
             )
             continue
 
+        if not budget.allow_more_spend():
+            budget_stopped = True
+            context.log.warning(
+                "knowledge-base run stopped: spent $%.4f of $%.2f cap (by role: %s) — "
+                "no more LLM calls this run; enriched reports are persisted, the rest "
+                "resume on the next run",
+                budget.spent, budget.cap, budget.by_role,
+            )
+            break
+
         chunks = _read_chunks(s3, bucket, report["s3_chunks_key"])
 
         if len(chunks) > guardrails.max_chunks_per_report:
@@ -344,16 +358,18 @@ def kb_enriched_chunks(
         enriched: list[dict] = []
         for chunk in chunks:
             try:
-                ctx_prefix = _run_context(
-                    llm_context, doc_text, chunk["text"], cache_key=report_id,
-                ) if llm_context else ""
+                with charging(budget, llm_context, role="context"):
+                    ctx_prefix = _run_context(
+                        llm_context, doc_text, chunk["text"], cache_key=report_id,
+                    ) if llm_context else ""
 
                 embedded_text = (
                     f"{ctx_prefix}\n\n{chunk['text']}" if ctx_prefix
                     else chunk["text"]
                 )
 
-                params = _run_extraction(llm_extract, embedded_text)
+                with charging(budget, llm_extract, role="extraction"):
+                    params = _run_extraction(llm_extract, embedded_text)
 
                 resolved_ids: list[str] = []
                 unresolved_pcodes: list[str] = []
@@ -416,6 +432,9 @@ def kb_enriched_chunks(
         "chunks_skipped": dg.MetadataValue.int(total_skipped),
         "contextualization_skipped": dg.MetadataValue.bool(guardrails.skip_contextualization),
         "s3_prefix": dg.MetadataValue.text(f"s3://{bucket}/{enriched_prefix(iso3)}/"),
+        "budget_spent_usd": dg.MetadataValue.float(round(budget.spent, 6)),
+        "budget_cap_usd": dg.MetadataValue.float(budget.cap),
+        "budget_stopped": dg.MetadataValue.bool(budget_stopped),
     })
     return summaries
 

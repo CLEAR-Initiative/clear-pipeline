@@ -167,3 +167,23 @@ def test_enrich_concurrency_guardrail(monkeypatch):
     assert load_guardrails().enrich_concurrency == 8
     monkeypatch.setenv("KB_ENRICH_CONCURRENCY", "0")
     assert load_guardrails().enrich_concurrency == 1          # floored at 1
+
+
+def test_over_budget_and_uncached_embeds_light_chunks():
+    from clear_pipeline.providers.guardrails import RunBudget
+
+    chunks = [_chunk(0, "body")]
+    out = enrich_chunks("DOC", chunks, report_id="rw-1", deps=_deps(), log=log, budget=RunBudget(0.0))
+    assert out is chunks
+    assert "enriched" not in out[0] and "context_prefix" not in out[0]
+
+
+def test_cache_is_reused_even_when_over_budget():
+    from clear_pipeline.providers.guardrails import RunBudget
+
+    cached = [{"chunk_index": 0, "text": "body", "enriched": {"location_ids": []}}]
+    out = enrich_chunks(
+        "DOC", [_chunk(0, "body")], report_id="rw-1",
+        deps=_deps(read=lambda cid: cached), log=log, budget=RunBudget(0.0),
+    )
+    assert out is cached
