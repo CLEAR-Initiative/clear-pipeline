@@ -145,9 +145,9 @@ def _in_order(sentences: list[str], text: str) -> bool:
     return True
 
 
-def _stated_figures(text: str, nouns: set[str]) -> list[int | str]:
+def _stated_figures(text: str, nouns: set[str]) -> list[int | str | tuple[int, int]]:
     words = text.split()
-    stated: list[int | str] = []
+    stated: list[int | str | tuple[int, int]] = []
     for i, word in enumerate(words):
         if _bare(word) not in nouns:
             continue
@@ -155,11 +155,18 @@ def _stated_figures(text: str, nouns: set[str]) -> list[int | str]:
             bare = _bare(before)
             if before[-1] in ",.;:" or (before[-1] == ")" and not before.startswith("(")) or bare in _INDIVIDUALS | _HOUSEHOLDS or re.fullmatch(_MONTH, bare):
                 break
-            for part in re.split(r"[-–]", bare):
-                if re.fullmatch(r"\d+(?:,\d{3})*", part):
-                    stated.append(int(part.replace(",", "")))
-                elif part in _NUMBER_WORDS:
-                    stated.append(part)
+            parts = re.split(r"[-–]", bare)
+            values: list[int | str | None] = [
+                int(part.replace(",", "")) if re.fullmatch(r"\d+(?:,\d{3})*", part)
+                else part if part in _NUMBER_WORDS
+                else None
+                for part in parts
+            ]
+            ints = [v for v in values if isinstance(v, int)]
+            if len(parts) >= 2 and len(ints) == len(parts):
+                stated.append((min(ints), max(ints)))
+            else:
+                stated.extend(v for v in values if v is not None)
             if before.startswith("("):
                 break
     return stated
@@ -177,9 +184,21 @@ def _check_figures(displacement: Displacement, text: str) -> None:
         ("households", displacement.households, _HOUSEHOLDS),
     ):
         stated = _stated_figures(text, nouns)
-        if stated != ([] if figure is None else [figure]):
-            shown = sorted(stated, key=lambda x: (isinstance(x, str), str(x).zfill(12)))
-            raise NewsletterError(f"{name} {figure}, but the email states [{', '.join(map(str, shown))}]")
+        if not _figure_matches(figure, stated):
+            shown = sorted(stated, key=lambda x: (isinstance(x, str), str(x[0] if isinstance(x, tuple) else x).zfill(12)))
+            parts = (f"{v[0]}–{v[1]}" if isinstance(v, tuple) else str(v) for v in shown)
+            raise NewsletterError(f"{name} {figure}, but the email states [{', '.join(parts)}]")
+
+
+def _figure_matches(figure: int | None, stated: list[int | str | tuple[int, int]]) -> bool:
+    if figure is None:
+        return not stated
+    if len(stated) != 1:
+        return False
+    only = stated[0]
+    if isinstance(only, tuple):
+        return only[0] <= figure <= only[1]
+    return only == figure
 
 
 def _check_dates(displacement: Displacement, sent: date) -> None:

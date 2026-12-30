@@ -1,4 +1,4 @@
-NEWSLETTER_PROMPT_VERSION = "iom-dtm-newsletter-v4"
+NEWSLETTER_PROMPT_VERSION = "iom-dtm-newsletter-v5"
 
 NEWSLETTER_SYSTEM_PROMPT = """You read one email from the newsletter of IOM DTM Sudan, which tracks people displaced in Sudan.
 You return its type and the displacements it reports.
@@ -23,7 +23,8 @@ A displacement is one group of people who left their homes, with its own number 
 - start_date, end_date: the days the displacement happened, as YYYY-MM-DD. "Between 7 and 8 December 2026" is
   2026-12-07 and 2026-12-08. For a single day, end_date is null. Both are null when the text gives no date.
 - individuals, households: the numbers of people and of households, as the text writes them. null when the text does
-  not give that number. Never convert one into the other, and never add numbers up.
+  not give that number. When the text gives a range ("4,975-5,750 individuals"), return the higher number. Never
+  convert one into the other, and never add numbers up.
 - is_additional: true when the text says the number comes on top of an earlier one ("an additional 440 individuals").
 - source_text: every sentence about this displacement, copied exactly and in order: dates, number, places left and
   reached, causes and earlier incident. Leave out the monitoring notice, the disclaimer and the links.

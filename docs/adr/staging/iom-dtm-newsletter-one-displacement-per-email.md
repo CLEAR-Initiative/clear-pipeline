@@ -1,6 +1,6 @@
 ---
 status: staging
-date: 2026-12-17
+date: 2026-12-26
 ---
 
 # An IOM DTM newsletter email gives one Signal, or goes to quarantine
@@ -34,10 +34,15 @@ answer that fails a check puts the email in quarantine:
   Nothing read them, and to copy a place "with its locality and state" the
   model joined text from two sentences, so a correct email went to quarantine.
 - The email must state the number of people and the number of households of the
-  answer, each one time only. A number is a figure or a word ("two hundred",
-  "thousands") in the four words before a noun such as "individuals",
-  "residents" or "families". A second number, a range or the same number for a
-  second group means a displacement that the model missed.
+  answer. A number is a figure or a word ("two hundred", "thousands") in the
+  four words before a noun such as "individuals", "residents" or "families". A
+  single stated number must equal the answer. When the email writes the figure
+  as one dash range ("4,975-5,750 individuals"), the answer must be a number
+  inside that range, and the model returns the higher end, so the Signal keeps
+  one value that does not change between runs. A second separate number, a range
+  written in words ("between 1,000 and 1,185"), or the same number for a second
+  group still means a displacement that the model missed, and the email goes to
+  quarantine.
 - The start date and the end date of the answer must be on or before the date
   the email was sent, and not more than 180 days before it. The end date must
   not be before the start date, and an end date needs a start date. The check
