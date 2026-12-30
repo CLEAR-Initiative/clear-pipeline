@@ -195,7 +195,7 @@ class TruncatedResponseError(RuntimeError):
     """A structured reply hit max_tokens before its tool call was complete."""
 
 
-_TIMEOUT_ERRORS: tuple[type[BaseException], ...] = (anthropic.APITimeoutError, openai.APITimeoutError)
+TIMEOUT_ERRORS: tuple[type[BaseException], ...] = (anthropic.APITimeoutError, openai.APITimeoutError)
 
 _STRUCTURED_RETRY_ERRORS: tuple[type[BaseException], ...] = (
     ValidationError,
@@ -209,7 +209,7 @@ _STRUCTURED_RETRY_ERRORS: tuple[type[BaseException], ...] = (
 
 
 def _retry_structured_call(exc: BaseException) -> bool:
-    return isinstance(exc, _STRUCTURED_RETRY_ERRORS) and not isinstance(exc, _TIMEOUT_ERRORS)
+    return isinstance(exc, _STRUCTURED_RETRY_ERRORS) and not isinstance(exc, TIMEOUT_ERRORS)
 
 
 def _carry_retry_usage(retry_state: Any) -> None:
